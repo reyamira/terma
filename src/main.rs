@@ -159,10 +159,13 @@ Direct sessions accept no selector or --pane 0.
 Use --semantic for provider changes and target lifecycle events instead of PTY activity.
 Start the target with --host opentui. The application must advertise semantic.events.
 The provider sends baseline when observation starts. Changes omit labels, node IDs and snapshots.
+Use --change to select changes and --control for one exact node ID (requires semantic.controls).
+Lifecycle notices always pass. A control has no baseline.
 
 Examples:
   terma events demo
   terma events demo --semantic
+  terma events demo --semantic --control submit --change focused,completed
   terma events workspace --window editor
   terma events workspace --pane 2";
 
@@ -366,11 +369,13 @@ enum Command {
     /// Serve isolated sessions for external testing clients.
     #[command(after_help = DRIVER_HELP)]
     Driver,
-    /// Serve named Terma sessions as MCP tools and live event streams over stdio.
+    /// Serve named sessions, live events and video exports over MCP stdio.
     #[command(
-        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
+        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nClients that declare MCP Tasks can track export_video with tasks/get and request cancellation with tasks/cancel. Other clients wait for the export result.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
     )]
     Mcp,
+    #[command(name = "__video-task", hide = true)]
+    VideoTask,
     #[command(name = "__serve", hide = true)]
     Serve(ServeArgs),
     #[command(name = "__serve-workspace", hide = true)]
@@ -634,6 +639,17 @@ struct EventsArgs {
     /// Report application semantic changes instead of terminal activity.
     #[arg(long)]
     semantic: bool,
+    /// Include only these changes. Repeat or separate values with commas.
+    #[arg(
+        long = "change",
+        requires = "semantic",
+        value_enum,
+        value_delimiter = ','
+    )]
+    changes: Vec<session::events::SemanticChange>,
+    /// Match only this exact semantic node ID.
+    #[arg(long, requires = "semantic", value_name = "ID")]
+    control: Option<String>,
 }
 
 #[derive(Args)]
@@ -1318,6 +1334,7 @@ fn main() -> Result<()> {
         Command::Mcp => {
             tokio::runtime::Runtime::new()?.block_on(mcp::serve())?;
         }
+        Command::VideoTask => mcp::run_video_task()?,
         Command::Serve(args) => {
             session::serve(
                 args.name,
@@ -1581,7 +1598,17 @@ fn events(args: EventsArgs) -> Result<()> {
         .build()?
         .block_on(async {
             let (mut subscription, mut event) = if args.semantic {
-                session::events::subscribe_semantic(&args.name, args.window, args.pane).await?
+                let filter = session::events::SemanticFilter {
+                    changes: args.changes,
+                    control: args.control,
+                };
+                session::events::subscribe_semantic_filtered(
+                    &args.name,
+                    args.window,
+                    args.pane,
+                    filter,
+                )
+                .await?
             } else {
                 session::events::subscribe(&args.name, args.window, args.pane).await?
             };

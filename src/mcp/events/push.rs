@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use rmcp::{
-    ErrorData, RoleServer, ServerHandler,
+    ErrorData, RoleServer,
     model::{
-        CustomNotification, CustomRequest, CustomResult, DiscoverResult, ErrorCode,
-        ProtocolVersion, ServerNotification,
+        CustomNotification, CustomRequest, CustomResult, ErrorCode, ProtocolVersion,
+        ServerNotification,
     },
     schemars,
     service::RequestContext,
@@ -16,29 +16,14 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Event, EventKind, EventSubscriptions, SubscribeRequest};
-use crate::mcp::Terma;
 
-const EXTENSION: &str = "io.modelcontextprotocol/events";
+pub(in crate::mcp) const EXTENSION: &str = "io.modelcontextprotocol/events";
 const EVENT_NAME: &str = "terma.session";
 
 type Context = RequestContext<RoleServer>;
 
-#[rmcp::tool_handler(name = "terma")]
-impl ServerHandler for Terma {
-    async fn discover(&self, _: Context) -> Result<DiscoverResult, ErrorData> {
-        // Advertise Events only in modern discovery, never in a legacy initialize response.
-        let mut info = self.get_info();
-        info.capabilities
-            .extensions
-            .get_or_insert_default()
-            .insert(EXTENSION.into(), Default::default());
-        Ok(DiscoverResult::from_server_info(
-            self.supported_protocol_versions().into_owned(),
-            info,
-        ))
-    }
-
-    async fn on_custom_request(
+impl EventSubscriptions {
+    pub(in crate::mcp) async fn handle_request(
         &self,
         request: CustomRequest,
         context: Context,
@@ -65,7 +50,7 @@ impl ServerHandler for Terma {
                 tokio::select! {
                     biased;
                     _ = context.ct.cancelled() => {},
-                    result = self.events.push(stream, &context) => result?,
+                    result = self.push(stream, &context) => result?,
                 }
                 Ok(CustomResult(
                     json!({"resultType":"complete", "_meta": correlation(&context)}),
@@ -100,7 +85,7 @@ fn list(params: Option<Value>) -> Result<CustomResult, ErrorData> {
         "resultType": "complete",
         "events": [{
             "name": EVENT_NAME,
-            "description": "Live session or workspace activity. Set semantic for UI changes instead of PTY activity. No screen contents or replay.",
+            "description": "Live session or workspace activity. Set semantic for UI changes, optionally filtered by changes and control. No screen contents or replay.",
             "delivery": ["push"],
             "inputSchema": schemars::schema_for!(SubscribeRequest),
             "payloadSchema": schemars::schema_for!(Event),

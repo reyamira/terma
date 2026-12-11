@@ -8,7 +8,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::session::events::{self, Event, EventKind, Subscription};
 
-mod push;
+pub(super) mod push;
 
 const MAX_SUBSCRIPTIONS: usize = 64;
 const MAX_TIMEOUT_MS: u64 = 30_000;
@@ -31,6 +31,12 @@ pub(super) struct SubscribeRequest {
         description = "Receive semantic provider changes and lifecycle events instead of PTY activity. Requires --host opentui and a semantic.events provider."
     )]
     pub semantic: bool,
+    /// With semantic=true, include only these change kinds. An empty list selects all kinds.
+    #[serde(default)]
+    pub changes: Vec<events::SemanticChange>,
+    /// With semantic=true, match one exact node ID. Requires semantic.controls. Excludes baseline.
+    #[serde(default)]
+    pub control: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -93,6 +99,12 @@ impl EventSubscriptions {
         &self,
         request: SubscribeRequest,
     ) -> Result<(OwnedSemaphorePermit, Subscription, Event), ErrorData> {
+        if !request.semantic && (!request.changes.is_empty() || request.control.is_some()) {
+            return Err(ErrorData::invalid_params(
+                "changes and control require semantic=true",
+                None,
+            ));
+        }
         // Bound pending handshakes as well as live streams. Cancellation releases the permit.
         let permit = self.capacity.clone().try_acquire_owned().map_err(|_| {
             ErrorData::new(
@@ -104,7 +116,12 @@ impl EventSubscriptions {
             )
         })?;
         let (subscription, event) = if request.semantic {
-            events::subscribe_semantic(&request.name, request.window, request.pane).await
+            let filter = events::SemanticFilter {
+                changes: request.changes,
+                control: request.control,
+            };
+            events::subscribe_semantic_filtered(&request.name, request.window, request.pane, filter)
+                .await
         } else {
             events::subscribe(&request.name, request.window, request.pane).await
         }

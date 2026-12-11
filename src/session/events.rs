@@ -26,9 +26,20 @@ pub enum EventKind {
 
 /// Provider-reported changes. Never includes application text, node IDs, or labels.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    clap::ValueEnum,
 )]
 #[serde(rename_all = "lowercase")]
+#[value(rename_all = "lowercase")]
 pub enum SemanticChange {
     Baseline,
     Added,
@@ -40,6 +51,53 @@ pub enum SemanticChange {
     Updated,
     Completed,
     Opened,
+}
+
+/// Select exact provider change kinds and, optionally, one semantic node.
+#[derive(Default, Debug, Deserialize, Serialize, Clone)]
+pub struct SemanticFilter {
+    #[serde(default)]
+    pub changes: Vec<SemanticChange>,
+    pub control: Option<String>,
+}
+
+impl SemanticFilter {
+    pub(crate) fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.changes.len() <= 10,
+            "semantic filters accept at most 10 change kinds"
+        );
+        for (index, change) in self.changes.iter().enumerate() {
+            anyhow::ensure!(
+                !self.changes[..index].contains(change),
+                "semantic filter change kinds must be unique"
+            );
+        }
+        if let Some(control) = &self.control {
+            anyhow::ensure!(
+                !control.is_empty() && control.len() <= 256,
+                "semantic control must contain 1 to 256 UTF-8 bytes"
+            );
+            anyhow::ensure!(
+                !self.changes.contains(&SemanticChange::Baseline),
+                "baseline cannot be filtered by semantic control"
+            );
+        }
+        Ok(())
+    }
+
+    fn request(self, window: Option<String>, pane: Option<u32>) -> Result<super::Request> {
+        self.validate()?;
+        Ok(if self.changes.is_empty() && self.control.is_none() {
+            super::Request::SubscribeSemantic { window, pane }
+        } else {
+            super::Request::SubscribeSemanticFiltered {
+                window,
+                pane,
+                filter: self,
+            }
+        })
+    }
 }
 
 /// Changes are coalesced per daemon turn. Sequence numbers are local to one subscription.
@@ -104,6 +162,17 @@ pub async fn subscribe_semantic(
     connect(name, super::Request::SubscribeSemantic { window, pane }).await
 }
 
+/// Watch matching provider changes and all target lifecycle events.
+/// Empty change kinds match all kinds. A control matches only that exact semantic node ID.
+pub async fn subscribe_semantic_filtered(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    filter: SemanticFilter,
+) -> Result<(Subscription, Event)> {
+    connect(name, filter.request(window, pane)?).await
+}
+
 #[cfg(unix)]
 async fn connect(name: &str, request: super::Request) -> Result<(Subscription, Event)> {
     use anyhow::{Context, ensure};
@@ -146,4 +215,64 @@ async fn connect(name: &str, request: super::Request) -> Result<(Subscription, E
 #[cfg(not(unix))]
 async fn connect(_: &str, _: super::Request) -> Result<(Subscription, Event)> {
     bail!("named session events require macOS or Linux")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantic_selectors_validate_exact_values_and_utf8_byte_limits() {
+        let filter = |changes, control| SemanticFilter { changes, control };
+        assert!(filter(Vec::new(), None).validate().is_ok());
+        assert!(
+            filter(vec![SemanticChange::Baseline], None)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            filter(vec![SemanticChange::Updated, SemanticChange::Updated], None,)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            filter(vec![SemanticChange::Updated; 11], None)
+                .validate()
+                .is_err()
+        );
+        for control in ["", &"é".repeat(129)] {
+            assert!(filter(Vec::new(), Some(control.into())).validate().is_err());
+        }
+        assert!(filter(Vec::new(), Some("é".repeat(128))).validate().is_ok());
+        assert!(
+            filter(vec![SemanticChange::Baseline], Some("save".into()))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            filter(vec![SemanticChange::Updated], Some(" Save ".into()))
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn default_filters_keep_the_old_request_and_selectors_use_a_distinct_request() {
+        let default: SemanticFilter = serde_json::from_str("{}").unwrap();
+        assert!(matches!(
+            default.request(None, None).unwrap(),
+            super::super::Request::SubscribeSemantic { .. }
+        ));
+        let filtered = SemanticFilter {
+            changes: vec![SemanticChange::Updated],
+            control: None,
+        };
+        let request = filtered.request(None, Some(3)).unwrap();
+        let value = serde_json::to_value(&request).unwrap();
+        assert!(value.get("SubscribeSemanticFiltered").is_some());
+        assert!(matches!(
+            request.requirements().capability,
+            Some(super::super::ProtocolCapability::SemanticFilters)
+        ));
+    }
 }

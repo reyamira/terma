@@ -5,9 +5,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rmcp::{
-    ServiceExt,
+    ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::{Json, Parameters},
-    schemars, tool, tool_router,
+    model::{
+        CallToolResponse, CancelTaskParams, CustomRequest, CustomResult, GetTaskParams,
+        GetTaskResult, Implementation, InitializeRequestParams, InitializeResult,
+        ServerCapabilities, ServerConfig, UpdateTaskParams,
+    },
+    schemars,
+    service::RequestContext,
+    tool, tool_router,
     transport::stdio,
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +22,11 @@ use serde::{Deserialize, Serialize};
 use crate::{render, session};
 
 mod events;
+mod tasks;
+mod video;
+
+#[doc(hidden)]
+pub use tasks::run_video_task;
 
 use events::{
     EventSubscriptions, NextEvent, NextRequest, SubscribeRequest, Subscribed, UnsubscribeRequest,
@@ -23,6 +35,73 @@ use events::{
 #[derive(Clone, Default)]
 pub struct Terma {
     events: EventSubscriptions,
+}
+
+type Context = RequestContext<RoleServer>;
+
+#[rmcp::tool_handler]
+impl ServerHandler for Terma {
+    fn get_info(&self) -> ServerConfig {
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tasks()
+            .build();
+        capabilities
+            .extensions
+            .get_or_insert_default()
+            .insert(events::push::EXTENSION.into(), Default::default());
+        ServerConfig::new(capabilities)
+            .with_server_info(Implementation::new("terma", env!("CARGO_PKG_VERSION")))
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: Context,
+    ) -> Result<InitializeResult, ErrorData> {
+        context.peer.set_peer_info(request.clone());
+        let mut info = self.negotiate_initialize(&request)?;
+        // Only modern discovery advertises the per-request Events and Tasks extensions.
+        info.capabilities.extensions = None;
+        Ok(info)
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: Context,
+    ) -> Result<CustomResult, ErrorData> {
+        self.events.handle_request(request, context).await
+    }
+
+    async fn get_task(
+        &self,
+        request: GetTaskParams,
+        context: Context,
+    ) -> Result<GetTaskResult, ErrorData> {
+        tasks::lookup(context, request.task_id, false)
+            .await
+            .map(GetTaskResult::new)
+    }
+
+    async fn update_task(
+        &self,
+        request: UpdateTaskParams,
+        context: Context,
+    ) -> Result<(), ErrorData> {
+        // Exports never request input. Ignore unknown response keys per SEP-2663.
+        tasks::lookup(context, request.task_id, false).await?;
+        Ok(())
+    }
+
+    async fn cancel_task(
+        &self,
+        request: CancelTaskParams,
+        context: Context,
+    ) -> Result<(), ErrorData> {
+        tasks::lookup(context, request.task_id, true).await?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -457,7 +536,18 @@ struct ScreenArtifact {
 #[tool_router]
 impl Terma {
     #[tool(
-        description = "Subscribe to live daemon events. Set semantic for application UI changes instead of PTY activity. Returns ready without replay; use next_event to receive notices. Omit selectors for all panes."
+        description = "Export a local Terma recording to a new MP4 file with ffmpeg. Returns a task for MCP Tasks clients; otherwise waits and returns the output path. Never overwrites a file."
+    )]
+    async fn export_video(
+        &self,
+        Parameters(request): Parameters<video::VideoRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, String> {
+        tasks::export(request, context).await
+    }
+
+    #[tool(
+        description = "Subscribe to live daemon events. Set semantic for UI events, optionally filtered by changes and control. Returns ready without replay; use next_event for notices. Omit selectors for all panes."
     )]
     async fn subscribe_events(
         &self,
@@ -1147,6 +1237,7 @@ mod tests {
                 "close_workspace_pane",
                 "close_workspace_window",
                 "create_workspace_window",
+                "export_video",
                 "focus_workspace_pane",
                 "get_screen",
                 "get_session_status",
@@ -1248,7 +1339,7 @@ mod tests {
             .unwrap();
         let schema = serde_json::to_value(&subscribe.input_schema).unwrap();
         let properties = schema["properties"].as_object().unwrap();
-        for field in ["name", "window", "pane", "semantic"] {
+        for field in ["name", "window", "pane", "semantic", "changes", "control"] {
             assert!(properties.contains_key(field), "missing subscribe {field}");
         }
         assert_eq!(schema["required"], serde_json::json!(["name"]));

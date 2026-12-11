@@ -14,7 +14,7 @@ Messages are UTF-8 JSON followed by `\n`. A message may contain at most 8 MiB. T
 connect and send its handshake within five seconds of the socket being accepted:
 
 ```json
-{"type":"hello","protocolVersion":1,"application":{"name":"my-tui","version":"1.0.0"},"capabilities":["semantic.snapshot","semantic.events"]}
+{"type":"hello","protocolVersion":1,"application":{"name":"my-tui","version":"1.0.0"},"capabilities":["semantic.snapshot","semantic.events","semantic.controls"]}
 ```
 
 `application.name` is required and nonempty. `application.version` is optional. Terma
@@ -81,7 +81,7 @@ While enabled, send notifications only when semantic state changes:
 
 `changes` must contain 1–10 lowercase strings from this exact set:
 `baseline`, `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, `updated`, `completed`, `opened`.
-Aliases, arbitrary text, IDs, labels, and snapshots are not allowed.
+Do not include aliases, arbitrary text, IDs, labels, or snapshots in `changes`.
 Providers may combine changes. Terma combines distinct changes between daemon turns.
 
 When the last interested listener leaves, Terma sends:
@@ -93,9 +93,33 @@ When the last interested listener leaves, Terma sends:
 Stop observation until enabled again. After reconnect and hello/ready, Terma enables watch again if listeners remain.
 Each new observation establishes a fresh baseline. Snapshot requests remain independent of watch state.
 
+### Control filters
+
+Providers that also advertise `semantic.controls` can receive an optional `controls` list on the private socket:
+
+```json
+{"type":"semantic.watch","enabled":true,"controls":["submit","editor"]}
+```
+
+The list replaces all previous selections. Omission clears it. Accept up to 64 distinct, exact node IDs of 1–256 UTF-8 bytes each.
+If observation is already active, keep the current baseline. Do not send a new baseline when the list changes.
+Continue to send the usual aggregate notifications. For each selected node that changed, also send its own changes:
+
+```json
+{"type":"semantic.changed","control":"submit","changes":["focused"]}
+```
+
+Never attribute `baseline` or a global signal to an individual control. Never send control frames to a host without explicit selections.
+Terma uses only the targeted frame for a control match. It omits the ID from public events.
+With an older provider, a control subscription carries lifecycle events only. Change-only filters still work.
+
+### Public subscriptions
+
 CLI `terma events NAME --semantic [--window WINDOW | --pane ID]` subscribes to semantic-only events.
 MCP `subscribe_events` and native `events/stream` arguments accept `semantic: true`.
 Rust exposes `session::events::subscribe_semantic` with the same arguments as `subscribe`.
+Specify `--change focused,completed --control submit`, MCP `changes: ["focused","completed"], control: "submit"`, or Rust `subscribe_semantic_filtered` with `SemanticFilter`.
+Changes match any selected name and must come from the selected control if specified. Lifecycle events are never filtered.
 These streams contain semantic and lifecycle activity only, with no PTY activity or replay.
 CLI, Rust, and MCP tools emit `ready` first; native MCP uses `notifications/events/active` instead.
 Start the session or workspace with `--host opentui`. Other launches reject semantic subscriptions.

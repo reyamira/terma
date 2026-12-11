@@ -18,7 +18,7 @@ export type SemanticChange = (typeof semanticChanges)[number]
 export type Provider = {
   readonly enabled: boolean
   readonly ready: Promise<boolean>
-  notify(change: Exclude<SemanticChange, "baseline">): void
+  notify(change: Exclude<SemanticChange, "baseline">, control?: string): void
   close(): void
 }
 
@@ -27,7 +27,10 @@ export function provideSemanticSnapshot(options: {
   readonly snapshot: () => unknown | Promise<unknown>
   readonly socketPath?: string
   readonly onError?: (error: unknown) => void
-  readonly observe?: (notify: (...changes: SemanticChange[]) => void) => () => void
+  readonly observe?: (
+    notify: (...changes: SemanticChange[]) => void,
+    notifyControl: (control: string, ...changes: Exclude<SemanticChange, "baseline">[]) => void,
+  ) => () => void
 }): Provider {
   if (!options.application.name) throw new TypeError("application.name is required")
   const socketPath = options.socketPath ?? process.env.TERMA_SEMANTIC_SOCKET
@@ -40,7 +43,7 @@ export function provideSemanticSnapshot(options: {
   let socket: Socket | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectDelay = 25
-  let notify: (change: SemanticChange) => void = () => {}
+  let notify: (change: SemanticChange, control?: string) => void = () => {}
   let stopObservation = () => {}
   let resolveReady!: (value: boolean) => void
   const ready = new Promise<boolean>((resolve) => {
@@ -63,13 +66,16 @@ export function provideSemanticSnapshot(options: {
     let flushTask: NodeJS.Immediate | undefined
     let unobserve: (() => void) | undefined
     const pending = new Set<SemanticChange>()
+    let controls = new Set<string>()
+    const pendingControls = new Map<string, Set<Exclude<SemanticChange, "baseline">>>()
     const connection = createConnection(semanticSocketPath)
     socket = connection
     connection.setEncoding("utf8")
-    notify = (change) => {
+    notify = (change, control) => {
       if (!semanticChanges.includes(change)) throw new TypeError("Invalid semantic change")
       if (change === "baseline") throw new TypeError("The provider sends baseline automatically")
       report(change)
+      if (control !== undefined) reportControl(control, change)
     }
     stopObservation = stopWatching
     connection.on("drain", () => {
@@ -87,7 +93,7 @@ export function provideSemanticSnapshot(options: {
         type: "hello",
         protocolVersion: 1,
         application: options.application,
-        capabilities: ["semantic.snapshot", "semantic.events"],
+        capabilities: ["semantic.snapshot", "semantic.events", "semantic.controls"],
       }),
     )
     connection.on("data", (chunk) => {
@@ -128,10 +134,16 @@ export function provideSemanticSnapshot(options: {
       }
       if (message.type === "semantic.watch" && protocolReady && typeof message.enabled === "boolean") {
         if (!message.enabled) stopWatching()
-        else if (!watching) {
-          watching = true
-          if (options.observe) unobserve = options.observe(report)
-          else report("baseline")
+        else {
+          controls = watchControls(message.controls)
+          for (const control of pendingControls.keys()) {
+            if (!controls.has(control)) pendingControls.delete(control)
+          }
+          if (!watching) {
+            watching = true
+            if (options.observe) unobserve = options.observe(report, reportControl)
+            else report("baseline")
+          }
         }
         return
       }
@@ -165,9 +177,25 @@ export function provideSemanticSnapshot(options: {
       scheduleFlush()
     }
 
+    function reportControl(control: string, ...changes: Exclude<SemanticChange, "baseline">[]) {
+      if (!watching || connection.destroyed || !controls.has(control) || changes.length === 0) return
+      let pending = pendingControls.get(control)
+      if (!pending) {
+        pending = new Set()
+        pendingControls.set(control, pending)
+      }
+      for (const change of changes) {
+        if (!semanticChanges.includes(change) || (change as SemanticChange) === "baseline") {
+          throw new TypeError("Invalid control semantic change")
+        }
+        pending.add(change)
+      }
+      scheduleFlush()
+    }
+
     function scheduleFlush() {
       if (!watching || !baselineEstablished || blocked || flushTask || connection.destroyed) return
-      if (!baselinePending && pending.size === 0) return
+      if (!baselinePending && pending.size === 0 && pendingControls.size === 0) return
       flushTask = setImmediate(() => {
         flushTask = undefined
         if (baselinePending) {
@@ -178,6 +206,13 @@ export function provideSemanticSnapshot(options: {
           const changes = [...pending]
           pending.clear()
           blocked = !connection.write(`${JSON.stringify({ type: "semantic.changed", changes })}\n`)
+        }
+        for (const [control, changes] of pendingControls) {
+          if (blocked) break
+          pendingControls.delete(control)
+          blocked = !connection.write(
+            `${JSON.stringify({ type: "semantic.changed", control, changes: [...changes] })}\n`,
+          )
         }
       })
       flushTask.unref()
@@ -190,6 +225,8 @@ export function provideSemanticSnapshot(options: {
       baselineEstablished = false
       baselinePending = false
       pending.clear()
+      controls.clear()
+      pendingControls.clear()
       unobserve?.()
       unobserve = undefined
     }
@@ -210,8 +247,8 @@ export function provideSemanticSnapshot(options: {
   return {
     enabled: true,
     ready,
-    notify(change) {
-      notify(change)
+    notify(change, control) {
+      notify(change, control)
     },
     close() {
       closed = true
@@ -221,6 +258,26 @@ export function provideSemanticSnapshot(options: {
       socket?.destroy()
     },
   }
+}
+
+function watchControls(value: unknown): Set<string> {
+  if (value === undefined) return new Set()
+  if (!Array.isArray(value) || value.length > 64) {
+    throw new Error("Terma sent invalid semantic watch controls")
+  }
+  const controls = new Set<string>()
+  for (const control of value) {
+    if (
+      typeof control !== "string" ||
+      control.length === 0 ||
+      Buffer.byteLength(control, "utf8") > 256 ||
+      controls.has(control)
+    ) {
+      throw new Error("Terma sent invalid semantic watch controls")
+    }
+    controls.add(control)
+  }
+  return controls
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

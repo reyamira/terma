@@ -286,6 +286,76 @@ fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
 }
 
 #[test]
+fn mcp_export_result_survives_reconnect_and_late_cancellation() {
+    use serde_json::{Value, json};
+
+    let session = NamedSession::new("mcp-export", "mcp-export-test");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // Use a fresh stdio connection for every request. A missing recording exercises
+    // tool failure without depending on a system encoder or a rendering race.
+    let request = |method: &str, mut params: Value| {
+        let mut server = BoundedChild(
+            session
+                .command()
+                .arg("mcp")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": {"io.modelcontextprotocol/tasks": {}}
+            }
+        });
+        writeln!(
+            server.0.stdin.as_mut().unwrap(),
+            "{}",
+            json!({
+                "jsonrpc":"2.0", "id": 1, "method": method, "params": params
+            })
+        )
+        .unwrap();
+        let response = next_json_line(server.0.stdout.as_mut().unwrap(), deadline);
+        drop(server.0.stdin.take());
+        assert!(server.wait_until(deadline).unwrap().unwrap().success());
+        response
+    };
+
+    let created = request(
+        "tools/call",
+        json!({
+            "name":"export_video", "arguments":{
+                "input":session.runtime.join("missing.terma"), "path":session.runtime.join("output.mp4")
+            }
+        }),
+    );
+    assert_eq!(created["result"]["resultType"], "task", "{created}");
+    let id = json!({"taskId": created["result"]["taskId"]});
+    let result = loop {
+        let response = request("tasks/get", id.clone());
+        assert!(response["result"].is_object(), "{response}");
+        if response["result"]["status"] != "working" {
+            break response["result"].clone();
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(result["status"], "completed", "{result}");
+    assert_eq!(result["result"]["isError"], true);
+    assert_eq!(result["result"]["resultType"], "complete");
+    assert_eq!(
+        request("tasks/cancel", id.clone())["result"]["resultType"],
+        "complete"
+    );
+    assert_eq!(request("tasks/get", id)["result"], result);
+    assert_eq!(
+        request("tasks/get", json!({"taskId":"../other"}))["error"]["code"],
+        -32602
+    );
+}
+
+#[test]
 fn mcp_push_delivers_private_pty_activity_while_tools_run_and_closes_cleanly() {
     use serde_json::json;
 

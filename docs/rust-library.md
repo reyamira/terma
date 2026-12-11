@@ -74,6 +74,21 @@ loop {
 
 `subscribe(name: &str, window: Option<String>, pane: Option<u32>)` returns `anyhow::Result<(Subscription, Event)>`.
 `subscribe_semantic(name: &str, window: Option<String>, pane: Option<u32>)` returns the same type and selects semantic-only events.
+`subscribe_semantic_filtered(name, window, pane, filter)` accepts a `SemanticFilter`, for example:
+
+```rust
+use terma::session::events::{SemanticChange, SemanticFilter};
+
+let filter = SemanticFilter {
+    changes: vec![SemanticChange::Focused, SemanticChange::Completed],
+    control: Some("submit".into()),
+};
+```
+
+An empty `changes` vector selects all changes. `control` matches an exact semantic node ID and requires `semantic.controls`.
+Only matching change names appear. Lifecycle events remain unfiltered. `Baseline` cannot be combined with `control`.
+`SemanticFilter::default()` uses the original unfiltered request. Older daemons need a restart for filtered subscriptions.
+
 `Subscription` is `Send`. Its asynchronous `next_event(&mut self)` returns `anyhow::Result<Event>` and is cancellation-safe.
 Callers can use `tokio::time::timeout` without losing a partially received event. Drop the subscription to unsubscribe.
 
@@ -110,7 +125,7 @@ After disconnect, reconnect and refresh session, workspace, and screen state.
 
 The CLI exposes these streams as `terma events NAME [--semantic] [--window WINDOW | --pane ID]`, with JSON Lines only.
 It emits `ready` first, exits on `closed`, and unsubscribes on Ctrl+C.
-MCP exposes `subscribe_events {name, window?, pane?, semantic?}`, returning `{subscription: string, event: Event}` with `ready`.
+MCP exposes `subscribe_events {name, window?, pane?, semantic?, changes?, control?}`, returning `{subscription: string, event: Event}` with `ready`.
 `next_event {subscription, timeoutMs?}` returns `{event: Event | null}`.
 Its timeout defaults to 5000 milliseconds and permits at most 30000; `null` means timeout without unsubscribing.
 `unsubscribe_events {subscription}` ends the subscription.
@@ -123,7 +138,7 @@ Discover through `server/discover` with protocol version `2026-07-28` and the `i
 Send the protocol version and client capabilities in `_meta` on every request; see the
 [complete README example](../README.md#native-mcp-events).
 `events/list` advertises `terma.session` with `delivery: ["push"]`.
-`events/stream` takes `{name: "terma.session", arguments: {name, window?, pane?, semantic?}, cursor: null, heartbeatMs?}`.
+`events/stream` takes `{name: "terma.session", arguments: {name, window?, pane?, semantic?, changes?, control?}, cursor: null, heartbeatMs?}`.
 `notifications/events/active` replaces `ready`; `notifications/events/event` carries the unchanged Rust `Event` as `params.data`.
 Data events start at `seq: 1` and include `closed`.
 Stream notifications correlate through `params._meta["io.modelcontextprotocol/subscriptionId"]`, equal to the stream request ID.

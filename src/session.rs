@@ -36,7 +36,8 @@ const POINTER_BUTTON_PROTOCOL_VERSION: u8 = 8;
 const MOUSE_INPUT_PROTOCOL_VERSION: u8 = 10;
 const EVENTS_PROTOCOL_VERSION: u8 = 11;
 const SEMANTIC_EVENTS_PROTOCOL_VERSION: u8 = 12;
-const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_EVENTS_PROTOCOL_VERSION;
+const SEMANTIC_FILTERS_PROTOCOL_VERSION: u8 = 13;
+const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_FILTERS_PROTOCOL_VERSION;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
 fn attachment_rejection(name: &str, error: &str) -> anyhow::Error {
@@ -1087,6 +1088,11 @@ enum Request {
         window: Option<String>,
         pane: Option<u32>,
     },
+    SubscribeSemanticFiltered {
+        window: Option<String>,
+        pane: Option<u32>,
+        filter: events::SemanticFilter,
+    },
     Wait {
         text: String,
         timeout_ms: u64,
@@ -1255,6 +1261,7 @@ enum ProtocolCapability {
     MouseInput,
     Events,
     SemanticEvents,
+    SemanticFilters,
 }
 
 impl ProtocolCapability {
@@ -1271,6 +1278,7 @@ impl ProtocolCapability {
             Self::MouseInput => MOUSE_INPUT_PROTOCOL_VERSION,
             Self::Events => EVENTS_PROTOCOL_VERSION,
             Self::SemanticEvents => SEMANTIC_EVENTS_PROTOCOL_VERSION,
+            Self::SemanticFilters => SEMANTIC_FILTERS_PROTOCOL_VERSION,
         }
     }
 
@@ -1309,6 +1317,9 @@ impl ProtocolCapability {
             Self::SemanticEvents => {
                 "running session predates semantic event subscriptions; restart it with the current terma"
             }
+            Self::SemanticFilters => {
+                "running session predates semantic event filters; restart it with the current terma"
+            }
         }
     }
 
@@ -1331,6 +1342,7 @@ impl Request {
         let capability = match self {
             Self::Subscribe { .. } => ProtocolCapability::Events,
             Self::SubscribeSemantic { .. } => ProtocolCapability::SemanticEvents,
+            Self::SubscribeSemanticFiltered { .. } => ProtocolCapability::SemanticFilters,
             Self::Layout { command, .. } | Self::WindowLayout { command, .. }
                 if !command.is_empty() =>
             {
@@ -3278,11 +3290,20 @@ mod implementation {
             Ok(_) => {
                 let result = match serde_json::from_slice::<Request>(&bytes) {
                     Ok(Request::Subscribe { window, pane }) => {
-                        events.subscribe(&stream, source, window, pane, false)
+                        events.subscribe(&stream, source, window, pane, None)
                     }
-                    Ok(Request::SubscribeSemantic { window, pane }) => {
-                        events.subscribe(&stream, source, window, pane, true)
-                    }
+                    Ok(Request::SubscribeSemantic { window, pane }) => events.subscribe(
+                        &stream,
+                        source,
+                        window,
+                        pane,
+                        Some(super::events::SemanticFilter::default()),
+                    ),
+                    Ok(Request::SubscribeSemanticFiltered {
+                        window,
+                        pane,
+                        filter,
+                    }) => events.subscribe(&stream, source, window, pane, Some(filter)),
                     Ok(request) => {
                         log(format!(
                             "TIMING control read={:.0}ms",
@@ -3325,7 +3346,9 @@ mod implementation {
         let mut response = Response::default();
         match request {
             Request::Ping => {}
-            Request::Subscribe { .. } | Request::SubscribeSemantic { .. } => {
+            Request::Subscribe { .. }
+            | Request::SubscribeSemantic { .. }
+            | Request::SubscribeSemanticFiltered { .. } => {
                 unreachable!("handled by the streaming transport")
             }
             Request::Status => response.status = Some(session.status()?),
@@ -3488,7 +3511,9 @@ mod implementation {
         };
         match request {
             Request::Ping => {}
-            Request::Subscribe { .. } | Request::SubscribeSemantic { .. } => {
+            Request::Subscribe { .. }
+            | Request::SubscribeSemantic { .. }
+            | Request::SubscribeSemanticFiltered { .. } => {
                 unreachable!("handled by the streaming transport")
             }
             Request::Status => response.status = Some(workspace.status()?),
@@ -4441,9 +4466,23 @@ mod tests {
                 .to_string()
                 .contains("restart it")
         );
+        let before_semantic_filters = Response {
+            protocol_version: SEMANTIC_EVENTS_PROTOCOL_VERSION,
+            ..Response::default()
+        };
+        ProtocolCapability::SemanticEvents
+            .require(&before_semantic_filters)
+            .unwrap();
+        assert!(
+            ProtocolCapability::SemanticFilters
+                .require(&before_semantic_filters)
+                .unwrap_err()
+                .to_string()
+                .contains("restart it with the current terma")
+        );
         assert_eq!(
             Response::default().protocol_version,
-            SEMANTIC_EVENTS_PROTOCOL_VERSION
+            SEMANTIC_FILTERS_PROTOCOL_VERSION
         );
     }
 

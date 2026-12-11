@@ -24,6 +24,7 @@ Launch the application with Terma's OpenTUI host profile, then inspect the seman
 terma start app --host opentui -- my-tui
 terma show app --format semantic
 terma events app --semantic
+terma events app --semantic --control submit --change focused,completed
 ```
 
 The package walks the live OpenTUI render tree and consistently discovers visible focused editors,
@@ -48,15 +49,18 @@ OpenTUI controls without these properties remain enabled.
 Send an application-specific signal when an operation completes or opens a view:
 
 ```ts
-terma.notify("completed")
+terma.notify("completed", "submit")
 terma.notify("opened")
 ```
 
 `notify` accepts any `SemanticChange` except `baseline`, which the provider sends automatically.
+The optional second argument is an exact semantic snapshot `id`. Targeted signals also reach unfiltered subscribers.
+Without the ID, a signal cannot match `--control`. Changing control selections does not restart observation.
 It has no effect while observation is off.
 The package exports the `Provider` and `SemanticChange` types.
 
-Notifications contain only fixed change names, never element IDs, labels, or snapshots.
+The private socket carries IDs only for controls that Terma explicitly requests.
+Public notifications contain only fixed change names, never node IDs, labels, or snapshots.
 The provider combines repeated changes within one event-loop turn and waits for socket drain under backpressure.
 It removes render hooks when watching stops, the socket disconnects, or the provider closes.
 A reconnect needs a new watch and starts a new baseline.

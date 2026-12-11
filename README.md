@@ -33,7 +33,7 @@ bun run build:npm
 Use the checked-in [Terma skill](skills/terma/SKILL.md) with your agent's local skill configuration.
 Its local skill name is `terma`. This does not change any installed external skills.
 
-Or expose sessions through MCP tools and native MCP Events over stdio:
+Or expose sessions, live events, and video exports over MCP stdio:
 
 ```bash
 terma mcp
@@ -48,6 +48,7 @@ named window, or one stable pane.
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
 | Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
 | Watch activity | Native `events/list` and `events/stream`, or `subscribe_events`, `next_event`, `unsubscribe_events` tools |
+| Export a recording | `export_video` (supports [MCP Tasks](#mcp-video-export-tasks)) |
 | Arrange | `create_workspace_window`, `select_workspace_window`, `rename_workspace_window`, `move_workspace_window`, `set_workspace_tab_position`, `set_workspace_layout` |
 | Control panes | `focus_workspace_pane`, `move_workspace_pane`, `resize_workspace_pane`, `toggle_workspace_zoom` |
 | End processes | `close_workspace_pane`, `close_workspace_window`, `stop_session` |
@@ -198,6 +199,16 @@ They contain no IDs, labels, arbitrary text, or snapshots. The daemon combines d
 The provider sends `baseline` when its first listener starts watching, not for every subscriber.
 Read `show --format semantic` for current structured state. Default subscriptions stay unchanged.
 
+To watch a single control, use its exact `id` from a semantic snapshot:
+
+```bash
+terma events demo --semantic --control submit --change focused,completed
+```
+
+Repeat `--change` or separate names with commas. Only matching change names appear, but lifecycle events always pass.
+`--control` requires a `semantic.controls` provider. It excludes `baseline` and signals without a control ID.
+Older providers still support change-only filters. Restart an older daemon before using filters.
+
 With no selector, events cover all panes, including hidden panes.
 `--window` matches an exact name and binds the window's stable identity, including after renames.
 `--pane` follows a global stable pane ID across moves. The selectors are mutually exclusive.
@@ -207,11 +218,12 @@ Direct sessions accept no selector or `--pane 0`.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `subscribe_events` | `{name, window?, pane?, semantic?}` | `{subscription: string, event: Event}` with `ready` |
+| `subscribe_events` | `{name, window?, pane?, semantic?, changes?, control?}` | `{subscription: string, event: Event}` with `ready` |
 | `next_event` | `{subscription, timeoutMs?}` | `{event: Event \| null}` |
 | `unsubscribe_events` | `{subscription}` | Ends the subscription |
 
 Set `semantic: true` for the semantic-only stream. These tools pull queued daemon events through `next_event`.
+For example, use `{"name":"demo","semantic":true,"control":"submit","changes":["focused","completed"]}`.
 They remain available to clients without native MCP Events support.
 `timeoutMs` defaults to 5000 and permits at most 30000. A timeout returns `null` without ending the subscription.
 Subscription IDs belong to one MCP process. Allow only one outstanding read per subscription.
@@ -234,7 +246,7 @@ For an existing `demo` session, run `terma mcp`. Send these JSON Lines to its st
 ```
 
 Send the same `_meta` on every request. `events/list` advertises one event type, `terma.session`, with `delivery: ["push"]`.
-Its arguments match `subscribe_events`: `{name, window?, pane?, semantic?}`. Set `arguments.semantic: true` for semantic-only activity.
+Its arguments match `subscribe_events`, including `semantic: true` with optional `changes` and `control`.
 This stream has no replay; use `cursor: null`.
 
 Wait for `notifications/events/active` before actions. It replaces the tool's `ready` event.
@@ -255,6 +267,26 @@ Unexpected stream loss sends `notifications/events/terminated` without `closed` 
 Native streams and tool subscriptions share the daemon's 64-subscriber limit and disconnect policy.
 After loss, reconnect and refresh state; no cursor recovers missed events.
 Activity contains no terminal text, input, or snapshots. Treat application state as untrusted when reading it separately.
+
+## MCP Video Export Tasks
+
+Call `export_video` with `{"input":"demo.terma","path":"demo.mp4"}`. Terma requires `ffmpeg` and never replaces an existing file.
+Optional arguments are `edit`, `fps`, `pixelRatio`, `tailMs`, `footer`, and `pointer`.
+Without [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview), the call waits and returns `{path}` on success.
+
+For background export, declare `io.modelcontextprotocol/tasks` in the client extensions on every MCP `2026-07-28` request:
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"export_video","arguments":{"input":"demo.terma","path":"demo.mp4"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}}}
+```
+
+Save `result.taskId`. Call `tasks/get` with `{taskId}` and the same `_meta` at `pollIntervalMs` intervals.
+Read `statusMessage` for progress. On `completed`, check `result.isError` before using `result.structuredContent.path`.
+`failed` carries a protocol error. `tasks/cancel` requests cancellation; poll until a terminal status confirms the outcome.
+Exports do not ask for input or send progress notifications.
+
+Up to four exports can run in one runtime directory. Tasks survive stdio disconnects.
+Reconnect as the same Unix user with the same `TERMA_RUNTIME_DIR`. Task metadata expires after 24 hours; output files remain.
 
 ## Script A Deterministic Demo
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Event, EventKind, SemanticChange};
+use super::{Event, EventKind, SemanticChange, SemanticFilter};
 use crate::session::{Session, TabPosition, TerminalTarget, terminal_target};
 use crate::workspace::{PaneId, WindowId};
 
@@ -77,7 +77,7 @@ impl Scope {
 struct Subscriber {
     stream: UnixStream,
     scope: Scope,
-    semantic: bool,
+    semantic: Option<SemanticFilter>,
     seq: u64,
 }
 
@@ -130,8 +130,11 @@ impl Hub {
         source: &mut impl Source,
         window: Option<String>,
         pane: Option<u32>,
-        semantic: bool,
+        semantic: Option<SemanticFilter>,
     ) -> Result<()> {
+        if let Some(filter) = &semantic {
+            filter.validate()?;
+        }
         let target = terminal_target(window, pane)?;
         if self.subscribers.len() == MAX_SUBSCRIBERS {
             self.probe();
@@ -160,7 +163,7 @@ impl Hub {
                 Scope::Pane(id)
             }
         };
-        if semantic {
+        if semantic.is_some() {
             ensure!(
                 self.panes
                     .iter()
@@ -261,13 +264,16 @@ impl Hub {
                 notify(clients, buffer, id, pane, EventKind::Bell);
             }
             if let Some(host) = &mut session.semantic {
-                let interested = clients.iter().any(|s| s.semantic && s.scope.matches(id, pane));
+                let (interested, controls) = semantic_interest(clients, id, pane);
                 self.watching |= interested;
-                host.set_watching(interested);
+                host.set_watch(interested, &controls);
                 if interested {
+                    // Drain global changes even when only controls have listeners, so a later
+                    // broad subscription cannot receive changes from before its ready boundary.
                     let changes = host.take_changes();
-                    if !changes.is_empty() {
-                        deliver(clients, buffer, id, pane, EventKind::Semantic, changes, |scope| scope.matches(id, pane));
+                    deliver_semantic(clients, buffer, id, pane, None, &changes);
+                    for (control, changes) in host.take_control_changes() {
+                        deliver_semantic(clients, buffer, id, pane, Some(&control), &changes);
                     }
                 }
             }
@@ -295,6 +301,70 @@ impl Hub {
     }
 }
 
+fn semantic_interest<'a>(
+    clients: &'a [Subscriber],
+    id: PaneId,
+    pane: &Pane,
+) -> (bool, Vec<&'a str>) {
+    let mut interested = false;
+    let mut controls = Vec::new();
+    for client in clients {
+        if client.scope.matches(id, pane)
+            && let Some(filter) = &client.semantic
+        {
+            interested = true;
+            if let Some(control) = &filter.control {
+                controls.push(control.as_str());
+            }
+        }
+    }
+    controls.sort_unstable();
+    controls.dedup();
+    (interested, controls)
+}
+
+fn deliver_semantic(
+    clients: &mut Vec<Subscriber>,
+    buffer: &mut Vec<u8>,
+    id: PaneId,
+    pane: &Pane,
+    control: Option<&str>,
+    changes: &[SemanticChange],
+) {
+    if changes.is_empty() {
+        return;
+    }
+    let mut event = None;
+    clients.retain_mut(|client| {
+        let Some(filter) = &client.semantic else {
+            return true;
+        };
+        if !client.scope.matches(id, pane) || filter.control.as_deref() != control {
+            return true;
+        }
+        let mut projected = changes
+            .iter()
+            .copied()
+            .filter(|change| filter.changes.is_empty() || filter.changes.contains(change))
+            .peekable();
+        if projected.peek().is_none() {
+            return true;
+        }
+        let event = event.get_or_insert_with(|| Event {
+            seq: 0,
+            kind: EventKind::Semantic,
+            pane: Some(id),
+            window: pane.window.clone(),
+            cols: Some(pane.size.0),
+            rows: Some(pane.size.1),
+            changes: Vec::with_capacity(changes.len()),
+        });
+        event.changes.clear();
+        event.changes.extend(projected);
+        client.send(event, buffer)
+    });
+}
+
 fn notify(
     clients: &mut Vec<Subscriber>,
     buffer: &mut Vec<u8>,
@@ -320,9 +390,9 @@ fn deliver(
     let mut changes = changes;
     clients.retain_mut(|client| {
         let subscribed = match kind {
-            EventKind::Semantic => client.semantic,
+            EventKind::Semantic => unreachable!("semantic events require selector projection"),
             EventKind::Exit | EventKind::Removed => true,
-            _ => !client.semantic,
+            _ => client.semantic.is_none(),
         };
         !subscribed
             || !matches(client.scope)
@@ -354,13 +424,13 @@ mod tests {
             Subscriber {
                 stream: activity,
                 scope: Scope::All,
-                semantic: false,
+                semantic: None,
                 seq: 1,
             },
             Subscriber {
                 stream: semantic,
                 scope: Scope::Pane(3),
-                semantic: true,
+                semantic: Some(SemanticFilter::default()),
                 seq: 1,
             },
         ];
@@ -376,14 +446,13 @@ mod tests {
         };
         let mut buffer = Vec::new();
         notify(&mut clients, &mut buffer, 3, &pane, EventKind::Output);
-        deliver(
+        deliver_semantic(
             &mut clients,
             &mut buffer,
             3,
             &pane,
-            EventKind::Semantic,
-            vec![SemanticChange::Opened],
-            |scope| scope.matches(3, &pane),
+            None,
+            &[SemanticChange::Opened],
         );
         notify(&mut clients, &mut buffer, 3, &pane, EventKind::Exit);
         drop(clients);
@@ -421,7 +490,7 @@ mod tests {
             .map(|stream| Subscriber {
                 stream,
                 scope: Scope::All,
-                semantic: false,
+                semantic: None,
                 seq: 1,
             })
             .into_iter()
@@ -446,5 +515,208 @@ mod tests {
             (event.kind, event.seq, event.pane),
             (EventKind::Bell, 1, Some(0))
         );
+    }
+
+    fn semantic_pane() -> Pane {
+        Pane {
+            window: None,
+            layout: None,
+            size: (80, 24, 9, 18),
+            output: None,
+            bells: 0,
+            semantic_host: true,
+            exited: false,
+            seen: true,
+        }
+    }
+
+    fn semantic_listener(
+        scope: Scope,
+        changes: Vec<SemanticChange>,
+        control: Option<&str>,
+    ) -> (Subscriber, UnixStream) {
+        let (stream, reader) = UnixStream::pair().unwrap();
+        (
+            Subscriber {
+                stream,
+                scope,
+                semantic: Some(SemanticFilter {
+                    changes,
+                    control: control.map(str::to_owned),
+                }),
+                seq: 1,
+            },
+            reader,
+        )
+    }
+
+    #[test]
+    fn semantic_filters_project_changes_without_control_or_sequence_leaks() {
+        let specifications = [
+            (Scope::All, Vec::new(), None),
+            (Scope::All, vec![SemanticChange::Updated], None),
+            (Scope::Pane(3), vec![SemanticChange::Updated], Some("Save")),
+            (Scope::Pane(3), Vec::new(), Some("save")),
+            (Scope::Pane(4), Vec::new(), Some("Save")),
+        ];
+        let (mut clients, readers): (Vec<_>, Vec<_>) = specifications
+            .into_iter()
+            .map(|(scope, changes, control)| semantic_listener(scope, changes, control))
+            .unzip();
+        let pane = semantic_pane();
+        let mut buffer = Vec::new();
+        for (control, changes) in [
+            (
+                None,
+                vec![SemanticChange::Baseline, SemanticChange::Updated],
+            ),
+            (
+                Some("Save"),
+                vec![SemanticChange::Added, SemanticChange::Focused],
+            ),
+            (
+                Some("Save"),
+                vec![SemanticChange::Updated, SemanticChange::Completed],
+            ),
+            (Some("save"), vec![SemanticChange::Removed]),
+            (Some(" Save "), vec![SemanticChange::Updated]),
+        ] {
+            deliver_semantic(&mut clients, &mut buffer, 3, &pane, control, &changes);
+        }
+        notify(&mut clients, &mut buffer, 3, &pane, EventKind::Exit);
+        notify(&mut clients, &mut buffer, 4, &pane, EventKind::Removed);
+        drop(clients);
+
+        let expected = [
+            vec![SemanticChange::Baseline, SemanticChange::Updated],
+            vec![SemanticChange::Updated],
+            vec![SemanticChange::Updated],
+            vec![SemanticChange::Removed],
+            Vec::new(),
+        ];
+        for (index, (mut reader, changes)) in readers.into_iter().zip(expected).enumerate() {
+            let mut bytes = String::new();
+            reader.read_to_string(&mut bytes).unwrap();
+            assert!(!bytes.contains("\"control\""));
+            assert!(!bytes.contains("Save"));
+            let events: Vec<Event> = serde_json::Deserializer::from_str(&bytes)
+                .into_iter::<Event>()
+                .map(|event| event.unwrap())
+                .collect();
+            for (offset, event) in events.iter().enumerate() {
+                assert_eq!(event.seq, offset as u64 + 1);
+            }
+            if index < 4 {
+                assert_eq!(events[0].kind, EventKind::Semantic);
+                assert_eq!(events[0].changes, changes);
+                assert_eq!(events[1].kind, EventKind::Exit);
+                assert!(events[1].changes.is_empty());
+                assert_eq!(events.len(), if index < 2 { 3 } else { 2 });
+            } else {
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].kind, EventKind::Removed);
+                assert!(events[0].changes.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn watch_controls_are_unique_and_follow_subscriber_scope() {
+        let (clients, _readers): (Vec<_>, Vec<_>) = [
+            (Scope::All, Some("save")),
+            (Scope::Pane(3), Some("save")),
+            (Scope::Pane(3), Some("Save")),
+            (Scope::Pane(4), Some("hidden")),
+            (Scope::All, None),
+        ]
+        .into_iter()
+        .map(|(scope, control)| semantic_listener(scope, Vec::new(), control))
+        .unzip();
+        let pane = semantic_pane();
+        assert_eq!(
+            semantic_interest(&clients, 3, &pane),
+            (true, vec!["Save", "save"])
+        );
+        assert_eq!(
+            semantic_interest(&clients, 4, &pane),
+            (true, vec!["hidden", "save"])
+        );
+        assert_eq!(
+            semantic_interest(&clients[1..3], 4, &pane),
+            (false, Vec::new())
+        );
+        assert_eq!(
+            semantic_interest(&clients[4..], 3, &pane),
+            (true, Vec::new())
+        );
+    }
+
+    #[test]
+    fn filtered_subscriptions_start_at_ready_without_replaying_changes() {
+        struct NoVisits;
+        impl Source for NoVisits {
+            fn visit(&mut self, _: impl FnMut(PaneId, &mut Session, Option<Window<'_>>)) {}
+        }
+        let (existing, _reader) = semantic_listener(Scope::All, Vec::new(), None);
+        let mut hub = Hub {
+            panes: BTreeMap::from([(3, semantic_pane())]),
+            subscribers: vec![existing],
+            ..Hub::default()
+        };
+        let pane = semantic_pane();
+        deliver_semantic(
+            &mut hub.subscribers,
+            &mut hub.buffer,
+            3,
+            &pane,
+            None,
+            &[SemanticChange::Updated],
+        );
+        let (stream, reader) = UnixStream::pair().unwrap();
+        hub.subscribe(
+            &stream,
+            &mut NoVisits,
+            None,
+            Some(3),
+            Some(SemanticFilter {
+                changes: vec![SemanticChange::Updated],
+                control: None,
+            }),
+        )
+        .unwrap();
+        drop(stream);
+        deliver_semantic(
+            &mut hub.subscribers,
+            &mut hub.buffer,
+            3,
+            &pane,
+            None,
+            &[SemanticChange::Opened],
+        );
+        deliver_semantic(
+            &mut hub.subscribers,
+            &mut hub.buffer,
+            3,
+            &pane,
+            None,
+            &[SemanticChange::Updated, SemanticChange::Removed],
+        );
+        hub.close();
+        let events: Vec<Event> = serde_json::Deserializer::from_reader(reader)
+            .into_iter::<Event>()
+            .map(|event| event.unwrap())
+            .collect();
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| (event.seq, event.kind))
+                .collect::<Vec<_>>(),
+            [
+                (0, EventKind::Ready),
+                (1, EventKind::Semantic),
+                (2, EventKind::Closed)
+            ]
+        );
+        assert_eq!(events[1].changes, [SemanticChange::Updated]);
     }
 }

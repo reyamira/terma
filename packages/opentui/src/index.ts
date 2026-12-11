@@ -143,7 +143,7 @@ export function provideTerma(
       await renderer.idle()
       return semanticSnapshot(renderer)
     },
-    observe(notify) {
+    observe(notify, notifyControl) {
       let previous: SemanticSnapshot | undefined
       let active = true
       let scheduled = false
@@ -155,7 +155,7 @@ export function provideTerma(
           scheduled = false
           if (!active) return
           const current = semanticSnapshot(renderer)
-          if (previous) notify(...snapshotChanges(previous, current))
+          if (previous) snapshotChanges(previous, current, notify, notifyControl)
           else notify("baseline")
           previous = current
         })
@@ -176,34 +176,42 @@ export function provideTerma(
   return { ...provider, close }
 }
 
-function snapshotChanges(previous: SemanticSnapshot, current: SemanticSnapshot): SemanticChange[] {
+function snapshotChanges(
+  previous: SemanticSnapshot,
+  current: SemanticSnapshot,
+  notify: (...changes: SemanticChange[]) => void,
+  notifyControl: (control: string, ...changes: Exclude<SemanticChange, "baseline">[]) => void,
+) {
   const before = new Map(previous.nodes.map((node) => [node.element, node]))
   const after = new Map(current.nodes.map((node) => [node.element, node]))
   const changes = new Set<SemanticChange>()
+  function report(node: SemanticNode, change: Exclude<SemanticChange, "baseline">) {
+    changes.add(change)
+    notifyControl(node.id, change)
+  }
   for (const node of previous.nodes) {
     if (!after.has(node.element)) {
-      changes.add("removed")
-      if (node.focused) changes.add("blurred")
+      report(node, "removed")
+      if (node.focused) report(node, "blurred")
     }
   }
   for (const node of current.nodes) {
     const old = before.get(node.element)
     if (!old) {
-      changes.add("added")
-      if (node.focused) changes.add("focused")
+      report(node, "added")
+      if (node.focused) report(node, "focused")
       continue
     }
-    if (node.focused !== old.focused) changes.add(node.focused ? "focused" : "blurred")
-    if (node.disabled !== old.disabled) changes.add(node.disabled ? "disabled" : "enabled")
-    if (node.id !== old.id || node.role !== old.role || node.label !== old.label) changes.add("updated")
+    if (node.focused !== old.focused) report(node, node.focused ? "focused" : "blurred")
+    if (node.disabled !== old.disabled) report(node, node.disabled ? "disabled" : "enabled")
+    if (node.id !== old.id || node.role !== old.role || node.label !== old.label) report(node, "updated")
   }
-  if (
-    changes.size === 0 &&
-    previous.nodes.some((node, index) => node.element !== current.nodes[index]?.element)
-  ) {
-    changes.add("updated")
+  if (changes.size === 0) {
+    for (const [index, node] of current.nodes.entries()) {
+      if (node.element !== previous.nodes[index]?.element) report(node, "updated")
+    }
   }
-  return [...changes]
+  notify(...changes)
 }
 
 function label(renderer: CliRenderer, renderable: Renderable | undefined, element: InteractableElement) {

@@ -52,7 +52,7 @@ Unexpected EOF and other stream failures are errors.
 
 The CLI `terma events NAME [--semantic] [--window WINDOW | --pane ID]` emits JSON Lines only.
 It emits `ready` first and exits on `closed`. Ctrl+C unsubscribes without stopping the session.
-MCP `subscribe_events {name, window?, pane?, semantic?}` returns `{subscription: string, event: Event}` with `ready`.
+MCP `subscribe_events {name, window?, pane?, semantic?, changes?, control?}` returns `{subscription: string, event: Event}` with `ready`.
 `next_event {subscription, timeoutMs?}` returns `{event: Event | null}`; its timeout defaults to 5000 milliseconds, with a 30000 maximum.
 `null` means timeout, not stream closure. `unsubscribe_events {subscription}` ends the subscription.
 IDs belong to one MCP process, with one outstanding read per subscription.
@@ -63,7 +63,7 @@ Clients discover it through `server/discover` using protocol version `2026-07-28
 Every request sends `io.modelcontextprotocol/protocolVersion` and
 `io.modelcontextprotocol/clientCapabilities: {"extensions":{"io.modelcontextprotocol/events":{}}}` in `_meta`.
 `events/list` advertises one static event type, `terma.session`, with `delivery: ["push"]`.
-`events/stream` takes `{name: "terma.session", arguments: {name, window?, pane?, semantic?}, cursor: null, heartbeatMs?}`.
+`events/stream` takes `{name: "terma.session", arguments: {name, window?, pane?, semantic?, changes?, control?}, cursor: null, heartbeatMs?}`.
 It has no replay. `notifications/events/active` replaces `ready`; subsequent `notifications/events/event` messages carry the unchanged Terma event in `data`.
 Those events start at `seq: 1` and include the final `closed`.
 Stream notifications correlate through `_meta["io.modelcontextprotocol/subscriptionId"]`, equal to the `events/stream` request ID.
@@ -79,10 +79,21 @@ Semantic subscriptions require `--host opentui`; only cooperating providers send
 Each `semantic` event includes a nonempty `changes` array of distinct lowercase values:
 `baseline`, `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, `updated`, `completed`, and `opened`.
 Changes contain no IDs, labels, arbitrary text, or snapshots. The daemon combines distinct changes between turns.
+Semantic filters select change names (`--change`, MCP `changes`) and one exact node ID (`--control`, MCP `control`).
+Only matching changes appear; lifecycle events always pass. Control filters exclude baseline and untargeted signals.
+The provider must support `semantic.controls` for control matches. Public events never identify the control.
 
 Subscribe before actions and wait for `ready`, or native MCP `notifications/events/active`.
 Read screens as needed; activity does not prove a visible result or authorize input.
 After disconnect, reconnect and refresh session, workspace, and screen state. Events do not recover missed state.
+
+### MCP Video Export Task
+
+`export_video {input, path, edit?, fps?, pixelRatio?, tailMs?, footer?, pointer?}` creates a new MP4 without overwriting files.
+MCP `2026-07-28` clients that declare `io.modelcontextprotocol/tasks` receive a task handle. Other clients wait for the result.
+Poll `tasks/get` with `taskId` for progress and the final tool result. Check `isError` even after `completed`.
+`tasks/cancel` requests cancellation. Exports request no input; `tasks/update` ignores unknown input keys.
+Tasks survive reconnects in the same private runtime directory. Metadata has a 24-hour TTL. Four exports can run concurrently.
 
 ### Workspace
 
@@ -164,7 +175,7 @@ Raw terminal output bytes containing text and terminal control sequences. Files 
 Optional application-provided structured UI state read with `show --format semantic`.
 For OpenTUI host launches, Terma provides a private `TERMA_SEMANTIC_SOCKET`.
 The adapter supports OpenTUI 0.4.x from 0.4.1 and 0.9.x from 0.9.17.
-A cooperating application advertises `semantic.snapshot` and optionally `semantic.events` in the version 1 hello.
+A cooperating application advertises `semantic.snapshot` and optionally `semantic.events` and `semantic.controls` in the version 1 hello.
 Without a provider, snapshot reads return an empty snapshot.
 Semantic state complements, but does not replace, visible terminal evidence from `show`.
 The OpenTUI adapter derives snapshots and semantic changes from a live renderer.

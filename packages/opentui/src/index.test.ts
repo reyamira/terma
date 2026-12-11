@@ -189,7 +189,7 @@ test("provides semantic snapshots over the discovered Terma socket", async () =>
       for (const line of lines) {
         const message = JSON.parse(line)
         if (message.type === "hello") {
-          expect(message.capabilities).toEqual(["semantic.snapshot", "semantic.events"])
+          expect(message.capabilities).toEqual(["semantic.snapshot", "semantic.events", "semantic.controls"])
           socket.write(`${JSON.stringify({ type: "ready", protocolVersion: 1 })}\n`)
           socket.write(`${JSON.stringify({ type: "semantic.snapshot", id: 1 })}\n`)
         }
@@ -405,8 +405,8 @@ async function semanticHost() {
     socketPath,
     next,
     send,
-    async watch(enabled: boolean) {
-      send({ type: "semantic.watch", enabled })
+    async watch(enabled: boolean, controls?: string[]) {
+      send({ type: "semantic.watch", enabled, ...(controls === undefined ? {} : { controls }) })
       send({ type: "semantic.snapshot", id: ++requestId })
       await next("result")
     },
@@ -447,7 +447,7 @@ test("reports only semantic changes from rendered state and explicit application
 
   try {
     expect(await provider.ready).toBe(true)
-    expect((await host.next("hello")).capabilities).toEqual(["semantic.snapshot", "semantic.events"])
+    expect((await host.next("hello")).capabilities).toEqual(["semantic.snapshot", "semantic.events", "semantic.controls"])
     provider.notify("completed")
     await host.watch(true)
     expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
@@ -562,5 +562,189 @@ test("removes render observation while unwatched, disconnected, and closed", asy
   } finally {
     provider.close()
     await host.close()
+  }
+})
+
+test("projects rendered changes onto exact control ids without cross-control changes", async () => {
+  const setup = await createTestRenderer({ width: 30, height: 8 })
+  const first = new BoxRenderable(setup.renderer, {
+    id: "duplicate",
+    width: 20,
+    height: 2,
+    focusable: true,
+  })
+  const second = new BoxRenderable(setup.renderer, {
+    id: "duplicate",
+    width: 20,
+    height: 2,
+    focusable: true,
+  })
+  const firstText = new TextRenderable(setup.renderer, { content: "First label" })
+  const secondText = new TextRenderable(setup.renderer, { content: "Second label" })
+  first.add(firstText)
+  second.add(secondText)
+  setup.renderer.root.add(first)
+  setup.renderer.root.add(second)
+  await setup.renderOnce()
+  const ids = semanticSnapshot(setup.renderer).nodes.map((node) => node.id)
+  const firstId = ids[0]!
+  const secondId = ids[1]!
+  const host = await semanticHost()
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+  })
+  const changed = (changes: string[], control?: string) => ({
+    type: "semantic.changed",
+    changes,
+    ...(control === undefined ? {} : { control }),
+  })
+  try {
+    await provider.ready
+    await host.watch(true, [firstId, secondId])
+    expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
+
+    firstText.content = "Changed first label"
+    Reflect.set(second, "disabled", true)
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated", "disabled"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"], firstId))
+    expect(await host.next("semantic.changed")).toEqual(changed(["disabled"], secondId))
+
+    first.focus()
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["focused"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["focused"], firstId))
+    second.focus()
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["blurred", "focused"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["blurred"], firstId))
+    expect(await host.next("semantic.changed")).toEqual(changed(["focused"], secondId))
+
+    second.visible = false
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["removed", "blurred"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["removed", "blurred"], secondId))
+    second.visible = true
+    await setup.renderOnce()
+    const added = semanticSnapshot(setup.renderer).nodes.find((node) => node.element === second.num)!
+    const addedChanges = added.focused ? ["added", "focused"] : ["added"]
+    expect(await host.next("semantic.changed")).toEqual(changed(addedChanges))
+    expect(await host.next("semantic.changed")).toEqual(changed(addedChanges, added.id))
+
+    await host.watch(true, [secondId])
+    firstText.content = "Only the global stream sees this"
+    secondText.content = "Only the second control sees this"
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"], secondId))
+    provider.notify("completed")
+    expect(await host.next("semantic.changed")).toEqual(changed(["completed"]))
+  } finally {
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("replaces control interest without restarting observation and preserves old host messages", async () => {
+  const host = await semanticHost()
+  let observations = 0
+  const provider = provideSemanticSnapshot({
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    snapshot: () => ({}),
+    observe(notify) {
+      observations++
+      notify("baseline")
+      return () => {}
+    },
+  })
+  const changed = (changes: string[], control?: string) => ({
+    type: "semantic.changed",
+    changes,
+    ...(control === undefined ? {} : { control }),
+  })
+  try {
+    await provider.ready
+    await host.watch(true)
+    expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
+    provider.notify("opened", "dialog")
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened"]))
+
+    await host.watch(true, ["dialog", "submit"])
+    for (let index = 0; index < 1_000; index++) {
+      provider.notify("opened", "dialog")
+      provider.notify("completed", "submit")
+      provider.notify("updated", "not-requested")
+    }
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened", "completed", "updated"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened"], "dialog"))
+    expect(await host.next("semantic.changed")).toEqual(changed(["completed"], "submit"))
+
+    await host.watch(true, ["submit"])
+    provider.notify("opened", "dialog")
+    provider.notify("completed", "submit")
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened", "completed"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["completed"], "submit"))
+
+    await host.watch(true)
+    provider.notify("opened", "dialog")
+    provider.notify("completed", "submit")
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened", "completed"]))
+    await host.watch(true, [])
+    provider.notify("opened", "submit")
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened"]))
+    expect(observations).toBe(1)
+
+    await host.watch(false)
+    provider.notify("completed", "submit")
+    await host.watch(true, ["dialog"])
+    expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
+    provider.notify("opened", "dialog")
+    provider.notify("completed", "submit")
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened", "completed"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened"], "dialog"))
+    expect(observations).toBe(2)
+  } finally {
+    provider.close()
+    await host.close()
+  }
+})
+
+test("rejects malformed control interest before observing", async () => {
+  const invalidControls = [
+    null,
+    "submit",
+    [""],
+    [1],
+    ["submit", "submit"],
+    ["é".repeat(129)],
+    Array.from({ length: 65 }, (_, index) => `control-${index}`),
+  ]
+  for (const controls of invalidControls) {
+    const host = await semanticHost()
+    const failed = Promise.withResolvers<unknown>()
+    let observations = 0
+    const provider = provideSemanticSnapshot({
+      application: { name: "fixture" },
+      socketPath: host.socketPath,
+      snapshot: () => ({}),
+      onError: failed.resolve,
+      observe(notify) {
+        observations++
+        notify("baseline")
+        return () => {}
+      },
+    })
+    try {
+      await provider.ready
+      host.send({ type: "semantic.watch", enabled: true, controls })
+      expect(await failed.promise).toBeInstanceOf(Error)
+      expect(observations).toBe(0)
+    } finally {
+      provider.close()
+      await host.close()
+    }
   }
 })
