@@ -1,11 +1,10 @@
 [package]
-name = "terminal-control"
+name = "terma"
 version = "0.6.0"
 edition = "2024"
 rust-version = "1.93"
 description = "Control and test terminal applications through stable visible state"
 license = "MIT"
-repository = "https://github.com/anomalyco/terminal-control"
 readme = "README.md"
 keywords = ["terminal", "tui", "testing", "automation", "ansi"]
 categories = ["command-line-utilities", "development-tools::testing"]
@@ -13,7 +12,7 @@ include = ["/src/**", "/schemas/**", "/Cargo.toml", "/Cargo.lock", "/README.md",
 autobins = false
 
 [[bin]]
-name = "termctrl"
+name = "terma"
 path = "src/main.rs"
 
 [dependencies]

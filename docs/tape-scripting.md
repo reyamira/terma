@@ -1,7 +1,7 @@
 # Tape Scripting
 
-`termctrl play FILE.tape` runs a deterministic terminal demo from readable source. A tape is distinct
-from a `.termctrl` recording: the tape describes intended actions, while a recording stores the timed
+`terma play FILE.tape` runs a deterministic terminal demo from readable source. A tape is distinct
+from a `.terma` recording: the tape describes intended actions, while a recording stores the timed
 terminal events that actually occurred. Video export remains a separate command after playback.
 
 ## Execution Contract
@@ -15,7 +15,7 @@ screen, truncated for diagnostics.
 
 Relative `Cwd` and `Record` paths resolve from the directory containing the tape. The default working
 directory is that directory, and host actions run in the configured working directory. `Record`
-creates a private `.termctrl` timeline through the normal session recorder. Run `termctrl video RECORDING
+creates a private `.terma` timeline through the normal session recorder. Run `terma video RECORDING
 --edit PLAN` explicitly after playback if a video is wanted.
 
 ## Syntax
@@ -38,7 +38,7 @@ All header directives must precede `Launch`:
 | `MaxBytes BYTES` | Retained terminal byte limit; defaults to 16 MiB. |
 | `Cwd PATH` | Launch and action working directory; defaults to the tape directory. |
 | `Env KEY VALUE` | Add or override one inherited environment value; repeat for multiple keys. |
-| `Record FILE.termctrl` | Opt into a recording, resolved from the tape directory. |
+| `Record FILE.terma` | Opt into a recording, resolved from the tape directory. |
 | `Pointer on\|off` | Opt into version 2 structured pointer recording; `on` requires `Record`. |
 | `Host none\|opentui` | Terminal host profile; defaults to `none`. |
 | `Color auto\|always\|never` | Color environment policy; defaults to `auto`. |
@@ -62,10 +62,12 @@ Steps follow `Launch` in order:
 | `Action PROGRAM [ARG ...] [Timeout DURATION]` | Run an in-session host action using exact argv. |
 | `Stop` | Required final command; stop the owned named session cleanly. |
 
-`Type` and `Key` accept the same input parser as `termctrl send`, including modifier chords such as
+`Type` and `Key` accept the same input parser as `terma send`, including modifier chords such as
 `shift+enter`. `Click`, `RightClick`, `Move`, and `Drag`
-reuse the normal SGR mouse implementation, so the application must enable the corresponding mouse
-tracking. Coordinates are application-cell coordinates, not screen pixels. The first `Move`
+use Ghostty's mode-aware mouse encoder. The target must enable tracking; Terma does not force SGR encoding.
+Drag motion needs button-event or any-event tracking. Unpressed `Move` hover needs any-event tracking.
+The `Click`, `RightClick`, `Move`, and `Drag` syntax does not change.
+Coordinates are application-cell coordinates, not screen pixels. The first `Move`
 establishes the tape pointer position with one honest no-button motion event; it does not invent a
 path from an unknown origin. Later Moves interpolate `Steps` events from the authoritative position,
 including the destination. Click and RightClick set the position to their target and Drag sets it to
@@ -81,10 +83,12 @@ With `Pointer on`, clicks, move, and drag also produce structured press, move, a
 an opt-in version 2 recording. RightClick events include `button: "secondary"`; the optional field is
 omitted for primary events. Render them with `save --recording ... --pointer` or `video --pointer`.
 Without that directive, tape recordings remain version 1 and existing Click/Drag behavior is
-unchanged; Move still sends its explicit no-button input to the application. `Pointer on` controls
+unchanged; Move requests no-button input subject to the target's active tracking mode. `Pointer on` controls
 capture only. Bare `--pointer` uses the fading renderer, while `--pointer=persistent` keeps the most
 recent event visible without prolonging press or click feedback. No overlay exists before the first
-event.
+event. Video `--pointer[=persistent]` animates travel and click feedback and defaults to 60 fps when enabled.
+Use `--fps` to override that rate. `--pointer-reduced-motion` requires `--pointer` and disables travel animation.
+Saved PNG and SVG screenshots remain static. Existing `.termctrl` recordings remain readable.
 
 `Setup`, `Action`, and `Cleanup` have a finite 30-second default timeout. A trailing
 `Timeout DURATION` overrides it. Each action starts in its own Unix process group; timeout terminates
@@ -110,7 +114,7 @@ Viewport 80 24
 Cell 9 18
 Cwd ".."
 Env TTT_SEED "fixed-demo"
-Record "captures/ttt.termctrl"
+Record "captures/ttt.terma"
 Pointer on
 Color always
 Setup "/usr/bin/cp" "fixtures/clean.json" "fixtures/game.json" Timeout 5s
@@ -132,7 +136,7 @@ Sleep 750ms
 Stop
 ```
 
-On success, `termctrl play FILE.tape` prints the canonical tape path and recording path, if any.
+On success, `terma play FILE.tape` prints the canonical tape path and recording path, if any.
 Use `--json` for the stable fields `status`, `tape`, `session`, and `recording`, or `--quiet` when a
 caller requires empty stdout.
 

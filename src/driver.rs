@@ -16,7 +16,7 @@ use crate::render;
 use crate::session::Session;
 use crate::shot::{ColorMode, Options};
 
-/// Current JSON Lines protocol version spoken by `termctrl driver`.
+/// Current JSON Lines protocol version spoken by `terma driver`.
 pub const PROTOCOL_VERSION: u8 = 1;
 
 /// Serve isolated embedded sessions over newline-delimited JSON requests and responses.
@@ -29,7 +29,7 @@ pub fn serve(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
         &json!({
             "type": "hello",
             "protocolVersion": PROTOCOL_VERSION,
-            "terminalControlVersion": env!("CARGO_PKG_VERSION")
+            "termaVersion": env!("CARGO_PKG_VERSION")
         }),
     )?;
     let mut sessions = HashMap::<String, ManagedSession>::new();
@@ -679,9 +679,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn driver_launch_can_clear_and_supply_environment() {
-        unsafe { std::env::set_var("TERMCTRL_PARENT_ONLY", "leak") };
+        unsafe { std::env::set_var("TERMA_PARENT_ONLY", "leak") };
         let requests = concat!(
-            r#"{"id":1,"method":"launch","sessionId":"app","params":{"command":["/bin/sh","-c","printf '%s:%s:%s' \"${TERMCTRL_PARENT_ONLY-unset}\" \"$VISIBLE\" \"${TERMCTRL_SEMANTIC_SOCKET-unset}\""],"inheritEnv":false,"env":{"VISIBLE":"set"}}}"#,
+            r#"{"id":1,"method":"launch","sessionId":"app","params":{"command":["/bin/sh","-c","printf '%s:%s:%s' \"${TERMA_PARENT_ONLY-unset}\" \"$VISIBLE\" \"${TERMA_SEMANTIC_SOCKET-unset}\""],"inheritEnv":false,"env":{"VISIBLE":"set"}}}"#,
             "\n",
             r#"{"id":2,"method":"capture","sessionId":"app","params":{"settleMs":10,"deadlineMs":2000}}"#,
             "\n",
@@ -694,7 +694,7 @@ mod tests {
             &mut output,
         )
         .unwrap();
-        unsafe { std::env::remove_var("TERMCTRL_PARENT_ONLY") };
+        unsafe { std::env::remove_var("TERMA_PARENT_ONLY") };
 
         let messages = String::from_utf8(output)
             .unwrap()
@@ -764,8 +764,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn idle_driver_continues_pumping_verbose_sessions() {
-        let marker =
-            std::env::temp_dir().join(format!("termctrl-driver-pump-{}", std::process::id()));
+        let marker = std::env::temp_dir().join(format!("terma-driver-pump-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let (mut requests, input) = UnixStream::pair().unwrap();
         let output = Arc::new(Mutex::new(Vec::new()));
@@ -799,7 +798,7 @@ mod tests {
     #[test]
     fn blocking_request_does_not_stop_other_session_output() {
         let marker = std::env::temp_dir().join(format!(
-            "termctrl-driver-concurrent-pump-{}",
+            "terma-driver-concurrent-pump-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&marker);

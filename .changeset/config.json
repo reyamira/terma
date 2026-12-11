@@ -4,12 +4,12 @@
   "commit": false,
   "fixed": [
     [
-      "@kitlangton/terminal-control",
-      "@kitlangton/terminal-control-opentui",
-      "@kitlangton/terminal-control-darwin-arm64",
-      "@kitlangton/terminal-control-darwin-x64",
-      "@kitlangton/terminal-control-linux-arm64-gnu",
-      "@kitlangton/terminal-control-linux-x64-gnu"
+      "@terma/test",
+      "@terma/opentui",
+      "@terma/darwin-arm64",
+      "@terma/darwin-x64",
+      "@terma/linux-arm64-gnu",
+      "@terma/linux-x64-gnu"
     ]
   ],
   "linked": [],

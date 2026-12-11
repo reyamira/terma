@@ -13,7 +13,7 @@ export function provideSemanticSnapshot(options: {
   readonly onError?: (error: unknown) => void
 }): Provider {
   if (!options.application.name) throw new TypeError("application.name is required")
-  const socketPath = options.socketPath ?? process.env.TERMCTRL_SEMANTIC_SOCKET
+  const socketPath = options.socketPath ?? process.env.TERMA_SEMANTIC_SOCKET
   if (!socketPath) return { enabled: false, ready: Promise.resolve(false), close() {} }
   const semanticSocketPath = socketPath
 
@@ -41,7 +41,7 @@ export function provideSemanticSnapshot(options: {
     socket = connection
     connection.setEncoding("utf8")
     const handshakeTimer = setTimeout(
-      () => fail(new Error("Terminal Control semantic handshake timed out")),
+      () => fail(new Error("Terma semantic handshake timed out")),
       5_000,
     )
     handshakeTimer.unref()
@@ -59,7 +59,7 @@ export function provideSemanticSnapshot(options: {
       const lines = buffer.split("\n")
       buffer = lines.pop() ?? ""
       for (const line of lines) {
-        if (!line) return fail(new Error("Terminal Control sent an empty semantic message"))
+        if (!line) return fail(new Error("Terma sent an empty semantic message"))
         try {
           receive(JSON.parse(line))
         } catch (error) {
@@ -80,7 +80,7 @@ export function provideSemanticSnapshot(options: {
     })
 
     function receive(message: unknown) {
-      if (!isRecord(message)) throw new Error("Terminal Control sent an invalid semantic message")
+      if (!isRecord(message)) throw new Error("Terma sent an invalid semantic message")
       if (message.type === "ready" && message.protocolVersion === 1 && !protocolReady) {
         protocolReady = true
         connectedOnce = true
@@ -90,7 +90,7 @@ export function provideSemanticSnapshot(options: {
         return
       }
       if (message.type !== "semantic.snapshot" || !protocolReady || !Number.isSafeInteger(message.id)) {
-        throw new Error("Terminal Control sent an invalid semantic snapshot request")
+        throw new Error("Terma sent an invalid semantic snapshot request")
       }
       const id = message.id as number
       Promise.resolve()

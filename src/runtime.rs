@@ -10,11 +10,9 @@ mod implementation {
     const MAX_SOCKET_PATH_BYTES: usize = 100;
 
     pub(crate) fn directory() -> Result<PathBuf> {
-        let path = std::env::var_os("TERMCTRL_RUNTIME_DIR")
+        let path = std::env::var_os("TERMA_RUNTIME_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(format!("/tmp/termctrl-{}", unsafe { libc::geteuid() }))
-            });
+            .unwrap_or_else(|| PathBuf::from(format!("/tmp/terma-{}", unsafe { libc::geteuid() })));
         require_absolute(&path)?;
         match fs::symlink_metadata(&path) {
             Ok(metadata) => require_private_directory(&path, &metadata)?,
@@ -43,7 +41,7 @@ mod implementation {
     pub(crate) fn ensure_socket_path(path: &Path, kind: &str) -> Result<()> {
         if path.as_os_str().as_encoded_bytes().len() >= MAX_SOCKET_PATH_BYTES {
             bail!(
-                "{kind} path is too long for portable Unix sockets: {}; set TERMCTRL_RUNTIME_DIR to a shorter directory",
+                "{kind} path is too long for portable Unix sockets: {}; set TERMA_RUNTIME_DIR to a shorter directory",
                 path.display()
             );
         }
@@ -69,7 +67,7 @@ mod implementation {
     fn require_absolute(path: &Path) -> Result<()> {
         if !path.is_absolute() {
             bail!(
-                "TERMCTRL_RUNTIME_DIR must be an absolute path: {}",
+                "TERMA_RUNTIME_DIR must be an absolute path: {}",
                 path.display()
             );
         }

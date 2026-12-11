@@ -1,4 +1,4 @@
-//! MCP tools for discovering and controlling named Terminal Control sessions.
+//! MCP tools for discovering and controlling named Terma sessions.
 
 use std::fs;
 use std::path::PathBuf;
@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 use crate::{render, session};
 
 #[derive(Debug, Clone)]
-pub struct TerminalControl;
+pub struct Terma;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SessionName {
-    #[schemars(description = "Named Terminal Control session")]
+    #[schemars(description = "Named Terma session")]
     name: String,
 }
 
@@ -149,7 +149,7 @@ struct ResizeRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct LayoutRequest {
-    #[schemars(description = "Named Terminal Control workspace")]
+    #[schemars(description = "Named Terma workspace")]
     name: String,
     #[serde(default)]
     #[schemars(
@@ -170,7 +170,7 @@ struct LayoutRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct PaneRequest {
-    #[schemars(description = "Named Terminal Control workspace")]
+    #[schemars(description = "Named Terma workspace")]
     name: String,
     #[schemars(description = "Stable workspace pane id")]
     pane: u32,
@@ -190,7 +190,7 @@ struct WindowScopeRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct WindowRequest {
-    #[schemars(description = "Named Terminal Control workspace")]
+    #[schemars(description = "Named Terma workspace")]
     name: String,
     #[schemars(description = "Exact stable workspace window name")]
     window: String,
@@ -199,7 +199,7 @@ struct WindowRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct ContextRequest {
-    #[schemars(description = "Named Terminal Control workspace")]
+    #[schemars(description = "Named Terma workspace")]
     name: String,
     #[serde(default)]
     #[schemars(description = "Optional stable pane id; omit for the selected pane")]
@@ -241,7 +241,7 @@ struct MoveWindowRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct CreateWindowRequest {
-    #[schemars(description = "Named Terminal Control workspace")]
+    #[schemars(description = "Named Terma workspace")]
     name: String,
     #[serde(default)]
     #[schemars(description = "Optional unique window name; defaults to window-N")]
@@ -429,8 +429,8 @@ struct ScreenArtifact {
 }
 
 #[tool_router(server_handler)]
-impl TerminalControl {
-    #[tool(description = "List running local Terminal Control sessions")]
+impl Terma {
+    #[tool(description = "List running local Terma sessions")]
     async fn list_sessions(&self) -> Result<Json<SessionList>, String> {
         blocking(|| {
             let sessions = session::list().map_err(format_error)?;
@@ -475,7 +475,7 @@ impl TerminalControl {
         .await
     }
 
-    #[tool(description = "List stable panes in a named Terminal Control workspace")]
+    #[tool(description = "List stable panes in a named Terma workspace")]
     async fn list_panes(
         &self,
         Parameters(request): Parameters<WindowScopeRequest>,
@@ -488,7 +488,7 @@ impl TerminalControl {
         .await
     }
 
-    #[tool(description = "List stable named windows in a Terminal Control workspace")]
+    #[tool(description = "List stable named windows in a Terma workspace")]
     async fn list_windows(
         &self,
         Parameters(SessionName { name }): Parameters<SessionName>,
@@ -827,7 +827,7 @@ impl TerminalControl {
 }
 
 pub async fn serve() -> anyhow::Result<()> {
-    TerminalControl.serve(stdio()).await?.waiting().await?;
+    Terma.serve(stdio()).await?.waiting().await?;
     Ok(())
 }
 
@@ -1067,7 +1067,7 @@ mod tests {
 
     #[test]
     fn publishes_object_shaped_tool_contracts() {
-        let tools = TerminalControl::tool_router().list_all();
+        let tools = Terma::tool_router().list_all();
         let names = tools
             .iter()
             .map(|tool| tool.name.as_ref())
@@ -1110,7 +1110,7 @@ mod tests {
 
     #[test]
     fn publishes_agent_discovery_fields_in_tool_schemas() {
-        let tools = TerminalControl::tool_router().list_all();
+        let tools = Terma::tool_router().list_all();
         let list = tools
             .iter()
             .find(|tool| tool.name.as_ref() == "list_sessions")
@@ -1199,7 +1199,7 @@ mod tests {
 
     #[test]
     fn publishes_immediate_screen_reads_without_settling_controls() {
-        let tools = TerminalControl::tool_router().list_all();
+        let tools = Terma::tool_router().list_all();
 
         for name in ["get_screen", "interact"] {
             let tool = tools
@@ -1266,7 +1266,7 @@ mod tests {
                 launch: session::SessionLaunch {
                     command: vec!["nvim".to_owned(), "README.md".to_owned()],
                     cwd: "/tmp/project".into(),
-                    record: Some("/tmp/editor.termctrl".into()),
+                    record: Some("/tmp/editor.terma".into()),
                     cols: 80,
                     rows: 24,
                     cell_width: 8,
@@ -1295,7 +1295,7 @@ mod tests {
                 "idleForMs": 250,
                 "hasVisibleContent": true,
                 "recording": true,
-                "recordingPath": "/tmp/editor.termctrl",
+                "recordingPath": "/tmp/editor.terma",
                 "logsTruncated": true,
             })
         );

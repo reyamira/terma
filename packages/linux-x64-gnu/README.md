@@ -1,3 +1,3 @@
-# @kitlangton/terminal-control-linux-x64-gnu
+# @terma/linux-x64-gnu
 
-Native Linux x64 GNU `termctrl` binary installed automatically by `@kitlangton/terminal-control`.
+Native Linux x64 GNU `terma` binary installed automatically by `@terma/test`.

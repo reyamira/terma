@@ -1,22 +1,22 @@
-# @kitlangton/terminal-control
+# @terma/test
 
-Typed terminal application control and testing client for `termctrl driver`, with stable screen snapshots, keyboard interaction, readable logs, recordings, and opt-in failure evidence.
+Typed terminal application control and testing client for `terma driver`, with stable screen snapshots, keyboard interaction, readable logs, recordings, and opt-in failure evidence.
 
 Install the package alongside Vitest:
 
 ```bash
-bun add -d @kitlangton/terminal-control vitest
+bun add -d @terma/test vitest
 ```
 
-The matching native `termctrl` binary is installed automatically on macOS or GNU/Linux on arm64 or x64:
+The matching native `terma` binary is installed automatically on macOS or GNU/Linux on arm64 or x64:
 
 ```ts
-import { TerminalControl } from "@kitlangton/terminal-control"
+import { Terma } from "@terma/test"
 
-await using terminal = await TerminalControl.make()
+await using terminal = await Terma.make()
 ```
 
-For development or custom native builds, the runtime resolves an explicit `binaryPath` first, then `TERMCTRL_BINARY`, before the installed native package.
+For custom builds, the runtime resolves `binaryPath` first, then `TERMA_BINARY`, then the installed native package.
 
 Visible screen text and frames are stable snapshot surfaces:
 
@@ -26,4 +26,6 @@ await session.screen.waitForText("Ready")
 expect(await session.screen.text()).toMatchSnapshot()
 ```
 
-For line-oriented output, use `session.logs.text()`; for exact ANSI/VT bytes, use `session.transcript.ansi()`. Artifact and recording configuration is opt-in because terminal output and input may contain secrets. See the [full client documentation](https://github.com/anomalyco/terminal-control/blob/main/docs/typescript-client.md) for the complete workflow.
+For line-oriented output, use `session.logs.text()`; for exact ANSI/VT bytes, use `session.transcript.ansi()`.
+Artifact and recording configuration is opt-in because terminal output and input may contain secrets.
+See `docs/typescript-client.md` in the source checkout for the complete workflow.

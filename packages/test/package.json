@@ -1,13 +1,8 @@
 {
-  "name": "@kitlangton/terminal-control",
+  "name": "@terma/test",
   "version": "0.6.0",
   "description": "Typed terminal application control and testing with snapshots, recordings, and failure artifacts",
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/anomalyco/terminal-control.git",
-    "directory": "packages/test"
-  },
   "type": "module",
   "files": [
     "dist",
@@ -33,15 +28,15 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "test": "cargo build --manifest-path ../../Cargo.toml --bin termctrl && bun test src/index.test.ts",
+    "test": "cargo build --manifest-path ../../Cargo.toml --bin terma && bun test src/index.test.ts",
     "typecheck": "tsc --noEmit",
     "prepack": "bun run build"
   },
   "optionalDependencies": {
-    "@kitlangton/terminal-control-darwin-arm64": "0.6.0",
-    "@kitlangton/terminal-control-darwin-x64": "0.6.0",
-    "@kitlangton/terminal-control-linux-arm64-gnu": "0.6.0",
-    "@kitlangton/terminal-control-linux-x64-gnu": "0.6.0"
+    "@terma/darwin-arm64": "0.6.0",
+    "@terma/darwin-x64": "0.6.0",
+    "@terma/linux-arm64-gnu": "0.6.0",
+    "@terma/linux-x64-gnu": "0.6.0"
   },
   "peerDependencies": {
     "vitest": ">=3.0.0"

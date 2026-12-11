@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BoxRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
-import { elements, provideTerminalControl, semanticSnapshot } from "./index"
+import { elements, provideTerma, semanticSnapshot } from "./index"
 import { provideSemanticSnapshot } from "./provider"
 
 test("discovers the same live interactable elements used by semantic snapshots", async () => {
@@ -34,7 +34,7 @@ test("discovers the same live interactable elements used by semantic snapshots",
     },
   ])
   expect(semanticSnapshot(setup.renderer)).toEqual({
-    format: "termctrl-semantic-snapshot-v1",
+    format: "terma-semantic-snapshot-v1",
     nodes: [
       {
         id: "submit",
@@ -162,7 +162,7 @@ test("keeps generated semantic node ids unique", async () => {
   setup.renderer.destroy()
 })
 
-test("provides semantic snapshots over the discovered Terminal Control socket", async () => {
+test("provides semantic snapshots over the discovered Terma socket", async () => {
   const setup = await createTestRenderer({ width: 20, height: 5 })
   setup.renderer.root.add(
     new BoxRenderable(setup.renderer, {
@@ -173,7 +173,7 @@ test("provides semantic snapshots over the discovered Terminal Control socket", 
     }),
   )
   await setup.renderOnce()
-  const directory = await mkdtemp(join(tmpdir(), "termctrl-opentui-"))
+  const directory = await mkdtemp(join(tmpdir(), "terma-opentui-"))
   const socketPath = join(directory, "semantic.sock")
   let resolveResult!: (value: unknown) => void
   const result = new Promise((resolve) => {
@@ -201,7 +201,7 @@ test("provides semantic snapshots over the discovered Terminal Control socket", 
     server.once("error", reject)
     server.listen(socketPath, resolve)
   })
-  const provider = provideTerminalControl(setup.renderer, {
+  const provider = provideTerma(setup.renderer, {
     application: { name: "fixture", version: "1.0.0" },
     socketPath,
   })
@@ -217,8 +217,8 @@ test("provides semantic snapshots over the discovered Terminal Control socket", 
   }
 })
 
-test("reconnects after an established Terminal Control connection closes", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "termctrl-opentui-reconnect-"))
+test("reconnects after an established Terma connection closes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "terma-opentui-reconnect-"))
   const socketPath = join(directory, "semantic.sock")
   let connections = 0
   let resolveResult!: (value: unknown) => void
@@ -252,7 +252,7 @@ test("reconnects after an established Terminal Control connection closes", async
   const provider = provideSemanticSnapshot({
     application: { name: "fixture" },
     socketPath,
-    snapshot: () => ({ format: "termctrl-semantic-snapshot-v1", nodes: [] }),
+    snapshot: () => ({ format: "terma-semantic-snapshot-v1", nodes: [] }),
   })
 
   try {
@@ -264,7 +264,7 @@ test("reconnects after an established Terminal Control connection closes", async
           throw new Error("provider did not reconnect")
         }),
       ]),
-    ).toEqual({ format: "termctrl-semantic-snapshot-v1", nodes: [] })
+    ).toEqual({ format: "terma-semantic-snapshot-v1", nodes: [] })
     expect(connections).toBe(2)
   } finally {
     provider.close()
@@ -274,7 +274,7 @@ test("reconnects after an established Terminal Control connection closes", async
 })
 
 test("keeps retrying when the first reconnect attempt fails", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "termctrl-opentui-retry-"))
+  const directory = await mkdtemp(join(tmpdir(), "terma-opentui-retry-"))
   const socketPath = join(directory, "semantic.sock")
   let firstSocket: import("node:net").Socket | undefined
   let resolveFailedRetry!: () => void

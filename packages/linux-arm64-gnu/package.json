@@ -1,9 +1,8 @@
 {
-  "name": "@kitlangton/terminal-control-linux-arm64-gnu",
+  "name": "@terma/linux-arm64-gnu",
   "version": "0.6.0",
-  "description": "Native termctrl binary for Terminal Control on Linux arm64 GNU",
+  "description": "Native terma binary for Terma on Linux arm64 GNU",
   "license": "MIT",
-  "repository": "https://github.com/anomalyco/terminal-control",
   "os": [
     "linux"
   ],
@@ -14,12 +13,12 @@
     "glibc"
   ],
   "files": [
-    "bin/termctrl",
+    "bin/terma",
     "README.md",
     "LICENSE"
   ],
   "bin": {
-    "termctrl": "bin/termctrl"
+    "terma": "bin/terma"
   },
   "publishConfig": {
     "access": "public"

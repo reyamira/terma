@@ -47,6 +47,20 @@ pub struct PointerOverlay {
 pub enum PointerMode {
     Fading,
     Persistent,
+    /// Keep fades and click evidence without pointer travel or press scaling.
+    ReducedMotion,
+    /// Retain the last position without pointer travel or press scaling.
+    PersistentReducedMotion,
+}
+
+impl PointerMode {
+    pub(crate) fn persistent(self) -> bool {
+        matches!(self, Self::Persistent | Self::PersistentReducedMotion)
+    }
+
+    pub(crate) fn reduced_motion(self) -> bool {
+        matches!(self, Self::ReducedMotion | Self::PersistentReducedMotion)
+    }
 }
 
 impl PointerOverlay {
@@ -55,10 +69,7 @@ impl PointerOverlay {
     }
 
     pub fn from_snapshot_with_mode(pointer: PointerSnapshot, mode: PointerMode) -> Option<Self> {
-        let opacity = if mode == PointerMode::Persistent
-            || pointer.pressed
-            || pointer.age_ms <= POINTER_HOLD_MS
-        {
+        let opacity = if mode.persistent() || pointer.pressed || pointer.age_ms <= POINTER_HOLD_MS {
             u8::MAX
         } else {
             let fade_age = pointer.age_ms.saturating_sub(POINTER_HOLD_MS);
@@ -152,11 +163,11 @@ fn pointer_svg(pointer: PointerOverlay, options: &Options) -> String {
         x + 13.0 * scale,
         y + 8.0 * scale,
     );
-    let mut output = r#"<g data-termctrl-pointer="true">"#.to_owned();
+    let mut output = r#"<g data-terma-pointer="true">"#.to_owned();
     if click > 0.0 {
         let radius = (1.0 - click) * 8.0 * scale + 4.0 * scale;
         output.push_str(&format!(
-            r##"<circle data-termctrl-pointer-click="true" cx="{x}" cy="{y}" r="{radius}" fill="none" stroke="#67e8f9" stroke-width="{}" opacity="{}"/>"##,
+            r##"<circle data-terma-pointer-click="true" cx="{x}" cy="{y}" r="{radius}" fill="none" stroke="#67e8f9" stroke-width="{}" opacity="{}"/>"##,
             if pointer.pressed { 2.5 } else { 2.0 },
             click * opacity * 0.8,
         ));
@@ -176,6 +187,13 @@ pub struct PngRenderer {
     options: resvg::usvg::Options<'static>,
 }
 
+/// One bounded video base layer, with its original SVG coordinate space.
+pub(crate) struct Rasterized {
+    pixmap: resvg::tiny_skia::Pixmap,
+    size: resvg::usvg::Size,
+    pixel_ratio: f32,
+}
+
 impl PngRenderer {
     pub fn new() -> Self {
         let mut options = resvg::usvg::Options::default();
@@ -184,6 +202,13 @@ impl PngRenderer {
     }
 
     pub fn render(&self, svg: &str, path: &Path, pixel_ratio: f32) -> Result<()> {
+        self.rasterize(svg, pixel_ratio)?
+            .pixmap
+            .save_png(path)
+            .context("write PNG artifact")
+    }
+
+    pub(crate) fn rasterize(&self, svg: &str, pixel_ratio: f32) -> Result<Rasterized> {
         if !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {
             anyhow::bail!("PNG pixel ratio must be finite and greater than zero");
         }
@@ -210,8 +235,77 @@ impl PngRenderer {
             resvg::tiny_skia::Transform::from_scale(pixel_ratio, pixel_ratio),
             &mut pixmap.as_mut(),
         );
-        pixmap.save_png(path).context("write PNG artifact")?;
-        Ok(())
+        Ok(Rasterized {
+            pixmap,
+            size: tree.size(),
+            pixel_ratio,
+        })
+    }
+
+    pub(crate) fn render_overlay(
+        &self,
+        base: &Rasterized,
+        overlay: &str,
+        path: &Path,
+    ) -> Result<()> {
+        if overlay.is_empty() {
+            return base.pixmap.save_png(path).context("write PNG artifact");
+        }
+        let mut pixmap = base.pixmap.clone();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}">{overlay}</svg>"#,
+            base.size.width(),
+            base.size.height(),
+        );
+        let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &self.options)
+            .context("parse pointer SVG")?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(base.pixel_ratio, base.pixel_ratio),
+            &mut pixmap.as_mut(),
+        );
+        pixmap.save_png(path).context("write PNG artifact")
+    }
+}
+
+#[cfg(test)]
+mod raster_tests {
+    use super::*;
+
+    #[test]
+    fn overlay_reuses_immutable_base_and_preserves_fractional_coordinate_space() {
+        let renderer = PngRenderer::new();
+        let base = renderer
+            .rasterize(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="5.5" height="4.5"><rect width="100%" height="100%" fill="#111827"/></svg>"##,
+                1.5,
+            )
+            .unwrap();
+        let original = base.pixmap.data().to_vec();
+        let path =
+            std::env::temp_dir().join(format!("terma-pointer-overlay-{}.png", std::process::id()));
+        renderer
+            .render_overlay(
+                &base,
+                r##"<rect width="100%" height="100%" fill="#ffffff"/>"##,
+                &path,
+            )
+            .unwrap();
+        let overlay = resvg::tiny_skia::Pixmap::load_png(&path).unwrap();
+        assert_eq!(base.pixmap.data(), original);
+        assert_eq!(
+            (overlay.width(), overlay.height()),
+            (base.pixmap.width(), base.pixmap.height())
+        );
+        assert_ne!(overlay.data(), original);
+        assert_eq!(base.size.width(), 5.5);
+        assert_eq!(base.size.height(), 4.5);
+        renderer.render_overlay(&base, "", &path).unwrap();
+        assert_eq!(
+            resvg::tiny_skia::Pixmap::load_png(&path).unwrap().data(),
+            original
+        );
+        std::fs::remove_file(path).unwrap();
     }
 }
 
@@ -571,13 +665,13 @@ mod tests {
             },
         );
 
-        assert!(!output.contains("data-termctrl-pointer"), "{output}");
+        assert!(!output.contains("data-terma-pointer"), "{output}");
     }
     use crate::frame::{Attributes, Color, Frame, Underline};
 
     #[test]
     fn rejects_png_allocations_above_the_pixel_limit() {
-        let path = std::env::temp_dir().join("termctrl-oversized-png-test.png");
+        let path = std::env::temp_dir().join("terma-oversized-png-test.png");
         let error = PngRenderer::new()
             .render(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,

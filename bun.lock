@@ -9,35 +9,35 @@
       },
     },
     "packages/darwin-arm64": {
-      "name": "@kitlangton/terminal-control-darwin-arm64",
+      "name": "@terma/darwin-arm64",
       "version": "0.6.0",
       "bin": {
-        "termctrl": "bin/termctrl",
+        "terma": "bin/terma",
       },
     },
     "packages/darwin-x64": {
-      "name": "@kitlangton/terminal-control-darwin-x64",
+      "name": "@terma/darwin-x64",
       "version": "0.6.0",
       "bin": {
-        "termctrl": "bin/termctrl",
+        "terma": "bin/terma",
       },
     },
     "packages/linux-arm64-gnu": {
-      "name": "@kitlangton/terminal-control-linux-arm64-gnu",
+      "name": "@terma/linux-arm64-gnu",
       "version": "0.6.0",
       "bin": {
-        "termctrl": "bin/termctrl",
+        "terma": "bin/terma",
       },
     },
     "packages/linux-x64-gnu": {
-      "name": "@kitlangton/terminal-control-linux-x64-gnu",
+      "name": "@terma/linux-x64-gnu",
       "version": "0.6.0",
       "bin": {
-        "termctrl": "bin/termctrl",
+        "terma": "bin/terma",
       },
     },
     "packages/opentui": {
-      "name": "@kitlangton/terminal-control-opentui",
+      "name": "@terma/opentui",
       "version": "0.6.0",
       "devDependencies": {
         "@opentui/core": "^0.4.5",
@@ -50,7 +50,7 @@
       },
     },
     "packages/test": {
-      "name": "@kitlangton/terminal-control",
+      "name": "@terma/test",
       "version": "0.6.0",
       "devDependencies": {
         "@types/bun": "^1.3.0",
@@ -59,10 +59,10 @@
         "vitest": "^3.2.4",
       },
       "optionalDependencies": {
-        "@kitlangton/terminal-control-darwin-arm64": "0.6.0",
-        "@kitlangton/terminal-control-darwin-x64": "0.6.0",
-        "@kitlangton/terminal-control-linux-arm64-gnu": "0.6.0",
-        "@kitlangton/terminal-control-linux-x64-gnu": "0.6.0",
+        "@terma/darwin-arm64": "0.6.0",
+        "@terma/darwin-x64": "0.6.0",
+        "@terma/linux-arm64-gnu": "0.6.0",
+        "@terma/linux-x64-gnu": "0.6.0",
       },
       "peerDependencies": {
         "vitest": ">=3.0.0",
@@ -165,18 +165,6 @@
 
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.5.5", "", {}, "sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og=="],
 
-    "@kitlangton/terminal-control": ["@kitlangton/terminal-control@workspace:packages/test"],
-
-    "@kitlangton/terminal-control-darwin-arm64": ["@kitlangton/terminal-control-darwin-arm64@workspace:packages/darwin-arm64"],
-
-    "@kitlangton/terminal-control-darwin-x64": ["@kitlangton/terminal-control-darwin-x64@workspace:packages/darwin-x64"],
-
-    "@kitlangton/terminal-control-linux-arm64-gnu": ["@kitlangton/terminal-control-linux-arm64-gnu@workspace:packages/linux-arm64-gnu"],
-
-    "@kitlangton/terminal-control-linux-x64-gnu": ["@kitlangton/terminal-control-linux-x64-gnu@workspace:packages/linux-x64-gnu"],
-
-    "@kitlangton/terminal-control-opentui": ["@kitlangton/terminal-control-opentui@workspace:packages/opentui"],
-
     "@manypkg/find-root": ["@manypkg/find-root@1.1.0", "", { "dependencies": { "@babel/runtime": "^7.5.5", "@types/node": "^12.7.1", "find-up": "^4.1.0", "fs-extra": "^8.1.0" } }, "sha512-mki5uBvhHzO8kYYix/WRy2WX8S3B5wdVSc9D6KcU5lQNglP2yt58/VfLuAK49glRXChosY8ap2oJ1qgma3GUVA=="],
 
     "@manypkg/get-packages": ["@manypkg/get-packages@1.1.3", "", { "dependencies": { "@babel/runtime": "^7.5.5", "@changesets/types": "^4.0.1", "@manypkg/find-root": "^1.1.0", "fs-extra": "^8.1.0", "globby": "^11.0.0", "read-yaml-file": "^1.1.0" } }, "sha512-fo+QhuU3qE/2TQMQmbVMqaQ6EWbMhi4ABWP+O4AM1NqPBuy0OrApV5LO6BrrgnhtAHS2NH6RrVk9OL181tTi8A=="],
@@ -254,6 +242,18 @@
     "@rollup/rollup-win32-x64-gnu": ["@rollup/rollup-win32-x64-gnu@4.60.4", "", { "os": "win32", "cpu": "x64" }, "sha512-DRS4G7mi9lJxqEDezIkKCaUIKCrLUUDCUaCsTPCi/rtqaC6D/jjwslMQyiDU50Ka0JKpeXeRBFBAXwArY52vBw=="],
 
     "@rollup/rollup-win32-x64-msvc": ["@rollup/rollup-win32-x64-msvc@4.60.4", "", { "os": "win32", "cpu": "x64" }, "sha512-QVTUovf40zgTqlFVrKA1uXMVvU2QWEFWfAH8Wdc48IxLvrJMQVMBRjuQyUpzZCDkakImib9eVazbWlC6ksWtJw=="],
+
+    "@terma/darwin-arm64": ["@terma/darwin-arm64@workspace:packages/darwin-arm64"],
+
+    "@terma/darwin-x64": ["@terma/darwin-x64@workspace:packages/darwin-x64"],
+
+    "@terma/linux-arm64-gnu": ["@terma/linux-arm64-gnu@workspace:packages/linux-arm64-gnu"],
+
+    "@terma/linux-x64-gnu": ["@terma/linux-x64-gnu@workspace:packages/linux-x64-gnu"],
+
+    "@terma/opentui": ["@terma/opentui@workspace:packages/opentui"],
+
+    "@terma/test": ["@terma/test@workspace:packages/test"],
 
     "@types/bun": ["@types/bun@1.3.14", "", { "dependencies": { "bun-types": "1.3.14" } }, "sha512-h1hFqFVcvAvD9j9K7ZW7vd82aSA+rTdznZa+5bwvCwqSB1jmmfLcbIWhOLx1/+boy/xmjgCs/OMUL8hRJSmnPw=="],
 

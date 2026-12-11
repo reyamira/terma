@@ -5,20 +5,20 @@ import { fileURLToPath } from "node:url"
 const manifestUrl = new URL("../package.json", import.meta.url)
 const originalManifest = await readFile(manifestUrl, "utf8")
 const manifest = JSON.parse(originalManifest)
-const terminalControl = JSON.parse(
+const terma = JSON.parse(
   await readFile(new URL("../../test/package.json", import.meta.url), "utf8"),
 )
 const check = process.argv.includes("--check")
 
-const aligned = manifest.version !== terminalControl.version
+const aligned = manifest.version !== terma.version
 if (aligned && !check) {
   throw new Error(
-    `${manifest.name} is ${manifest.version}, but ${terminalControl.name} is ${terminalControl.version}; prepare the aligned release versions before publishing`,
+    `${manifest.name} is ${manifest.version}, but ${terma.name} is ${terma.version}; prepare the aligned release versions before publishing`,
   )
 }
 if (aligned) {
-  console.log(`aligning ${manifest.name} from ${manifest.version} to ${terminalControl.version}`)
-  manifest.version = terminalControl.version
+  console.log(`aligning ${manifest.name} from ${manifest.version} to ${terma.version}`)
+  manifest.version = terma.version
   await writeFile(manifestUrl, `${JSON.stringify(manifest, null, 2)}\n`)
 }
 

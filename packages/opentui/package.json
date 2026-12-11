@@ -1,13 +1,8 @@
 {
-  "name": "@kitlangton/terminal-control-opentui",
+  "name": "@terma/opentui",
   "version": "0.6.0",
-  "description": "Expose consistent OpenTUI semantic snapshots through Terminal Control",
+  "description": "Expose consistent OpenTUI semantic snapshots through Terma",
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/anomalyco/terminal-control.git",
-    "directory": "packages/opentui"
-  },
   "type": "module",
   "files": [
     "dist",

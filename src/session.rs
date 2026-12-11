@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,14 +31,14 @@ const WORKSPACE_CONTROL_PROTOCOL_VERSION: u8 = 5;
 const SEMANTIC_PROTOCOL_VERSION: u8 = 6;
 const POINTER_PROTOCOL_VERSION: u8 = 7;
 const POINTER_BUTTON_PROTOCOL_VERSION: u8 = 8;
-const MOUSE_INPUT_PROTOCOL_VERSION: u8 = 9;
+const MOUSE_INPUT_PROTOCOL_VERSION: u8 = 10;
 const CURRENT_PROTOCOL_VERSION: u8 = MOUSE_INPUT_PROTOCOL_VERSION;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
 fn attachment_rejection(name: &str, error: &str) -> anyhow::Error {
     if error == ATTACHED_TERMINAL_ERROR {
         anyhow::anyhow!(
-            "workspace {name:?} already has an attached terminal; detach it there with ctrl-b d, or choose another workspace with `termctrl run NAME`"
+            "workspace {name:?} already has an attached terminal; detach it there with ctrl-b d, or choose another workspace with `terma run NAME`"
         )
     } else {
         anyhow::anyhow!(error.to_owned())
@@ -58,7 +58,7 @@ struct Output {
 ///
 /// `Session` is the embedded equivalent of the CLI `session` lifecycle. It owns a PTY and the
 /// visible terminal state, so callers can send input, wait for content, take shots, and resize
-/// without spawning a new `termctrl` command for each action. Ghostty terminal state is
+/// without spawning a new `terma` command for each action. Ghostty terminal state is
 /// thread-confined, so a session must remain on the thread where it was created.
 pub struct Session {
     master: Box<dyn MasterPty + Send>,
@@ -69,6 +69,7 @@ pub struct Session {
     ansi: Vec<u8>,
     host: Host,
     receive: Receiver<Option<Output>>,
+    pending_output: Option<Output>,
     max_bytes: usize,
     ansi_truncated: bool,
     output_closed: bool,
@@ -174,7 +175,6 @@ fn is_false(value: &bool) -> bool {
 #[doc(hidden)]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MouseInput {
-    pub bytes: Vec<u8>,
     pub x: u16,
     pub y: u16,
     pub phase: PointerPhase,
@@ -258,7 +258,7 @@ impl Session {
             TerminalCore::new_with_theme(options.rows, options.cols, SCROLLBACK_ROWS, theme)?;
         let started = Instant::now();
         if options.pointer_recording && record.is_none() {
-            bail!("pointer recording requires a .termctrl recording path");
+            bail!("pointer recording requires a .terma recording path");
         }
         let recording = record
             .map(|path| {
@@ -347,6 +347,7 @@ impl Session {
             ansi: Vec::new(),
             host: Host::new_with_theme(writer, options, theme),
             receive,
+            pending_output: None,
             max_bytes: options.max_bytes,
             ansi_truncated: false,
             output_closed: false,
@@ -407,6 +408,25 @@ impl Session {
         self.terminal.set_theme(theme)?;
         self.host.set_theme(theme);
         Ok(())
+    }
+
+    fn mouse_encoder(&self) -> Result<crate::terminal_core::mouse::MouseEncoder> {
+        self.terminal
+            .mouse_encoder(self.cols, self.rows, self.cell_width, self.cell_height)
+    }
+
+    pub(crate) fn send_attached_mouse(
+        &mut self,
+        code: u8,
+        release: bool,
+        x: u16,
+        y: u16,
+    ) -> Result<bool> {
+        let report = self.mouse_encoder()?.attached(code, release, x, y)?;
+        if report.bytes().is_empty() {
+            return Ok(true);
+        }
+        self.send_current_if_open(report.bytes())
     }
 
     pub(crate) fn send_current_if_open(&mut self, input: &[u8]) -> Result<bool> {
@@ -490,9 +510,12 @@ impl Session {
             bail!("session command has exited");
         }
         validate_mouse_input(input, self.cols, self.rows)?;
+        let reports = self.mouse_encoder()?.gesture(input)?;
         let last = input.len().saturating_sub(1);
-        for (index, event) in input.iter().enumerate() {
-            self.write_input(&event.bytes)?;
+        for (index, (event, report)) in input.iter().zip(reports).enumerate() {
+            if !report.bytes().is_empty() {
+                self.write_input(report.bytes())?;
+            }
             if self.launch.pointer_recording {
                 let recording = self
                     .recording
@@ -529,7 +552,7 @@ impl Session {
             if Instant::now() >= deadline {
                 bail!("timed out waiting for visible terminal text {text:?}");
             }
-            thread::sleep(Duration::from_millis(10));
+            self.wait_for_output(deadline)?;
         }
     }
 
@@ -587,7 +610,7 @@ impl Session {
             if let Some(reason) = reason {
                 return Ok(CaptureResult {
                     shot: Shot {
-                        frame: self.terminal.frame()?,
+                        frame: self.terminal.frame()?.clone(),
                         ansi: self.ansi.clone(),
                         pointer_recording: self.launch.pointer_recording,
                         pointer: self.pointer.map(|pointer| {
@@ -709,7 +732,7 @@ impl Session {
         self.consume_batch()
     }
 
-    pub(crate) fn current_frame(&mut self) -> Result<Frame> {
+    pub(crate) fn current_frame(&mut self) -> Result<&Frame> {
         self.terminal.frame()
     }
 
@@ -733,7 +756,7 @@ impl Session {
     pub(crate) fn snapshot(&mut self) -> Result<Shot> {
         self.consume_batch()?;
         Ok(Shot {
-            frame: self.terminal.frame()?,
+            frame: self.terminal.frame()?.clone(),
             ansi: self.ansi.clone(),
             pointer_recording: self.launch.pointer_recording,
             pointer: self
@@ -767,7 +790,10 @@ impl Session {
 
     fn consume_output_batch(&mut self) -> Result<()> {
         let mut outputs = Vec::new();
-        for _ in 0..OUTPUT_BATCH {
+        if let Some(output) = self.pending_output.take() {
+            outputs.push(output);
+        }
+        for _ in outputs.len()..OUTPUT_BATCH {
             match self.receive.try_recv() {
                 Ok(Some(output)) => outputs.push(output),
                 Ok(None) | Err(TryRecvError::Disconnected) => {
@@ -780,7 +806,33 @@ impl Session {
         self.apply_outputs(outputs)
     }
 
+    pub(crate) fn wait_for_output(&mut self, deadline: Instant) -> Result<()> {
+        // Wake readiness checks on output, but keep callbacks, semantics, and exit polling bounded.
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(10));
+        if self.pending_output.is_some() {
+            return Ok(());
+        }
+        if self.output_closed {
+            // A closed channel is always ready; avoid spinning while the process is still alive.
+            thread::sleep(timeout);
+            return Ok(());
+        }
+        match self.receive.recv_timeout(timeout) {
+            // Leave parsing to the next pump so workspace activity and recording observe the change.
+            Ok(Some(output)) => self.pending_output = Some(output),
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => self.output_closed = true,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        Ok(())
+    }
+
     fn consume_one(&mut self) -> Result<bool> {
+        if let Some(output) = self.pending_output.take() {
+            self.apply_output(output)?;
+            return Ok(true);
+        }
         match self.receive.try_recv() {
             Ok(Some(output)) => {
                 self.apply_output(output)?;
@@ -1199,31 +1251,31 @@ impl ProtocolCapability {
     const fn restart_error(self) -> &'static str {
         match self {
             Self::Pane => {
-                "running session predates pane layout control; restart it with the current termctrl"
+                "running session predates pane layout control; restart it with the current terma"
             }
             Self::Attachment => {
-                "running workspace predates terminal reattachment; restart it with the current termctrl"
+                "running workspace predates terminal reattachment; restart it with the current terma"
             }
             Self::Window => {
-                "running workspace predates named windows; restart it with the current termctrl"
+                "running workspace predates named windows; restart it with the current terma"
             }
             Self::LayoutCommand => {
-                "running workspace predates pane startup commands; restart it with the current termctrl"
+                "running workspace predates pane startup commands; restart it with the current terma"
             }
             Self::WorkspaceControl => {
-                "running workspace predates runtime workspace controls; restart it with the current termctrl"
+                "running workspace predates runtime workspace controls; restart it with the current terma"
             }
             Self::Semantic => {
-                "running session predates semantic snapshots; restart it with the current termctrl"
+                "running session predates semantic snapshots; restart it with the current terma"
             }
             Self::Pointer => {
-                "running session predates structured pointer recording; restart it with the current termctrl"
+                "running session predates structured pointer recording; restart it with the current terma"
             }
             Self::PointerButton => {
-                "running session predates structured pointer button recording; restart it with the current termctrl"
+                "running session predates structured pointer button recording; restart it with the current terma"
             }
             Self::MouseInput => {
-                "running session predates viewport-safe mouse input; restart it with the current termctrl"
+                "running session predates negotiated mouse input; restart it with the current terma"
             }
         }
     }
@@ -1989,9 +2041,11 @@ pub fn infer_name(command: &[String]) -> Result<String> {
 fn request(name: &str, operation: Request) -> Result<Response> {
     validate_name(name)?;
     let requirements = operation.requirements();
-    if requirements.capability == Some(ProtocolCapability::PointerButton) {
-        let response = implementation::request(socket_path(name)?, &Request::Ping)?;
-        ProtocolCapability::PointerButton.require(&response)?;
+    if let Some(capability @ (ProtocolCapability::PointerButton | ProtocolCapability::MouseInput)) =
+        requirements.capability
+    {
+        let response = implementation::request(&socket_path(name)?, &Request::Ping)?;
+        capability.require(&response)?;
         if let Some(error) = response.error {
             bail!(error);
         }
@@ -1999,7 +2053,7 @@ fn request(name: &str, operation: Request) -> Result<Response> {
     let response = if requirements.hold_name_lock {
         implementation::request_layout_command(name, &operation)?
     } else {
-        implementation::request(socket_path(name)?, &operation)?
+        implementation::request(&socket_path(name)?, &operation)?
     };
     if let Some(capability) = requirements.capability {
         capability.require(&response)?;
@@ -2061,6 +2115,7 @@ mod implementation {
     const ATTACHED_WORKSPACE_POLL: Duration = Duration::from_millis(16);
     const DETACHED_WORKSPACE_POLL: Duration = Duration::from_millis(50);
     const DETACHED_WORKSPACE_ACTIVE: Duration = Duration::from_millis(500);
+    const MAX_CONTROL_REQUESTS_PER_TICK: usize = 64;
     static NEXT_ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);
 
     struct StartLock(fs::File);
@@ -2202,12 +2257,12 @@ mod implementation {
         ensure_socket_path(&runtime.join(format!("{name}.sock")))?;
         let _lock = StartLock::acquire(&runtime.join(format!("{name}.lock")))?;
         let socket = runtime.join(format!("{name}.sock"));
-        if let Ok(response) = request(socket.clone(), &Request::Stop) {
+        if let Ok(response) = request(&socket, &Request::Stop) {
             if let Some(error) = response.error {
                 bail!(error);
             }
             let deadline = Instant::now() + Duration::from_secs(2);
-            while request(socket.clone(), &Request::Ping).is_ok() {
+            while request(&socket, &Request::Ping).is_ok() {
                 if Instant::now() >= deadline {
                     bail!("timed out stopping session {name:?} before restart");
                 }
@@ -2227,7 +2282,7 @@ mod implementation {
     ) -> Result<()> {
         let socket = runtime.join(format!("{name}.sock"));
         if socket.exists() {
-            if request(socket.clone(), &Request::Ping).is_ok() {
+            if request(&socket, &Request::Ping).is_ok() {
                 bail!("session {name:?} is already running");
             }
             match fs::remove_file(&socket) {
@@ -2239,8 +2294,7 @@ mod implementation {
                 }
             }
         }
-        let mut daemon =
-            Command::new(std::env::current_exe().context("locate termctrl executable")?);
+        let mut daemon = Command::new(std::env::current_exe().context("locate terma executable")?);
         daemon
             .arg("__serve")
             .arg("--name")
@@ -2265,10 +2319,10 @@ mod implementation {
         }
         daemon.envs(&options.env);
         daemon
-            .env_remove("TERMCTRL_WORKSPACE")
-            .env_remove("TERMCTRL_PANE_ID")
-            .env_remove("TERMCTRL_LAUNCH_WINDOW_ID")
-            .env("TERMCTRL_SESSION", name);
+            .env_remove("TERMA_WORKSPACE")
+            .env_remove("TERMA_PANE_ID")
+            .env_remove("TERMA_LAUNCH_WINDOW_ID")
+            .env("TERMA_SESSION", name);
         if options.opentui_host {
             daemon.arg("--opentui-host");
         }
@@ -2304,7 +2358,7 @@ mod implementation {
         let mut daemon = daemon.spawn().context("start session daemon")?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if request(socket.clone(), &Request::Ping).is_ok() {
+            if request(&socket, &Request::Ping).is_ok() {
                 return Ok(());
             }
             if let Some(status) = daemon.try_wait().context("poll session daemon")? {
@@ -2318,7 +2372,7 @@ mod implementation {
         }
     }
 
-    pub fn request(socket: PathBuf, request: &Request) -> Result<Response> {
+    pub fn request(socket: &Path, request: &Request) -> Result<Response> {
         request_with_timeout(socket, request, None)
     }
 
@@ -2338,7 +2392,7 @@ mod implementation {
         }
         let _lock = StartLock::acquire(&runtime.join(format!("{name}.lock")))?;
         let socket = runtime.join(format!("{name}.sock"));
-        let response = request(socket.clone(), &Request::Ping)?;
+        let response = request(&socket, &Request::Ping)?;
         if let Some(error) = response.error {
             bail!(error);
         }
@@ -2346,18 +2400,18 @@ mod implementation {
             .capability
             .context("locked request has no protocol capability")?
             .require(&response)?;
-        request(socket, operation)
+        request(&socket, operation)
     }
 
     fn request_with_timeout(
-        socket: PathBuf,
+        socket: &Path,
         request: &Request,
         timeout: Option<Duration>,
     ) -> Result<Response> {
-        ensure_socket_path(&socket)?;
+        ensure_socket_path(socket)?;
         let mut stream = match timeout {
-            Some(timeout) => connect_with_timeout(&socket, timeout),
-            None => UnixStream::connect(&socket),
+            Some(timeout) => connect_with_timeout(socket, timeout),
+            None => UnixStream::connect(socket),
         }
         .with_context(|| format!("connect to session at {}; is it running?", socket.display()))?;
         stream
@@ -2485,7 +2539,7 @@ mod implementation {
     }
 
     pub fn attach(socket: PathBuf, name: &str, options: &Options) -> Result<()> {
-        let timing = std::env::var_os("TERMCTRL_ATTACH_TIMING").is_some();
+        let timing = std::env::var_os("TERMA_ATTACH_TIMING").is_some();
         let attach_started = Instant::now();
         let mark = move |label: &str| {
             if timing {
@@ -2503,7 +2557,7 @@ mod implementation {
         let endpoint = AttachmentEndpoint::bind(name)?;
         let result = (|| {
             let response = request(
-                socket.clone(),
+                &socket,
                 &Request::Attach {
                     id: endpoint.id,
                     socket: endpoint.path.clone(),
@@ -2531,7 +2585,6 @@ mod implementation {
             }
             let resize_running = Arc::new(AtomicBool::new(true));
             let resize_flag = Arc::clone(&resize_running);
-            let resize_socket = socket.clone();
             let mut last_size = (options.cols, options.rows);
             let mut uncertain = false;
             let mut retry_after = Instant::now();
@@ -2545,7 +2598,7 @@ mod implementation {
                         && Instant::now() >= retry_after
                     {
                         match request_with_timeout(
-                            resize_socket.clone(),
+                            &socket,
                             &Request::ResizeAttachment {
                                 id: endpoint.id,
                                 cols,
@@ -2581,7 +2634,7 @@ mod implementation {
     }
 
     fn relay_attachment(stream: &mut UnixStream) -> Result<()> {
-        let timing = std::env::var_os("TERMCTRL_ATTACH_TIMING").is_some();
+        let timing = std::env::var_os("TERMA_ATTACH_TIMING").is_some();
         let relay_started = Instant::now();
         let mut first_output = true;
         let stream_fd = stream.as_raw_fd();
@@ -2693,7 +2746,7 @@ mod implementation {
             else {
                 continue;
             };
-            let (status, error, unavailable) = match request(path, &Request::Status) {
+            let (status, error, unavailable) = match request(&path, &Request::Status) {
                 Ok(response) => (response.status, response.error, None),
                 Err(error) => {
                     let reason = if stale_socket_error(&error) {
@@ -2741,7 +2794,7 @@ mod implementation {
                 socket.display()
             );
         }
-        match request(socket.clone(), &Request::Status) {
+        match request(&socket, &Request::Status) {
             Ok(response) => {
                 if let Some(error) = response.error {
                     bail!(error);
@@ -2753,7 +2806,7 @@ mod implementation {
                     return Ok(None);
                 }
                 if !dry_run {
-                    let response = request(socket, &Request::Stop)?;
+                    let response = request(&socket, &Request::Stop)?;
                     if let Some(error) = response.error {
                         bail!(error);
                     }
@@ -2795,7 +2848,7 @@ mod implementation {
         if command.is_empty() {
             bail!("provide a command after --");
         }
-        options.env.insert("TERMCTRL_SESSION".to_owned(), name);
+        options.env.insert("TERMA_SESSION".to_owned(), name);
         let result = (|| {
             let listener = UnixListener::bind(&socket)
                 .with_context(|| format!("bind {}", socket.display()))?;
@@ -2846,7 +2899,7 @@ mod implementation {
             let run_result = (|| {
                 'workspace: loop {
                     let running = terminal.tick(&mut workspace)?;
-                    loop {
+                    for _ in 0..MAX_CONTROL_REQUESTS_PER_TICK {
                         match listener.accept() {
                             Ok((stream, _)) => {
                                 let finished =
@@ -2863,13 +2916,14 @@ mod implementation {
                     if !running || terminal.finished() {
                         break;
                     }
-                    if terminal.is_attached() {
-                        thread::sleep(ATTACHED_WORKSPACE_POLL);
+                    let timeout = if terminal.is_attached() {
+                        ATTACHED_WORKSPACE_POLL
                     } else if Instant::now() < active_until {
-                        thread::sleep(Duration::from_millis(5));
+                        Duration::from_millis(5)
                     } else {
-                        wait_for_workspace_request(&listener, DETACHED_WORKSPACE_POLL)?;
-                    }
+                        DETACHED_WORKSPACE_POLL
+                    };
+                    wait_for_request(&listener, timeout)?;
                 }
                 Ok(())
             })();
@@ -2886,23 +2940,23 @@ mod implementation {
         result
     }
 
-    fn wait_for_workspace_request(listener: &UnixListener, timeout: Duration) -> Result<()> {
+    fn wait_for_request(listener: &UnixListener, timeout: Duration) -> Result<()> {
         let mut descriptor = libc::pollfd {
             fd: listener.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
         let timeout = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-        loop {
-            let result = unsafe { libc::poll(&mut descriptor, 1, timeout) };
-            if result >= 0 {
-                return Ok(());
-            }
+        // Listener readiness removes control latency without extending the output/input tick interval.
+        let result = unsafe { libc::poll(&mut descriptor, 1, timeout) };
+        if result < 0 {
             let error = std::io::Error::last_os_error();
+            // Return to the pump on a signal instead of restarting the entire wait interval.
             if error.kind() != ErrorKind::Interrupted {
-                return Err(error).context("wait for detached workspace request");
+                return Err(error).context("wait for control request");
             }
         }
+        Ok(())
     }
 
     struct RawMode;
@@ -2934,7 +2988,7 @@ mod implementation {
         ensure_socket_path(&socket)?;
         let _lock = StartLock::acquire(&runtime.join(format!("{name}.lock")))?;
         if socket.exists() {
-            if request(socket.clone(), &Request::Ping).is_ok() {
+            if request(&socket, &Request::Ping).is_ok() {
                 if !command.is_empty() {
                     bail!("workspace {name:?} already exists; omit the command to attach");
                 }
@@ -2967,8 +3021,7 @@ mod implementation {
         tab_position: TabPosition,
         socket: &Path,
     ) -> Result<()> {
-        let mut daemon =
-            Command::new(std::env::current_exe().context("locate termctrl executable")?);
+        let mut daemon = Command::new(std::env::current_exe().context("locate terma executable")?);
         daemon
             .arg("__serve-workspace")
             .arg("--name")
@@ -3023,7 +3076,7 @@ mod implementation {
         let mut daemon = daemon.spawn().context("start workspace daemon")?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if request(socket.to_owned(), &Request::Ping).is_ok() {
+            if request(socket, &Request::Ping).is_ok() {
                 return Ok(());
             }
             if let Some(status) = daemon.try_wait().context("poll workspace daemon")? {
@@ -3051,7 +3104,7 @@ mod implementation {
     fn ensure_socket_path(path: &Path) -> Result<()> {
         if path.as_os_str().as_encoded_bytes().len() >= 100 {
             bail!(
-                "session socket path is too long for portable Unix sockets: {}; set TERMCTRL_RUNTIME_DIR to a shorter directory",
+                "session socket path is too long for portable Unix sockets: {}; set TERMA_RUNTIME_DIR to a shorter directory",
                 path.display()
             );
         }
@@ -3059,7 +3112,7 @@ mod implementation {
     }
 
     fn run(listener: &UnixListener, session: &mut Session) -> Result<()> {
-        let timing = std::env::var_os("TERMCTRL_SERVE_TIMING").map(PathBuf::from);
+        let timing = std::env::var_os("TERMA_SERVE_TIMING").map(PathBuf::from);
         let log = |line: String| {
             if let Some(path) = &timing
                 && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
@@ -3093,7 +3146,7 @@ mod implementation {
                     }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
+                    wait_for_request(listener, Duration::from_millis(10))?;
                 }
                 Err(error) => return Err(error).context("accept session request"),
             }
@@ -3128,7 +3181,7 @@ mod implementation {
         subject: &str,
         mut dispatch: impl FnMut(Request) -> (Response, bool),
     ) -> Result<bool> {
-        let timing = std::env::var_os("TERMCTRL_SERVE_TIMING").map(PathBuf::from);
+        let timing = std::env::var_os("TERMA_SERVE_TIMING").map(PathBuf::from);
         let log = |line: String| {
             if let Some(path) = &timing
                 && let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path)
@@ -3668,11 +3721,33 @@ mod implementation {
         use crate::terminal_theme::TerminalTheme;
 
         #[test]
-        fn name_start_lock_rejects_a_concurrent_owner() {
-            let path = std::env::temp_dir().join(format!(
-                "termctrl-start-lock-test-{}.lock",
-                std::process::id()
+        fn control_readiness_preserves_requests_and_returns_to_output_pumping() {
+            let socket = std::env::temp_dir().join(format!(
+                "terma-poll-{}-{:?}.sock",
+                std::process::id(),
+                std::thread::current().id()
             ));
+            let listener = UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            wait_for_request(&listener, Duration::ZERO).unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+
+            let mut client = UnixStream::connect(&socket).unwrap();
+            client.write_all(b"request").unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            wait_for_request(&listener, Duration::from_millis(10)).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            peer.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, b"request");
+            drop(listener);
+            fs::remove_file(socket).unwrap();
+        }
+
+        #[test]
+        fn name_start_lock_rejects_a_concurrent_owner() {
+            let path = std::env::temp_dir()
+                .join(format!("terma-start-lock-test-{}.lock", std::process::id()));
             let held = StartLock::acquire(&path).unwrap();
 
             assert!(StartLock::acquire(&path).is_err());
@@ -3732,7 +3807,6 @@ mod implementation {
 
         fn primary_mouse_input(x: u16, y: u16) -> Vec<MouseInput> {
             vec![MouseInput {
-                bytes: format!("\x1b[<0;{};{}M", x + 1, y + 1).into_bytes(),
                 x,
                 y,
                 phase: PointerPhase::Press,
@@ -3743,7 +3817,7 @@ mod implementation {
         #[test]
         fn direct_mouse_mutation_revalidates_after_a_deterministic_resize_race() {
             let record = std::env::temp_dir().join(format!(
-                "termctrl-direct-mouse-race-{}-{:?}.termctrl",
+                "terma-direct-mouse-race-{}-{:?}.terma",
                 std::process::id(),
                 std::thread::current().id()
             ));
@@ -3799,7 +3873,7 @@ mod implementation {
         #[test]
         fn workspace_mouse_routes_resolve_and_validate_after_resize_in_one_dispatch() {
             let record = std::env::temp_dir().join(format!(
-                "termctrl-workspace-mouse-race-{}-{:?}.termctrl",
+                "terma-workspace-mouse-race-{}-{:?}.terma",
                 std::process::id(),
                 std::thread::current().id()
             ));
@@ -3891,7 +3965,7 @@ mod implementation {
         #[test]
         fn prune_dry_run_preserves_and_prune_removes_a_trusted_stale_socket() {
             let runtime = std::env::temp_dir().join(format!(
-                "termctrl-prune-test-{}-{:?}",
+                "terma-prune-test-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
             ));
@@ -3902,7 +3976,7 @@ mod implementation {
             drop(listener);
             let deadline = Instant::now() + Duration::from_secs(1);
             loop {
-                match request(socket.clone(), &Request::Ping) {
+                match request(&socket, &Request::Ping) {
                     Err(error) if stale_socket_error(&error) => break,
                     Err(_) => {}
                     Ok(_) => panic!("closed test socket unexpectedly returned a response"),
@@ -3930,7 +4004,7 @@ mod implementation {
         #[test]
         fn layout_command_capability_check_holds_the_name_lifecycle_lock() {
             let runtime = std::env::temp_dir().join(format!(
-                "termctrl-layout-lock-test-{}-{:?}",
+                "terma-layout-lock-test-{}-{:?}",
                 std::process::id(),
                 std::thread::current().id()
             ));
@@ -3994,7 +4068,7 @@ mod implementation {
     ) -> Result<()> {
         bail!("persistent sessions require Unix sockets")
     }
-    pub fn request(_: PathBuf, _: &Request) -> Result<Response> {
+    pub fn request(_: &Path, _: &Request) -> Result<Response> {
         bail!("persistent sessions require Unix sockets")
     }
     pub fn request_layout_command(_: &str, _: &Request) -> Result<Response> {
@@ -4037,13 +4111,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn output_readiness_preserves_order_and_leaves_parsing_to_the_pump() {
+        let mut session = Session::start(
+            &["sh".into(), "-c".into(), "read line".into()],
+            None,
+            None,
+            &Options::default(),
+        )
+        .unwrap();
+        let (send, receive) = mpsc::channel();
+        session.receive = receive;
+        session.wait_for_output(Instant::now()).unwrap();
+        assert!(!session.output_closed);
+        send.send(Some(Output {
+            at_ms: 0,
+            bytes: b"first".to_vec(),
+        }))
+        .unwrap();
+        send.send(Some(Output {
+            at_ms: 1,
+            bytes: b" second".to_vec(),
+        }))
+        .unwrap();
+
+        let revision = session.frame_revision();
+        session.wait_for_output(Instant::now()).unwrap();
+        session.wait_for_output(Instant::now()).unwrap();
+        assert_eq!(session.frame_revision(), revision);
+        session.pump().unwrap();
+        assert_ne!(session.frame_revision(), revision);
+        assert_eq!(session.terminal.text().unwrap(), "first second");
+
+        drop(send);
+        session.wait_for_output(Instant::now()).unwrap();
+        assert!(session.output_closed);
+        assert_eq!(
+            session
+                .capture(Duration::ZERO, Duration::ZERO)
+                .unwrap()
+                .reason,
+            CaptureReason::OutputClosed
+        );
+    }
+
+    #[test]
+    fn text_readiness_preserves_exit_and_timeout_errors() {
+        let mut exited = Session::start(
+            &["sh".into(), "-c".into(), "printf final".into()],
+            None,
+            None,
+            &Options::default(),
+        )
+        .unwrap();
+        let error = exited
+            .wait_for_text("never", Duration::from_secs(2))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("session ended before visible terminal included")
+        );
+        assert_eq!(exited.terminal.text().unwrap(), "final");
+
+        let mut running = Session::start(
+            &["sh".into(), "-c".into(), "read line".into()],
+            None,
+            None,
+            &Options::default(),
+        )
+        .unwrap();
+        assert!(
+            running
+                .wait_for_text("never", Duration::ZERO)
+                .unwrap_err()
+                .to_string()
+                .contains("timed out waiting")
+        );
+    }
+
+    #[test]
     fn occupied_workspace_attachment_error_names_recovery_actions() {
         let error = attachment_rejection("editor", "workspace already has an attached terminal")
             .to_string();
 
         assert!(error.contains("workspace \"editor\""));
         assert!(error.contains("ctrl-b d"));
-        assert!(error.contains("termctrl run NAME"));
+        assert!(error.contains("terma run NAME"));
     }
 
     #[test]
@@ -4097,7 +4250,7 @@ mod tests {
                 .require(&response)
                 .unwrap_err()
                 .to_string()
-                .contains("restart it with the current termctrl")
+                .contains("restart it with the current terma")
         );
         assert!(
             ProtocolCapability::Window
@@ -4153,18 +4306,18 @@ mod tests {
                 .require(&response)
                 .unwrap_err()
                 .to_string()
-                .contains("predates viewport-safe mouse input")
+                .contains("predates negotiated mouse input")
         );
-        let version_eight = Response {
-            protocol_version: POINTER_BUTTON_PROTOCOL_VERSION,
+        let previous = Response {
+            protocol_version: 9,
             ..Response::default()
         };
         assert!(
             ProtocolCapability::MouseInput
-                .require(&version_eight)
+                .require(&previous)
                 .unwrap_err()
                 .to_string()
-                .contains("restart it with the current termctrl")
+                .contains("restart it with the current terma")
         );
         assert_eq!(
             Response::default().protocol_version,
@@ -4254,7 +4407,6 @@ mod tests {
             (
                 Request::Mouse {
                     input: vec![MouseInput {
-                        bytes: b"secondary".to_vec(),
                         x: 1,
                         y: 2,
                         phase: PointerPhase::Press,
@@ -4357,7 +4509,6 @@ mod tests {
             },
             Request::MouseInput {
                 input: vec![MouseInput {
-                    bytes: b"mouse".to_vec(),
                     x: 2,
                     y: 1,
                     phase: PointerPhase::Move,
@@ -4544,7 +4695,7 @@ mod tests {
             let response = serde_json::json!({
                 "type": "result",
                 "id": request["id"],
-                "value": { "format": "termctrl-semantic-snapshot-v1", "nodes": [] }
+                "value": { "format": "terma-semantic-snapshot-v1", "nodes": [] }
             });
             serde_json::to_writer(stream.get_mut(), &response).unwrap();
             stream.get_mut().write_all(b"\n").unwrap();
@@ -4554,7 +4705,7 @@ mod tests {
 
         let result = session.semantic_snapshot(Duration::from_secs(2)).unwrap();
 
-        assert_eq!(result["format"], "termctrl-semantic-snapshot-v1");
+        assert_eq!(result["format"], "terma-semantic-snapshot-v1");
         session.stop().unwrap();
         application.join().unwrap();
     }
@@ -4708,7 +4859,7 @@ mod tests {
     #[test]
     fn recorded_session_encodes_resize_in_its_timeline() {
         let record = std::env::temp_dir().join(format!(
-            "termctrl-recorded-resize-test-{}.termctrl",
+            "terma-recorded-resize-test-{}.terma",
             std::process::id()
         ));
         let mut session = Session::start(
@@ -4822,7 +4973,7 @@ mod tests {
     #[test]
     fn stopping_after_pty_eof_terminates_still_running_process() {
         let pid_path = std::env::temp_dir().join(format!(
-            "termctrl-pty-eof-owner-test-{}.pid",
+            "terma-pty-eof-owner-test-{}.pid",
             std::process::id()
         ));
         let script = format!(
@@ -4856,7 +5007,7 @@ mod tests {
     #[test]
     fn natural_parent_exit_terminates_pty_holding_descendants() {
         let pid_path = std::env::temp_dir().join(format!(
-            "termctrl-exited-owner-test-{}.pid",
+            "terma-exited-owner-test-{}.pid",
             std::process::id()
         ));
         let script = format!(
@@ -4917,13 +5068,13 @@ mod tests {
     #[test]
     fn daemon_start_failure_removes_bound_socket() {
         let socket = std::env::temp_dir().join(format!(
-            "termctrl-failed-daemon-start-{}.sock",
+            "terma-failed-daemon-start-{}.sock",
             std::process::id()
         ));
         let result = serve(
             "daemon-start-failure".to_owned(),
             socket.clone(),
-            vec!["/definitely/not/a/termctrl-command".to_owned()],
+            vec!["/definitely/not/a/terma-command".to_owned()],
             None,
             None,
             Options::default(),

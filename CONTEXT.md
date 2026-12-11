@@ -23,6 +23,8 @@ workspaces resolve the current selected pane, stable pane ID, or named window's 
 validate it within the same single-threaded operation. PTY input and structured recording mutation
 occur only after that check. Older daemons return an actionable restart requirement. A click is one
 primary button press and release; a drag is a primary press, interpolated held-button motion, and release.
+Ghostty encodes these requests using the target's active mouse tracking and encoding modes.
+The target must enable tracking. Drag motion needs button-event or any-event tracking; unpressed hover needs any-event tracking.
 Direct named sessions may explicitly enable structured pointer recording. That produces recording
 version 2 press, move, and release events and exposes the current pointer state to opt-in live SVG or
 PNG rendering. Bare pointer rendering fades after inactivity; persistent rendering retains the last
@@ -60,12 +62,15 @@ A versioned JSON Lines stdin/stdout adapter over embedded sessions for external 
 A timestamped terminal event timeline containing output, client or automatic host input, viewport
 resize events, and named editing markers. Default recordings use version 1. Explicit pointer capture
 uses version 2 and adds structured press, move, and release events; replay, saved images, and video
-render the high-contrast pointer only when requested. A recording can be rendered directly to a
+render the high-contrast pointer only when requested. Screenshots retain a static pointer.
+Video `--pointer[=persistent]` animates travel and click feedback and defaults to 60 fps when enabled.
+`--pointer-reduced-motion` requires `--pointer` and disables travel animation.
+Existing `.termctrl` recordings remain readable; new examples use `.terma`. A recording can be rendered directly to a
 realtime video that preserves observed timing or rendered through an explicit edit plan that stitches
 marker ranges with clip-specific speed, holds, and captions. The source recording remains unchanged
 and should be treated as potentially sensitive.
 
-Agents inspect marker names with `termctrl markers` and inspect exact recording moments with `termctrl show --recording ... --at-marker ...` or `--at-ms ...` before committing to a video edit plan.
+Agents inspect marker names with `terma markers` and inspect exact recording moments with `terma show --recording ... --at-marker ...` or `--at-ms ...` before committing to a video edit plan.
 
 ### Tape
 
@@ -81,14 +86,15 @@ against the declared viewport before lifecycle effects. Action output capture an
 escaped new-session descendants can outlive the action group but cannot retain pipes indefinitely and
 block owned-session cleanup. JSON receipt paths are validated as UTF-8 before setup or launch.
 Tape pointer position is execution state, not recording policy. The first unpressed Move establishes
-it with one no-button SGR event; subsequent Moves interpolate from it, and Click, RightClick, or Drag updates it.
+it with one no-button motion request; subsequent Moves interpolate from it, and Click, RightClick, or Drag updates it.
+Ghostty reports that hover only when the target enables any-event tracking.
 `Pointer on` only decides whether those inputs are also retained as structured v2 events.
 Tape Key uses the live CLI input parser, including `shift+enter`. Wait remains substring-based unless
 `Match line` requests equality with a complete visible row. Successful playback has human, JSON, and
 quiet receipt modes.
 
 A tape is executable authoring input and should be reviewed before use. It is not a recording:
-`.termctrl` remains the timestamped observed timeline, and `video --edit` remains a separate explicit
+`.terma` remains the timestamped observed timeline, and `video --edit` remains a separate explicit
 rendering phase.
 Tapes may opt into recording version 2 with `Pointer on`; otherwise they preserve version 1 behavior.
 
@@ -98,4 +104,4 @@ Raw terminal output bytes containing text and terminal control sequences. Files 
 
 ### Semantic Snapshot
 
-Optional application-provided structured UI state read with `show --format semantic`. For applications launched with the OpenTUI host profile, Terminal Control advertises a private `TERMCTRL_SEMANTIC_SOCKET`; a cooperating application may expose one `semantic.snapshot` capability over it. No provider produces an empty snapshot. Semantic state describes interactable application elements and complements, but does not replace, visible terminal evidence from `show`. The OpenTUI adapter package derives snapshots consistently from a live renderer.
+Optional application-provided structured UI state read with `show --format semantic`. For applications launched with the OpenTUI host profile, Terma advertises a private `TERMA_SEMANTIC_SOCKET`; a cooperating application may expose one `semantic.snapshot` capability over it. No provider produces an empty snapshot. Semantic state describes interactable application elements and complements, but does not replace, visible terminal evidence from `show`. The OpenTUI adapter package derives snapshots consistently from a live renderer.

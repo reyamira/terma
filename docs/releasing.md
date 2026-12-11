@@ -1,91 +1,67 @@
-# Releasing Terminal Control
+# Preparing Terma Packages
 
-Terminal Control releases one aligned version across the public `terminal-control` crate, the
-`@kitlangton/terminal-control` client, the `@kitlangton/terminal-control-opentui` adapter, and four native npm
-packages. The manual `npm-release.yml` workflow builds and validates the complete aligned tarball
-set, then publishes those exact artifacts. crates.io publication and the GitHub release are separate
-explicit steps.
+Terma is an independent local fork. Its crate and npm names do not imply registry publication or namespace ownership.
+Use local builds until the fork has an authorized public release destination.
+Keep the upstream MIT attribution in `LICENSE` and the dependency notices in `THIRD_PARTY_LICENSES.md`.
+
+## Local Toolchain
+
+Use Rust 1.93 or newer, Zig 0.15.2, Bun 1.3.14, and Node 24 with npm 11.
+From this checkout:
+
+```bash
+cargo install --path . --locked
+bun install --frozen-lockfile
+bun run build:npm
+```
+
+Git and network access are required to build the pinned Ghostty core. Video export also needs `ffmpeg`.
+On keg-only Homebrew installations, prepend `/opt/homebrew/opt/zig@0.15/bin` to `PATH`.
+For a local JavaScript consumer, use the package directories as local dependencies and select the built binary with `TERMA_BINARY`.
 
 ## Prepare The Version
 
-Prepare releases from an up-to-date `main` after feature CI passes. User-facing changes must already
-have Changesets.
+Keep one aligned version across the `terma` crate, `@terma/test`, `@terma/opentui`, and native package manifests.
+The native names are `@terma/darwin-arm64`, `@terma/darwin-x64`, `@terma/linux-arm64-gnu`, and `@terma/linux-x64-gnu`.
 
-1. Run `bun run version-packages`. The fixed npm package group must resolve to one version.
-2. Set the same version in `Cargo.toml`, then refresh the `terminal-control` entry in `Cargo.lock`.
-3. Update the workspace package versions and native optional-dependency versions recorded in
-   `bun.lock`. Verify them explicitly; current Bun versions can preserve stale workspace metadata
-   even after `bun install --force`.
-4. Verify the Changesets were consumed and the npm changelogs describe the release.
-5. Commit these files as `chore: release terminal-control X.Y.Z` and merge that release commit to
-   `main` through CI.
+1. Record public-facing changes with Changesets before preparing a release.
+2. Run `bun run version-packages` when preparing the aligned package group.
+3. Set the same version in `Cargo.toml` and refresh the `terma` entry in `Cargo.lock`.
+4. Keep workspace versions and native optional dependencies aligned in `bun.lock`.
+5. Confirm that generated changelogs describe Terma rather than an upstream release.
 
-Native packaging rejects a Rust executable whose `termctrl --version` differs from its npm package
-manifest. The OpenTUI manifest must already match the TypeScript client before publishing. Do not
-bypass the package-set checks or publish package formats at different versions.
+Native packaging compares `terma --version` with its npm manifest. Do not bypass package-set checks.
+Keep the OpenTUI adapter and TypeScript client at the same release version.
 
-## Validate The Release
+## Validate Local Artifacts
 
-Run the complete local validation from `AGENTS.md`, followed by the publishable crate checks:
+Choose the relevant checks from `AGENTS.md`. Assemble packages without publishing:
 
 ```bash
+bun run build:npm
+bun run validate:npm
+cargo package --list
 cargo package
-cargo publish --dry-run --locked
 ```
 
-Then assemble and validate all npm artifacts without publishing:
+Validate packed artifacts in clean Bun and Node/Vitest consumers before release.
+Check native binary selection for each supported platform and the adapter against its supported OpenTUI versions.
+Local source use must not depend on a renamed native package already existing in npm.
 
-```bash
-gh workflow run npm-release.yml --ref main -f publish=false
-```
+## Publication Prerequisites
 
-Confirm the workflow run targets the intended release commit. Its matrix builds macOS and Linux
-binaries for arm64 and x64, verifies the complete fixed-version tarball set, and installs the packed
-client from clean Bun and Node/Vitest consumers. It also installs the packed OpenTUI adapter into
-clean consumers against the oldest and newest supported OpenTUI versions.
+Publishing is an irreversible external action and requires explicit release authorization.
+Before enabling publication, establish all of these conditions:
 
-## Bootstrap A New npm Package
+- The fork owns the intended crate name and npm scope, with access to every package in the aligned set.
+- Package repository metadata and GitHub workflow settings identify the actual fork, not the upstream repository.
+- The release workflow builds and validates the intended commit without publishing first.
+- Each npm package has a trusted-publisher binding to the actual fork and its release workflow.
+- Cargo credentials belong to an authorized owner of the fork's crate. No registry tokens enter this repository.
 
-npm cannot configure a trusted publisher before a package exists. Before the adapter's first normal
-release workflow, download its already validated tarball, publish that exact artifact once with a
-short-lived bootstrap credential, configure `anomalyco/terminal-control` and `npm-release.yml` as its
-trusted publisher with a security key, then revoke the credential. Do not publish a separately
-rebuilt package directory.
+Do not reuse upstream publishing credentials or bindings. Do not invent a repository URL for this local fork.
+If npm requires a first-publication bootstrap, authorize it separately and publish only an already validated tarball.
+Revoke temporary bootstrap credentials after trusted publishing is configured.
 
-The aligned publisher checks or publishes the adapter before the established packages, so a missing
-bootstrap or OIDC binding fails before it can partially publish the fixed group.
-
-## Publish
-
-Publishing is an irreversible public release. From the validated release commit:
-
-```bash
-cargo publish --locked
-gh workflow run npm-release.yml --ref main -f publish=true
-```
-
-The npm workflow runs `node scripts/release-packages.mjs`, which publishes the validated aligned
-tarball set. The publisher is retry-safe and skips an exact package version already present in npm.
-crates.io publication requires Cargo credentials for an owner of `terminal-control`; do not add
-registry tokens to the repository.
-
-After both registries report the new version, create the matching tag and GitHub release:
-
-```bash
-gh release create vX.Y.Z --target main --generate-notes --title "Terminal Control vX.Y.Z"
-```
-
-Verify the public artifacts:
-
-```bash
-cargo info terminal-control
-npm view @kitlangton/terminal-control version
-```
-
-Install the released package in a clean consumer and confirm `termctrl --version` reports `X.Y.Z`.
-
-## Trusted Publishing
-
-Each npm package, including the OpenTUI adapter, must configure `anomalyco/terminal-control` and
-workflow `npm-release.yml` as its trusted publisher. The publish job uses Node 24, current npm, and
-`id-token: write`; it does not use a long-lived npm token.
+The release scripts and workflows do not establish ownership or prove that any Terma package is published.
+After an authorized release, verify the registry artifacts and install them in clean consumers before announcing availability.

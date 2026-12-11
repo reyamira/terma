@@ -1,6 +1,6 @@
 # Changesets
 
-`@kitlangton/terminal-control`, `@kitlangton/terminal-control-opentui`, and the native binary packages are published as one fixed-version group.
+`@terma/test`, `@terma/opentui`, and the native binary packages are published as one fixed-version group.
 
 For user-facing npm changes, create a changeset with `bun run changeset` and commit the generated
 metadata. Release preparation must keep npm manifests, `Cargo.toml`, `Cargo.lock`, and `bun.lock` on

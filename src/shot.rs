@@ -99,7 +99,7 @@ pub fn from_ansi(bytes: Vec<u8>, rows: u16, cols: u16, max_bytes: usize) -> Resu
     let mut terminal = TerminalCore::new(rows, cols, 0)?;
     let _responses = terminal.apply_output(&bytes);
     Ok(Shot {
-        frame: terminal.frame()?,
+        frame: terminal.into_frame()?,
         ansi: bytes,
         pointer_recording: false,
         pointer: None,
@@ -199,7 +199,7 @@ pub fn from_command(command: &[String], cwd: Option<&Path>, options: &Options) -
             )?;
         }
         Ok(Shot {
-            frame: terminal.frame()?,
+            frame: terminal.into_frame()?,
             ansi,
             pointer_recording: false,
             pointer: None,
@@ -308,7 +308,7 @@ pub fn from_pipe_command(
             );
         }
         Ok(Shot {
-            frame: terminal.frame()?,
+            frame: terminal.into_frame()?,
             ansi,
             pointer_recording: false,
             pointer: None,
@@ -390,7 +390,7 @@ pub(crate) fn configure_pty_environment(builder: &mut CommandBuilder, options: &
     for (key, value) in &options.env {
         builder.env(key, value);
     }
-    // This endpoint belongs to the immediate Terminal Control host and must never leak
+    // This endpoint belongs to the immediate Terma host and must never leak
     // into nested or non-hosted launches. Hosted call sites set their fresh path later.
     builder.env_remove(semantic::SOCKET_ENV);
 }
@@ -682,7 +682,7 @@ impl Host {
         {
             response.extend_from_slice(
                 format!(
-                        "\x1bP>|termctrl {}\x1b\\\x1b[1;1R\x1b[?1016;0$y\x1b[?2027;0$y\x1b[?2031;2$y\x1b[?1004;1$y\x1b[?2004;2$y\x1b[?2026;2$y\x1b[?0u\x1b[1;1R\x1b[1;1R\x1b[4;{};{}t\x1b[?6c",
+                        "\x1bP>|terma {}\x1b\\\x1b[1;1R\x1b[?1016;0$y\x1b[?2027;0$y\x1b[?2031;2$y\x1b[?1004;1$y\x1b[?2004;2$y\x1b[?2026;2$y\x1b[?0u\x1b[1;1R\x1b[1;1R\x1b[4;{};{}t\x1b[?6c",
                         env!("CARGO_PKG_VERSION"),
                         self.pixel_height,
                         self.pixel_width,
@@ -875,7 +875,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn only_opentui_host_commands_receive_the_application_semantic_socket() {
-        let inherited_socket = "/tmp/outer-termctrl-semantic.sock";
+        let inherited_socket = "/tmp/outer-terma-semantic.sock";
         let command = [
             "sh".to_owned(),
             "-c".to_owned(),

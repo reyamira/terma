@@ -1,9 +1,9 @@
 /target
 /node_modules
 /packages/*/node_modules
-/packages/*/bin/cellshot
+/packages/*/bin/terma
 /packages/*/dist
-/.cellshot-artifacts
+/.terma-artifacts
 /npm-artifacts
 /captures
 /docs/screenshots/*.ansi

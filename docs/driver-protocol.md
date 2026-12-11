@@ -3,10 +3,10 @@
 External agent tooling can keep multiple embedded sessions alive through a versioned JSON Lines protocol over stdin/stdout:
 
 ```bash
-termctrl driver
+terma driver
 ```
 
-The driver writes a `hello` message with protocol and Terminal Control versions, then accepts typed operations: `launch`, `status`, `send`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `stop`, and `shutdown`. It is intended for clients such as the TypeScript test client, while the shell-facing flat commands remain convenient for individual workflows.
+The driver writes a `hello` message with protocol and Terma versions, then accepts typed operations: `launch`, `status`, `send`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `stop`, and `shutdown`. It is intended for clients such as the TypeScript test client, while the shell-facing flat commands remain convenient for individual workflows.
 
 Each request has a numeric `id`, a `method`, optional `params`, and a `sessionId` for every method
 except `launch` and `shutdown`. Each line receives exactly one response or error with the same `id`:
@@ -24,7 +24,7 @@ increment `protocolVersion`; clients reject unsupported versions rather than gue
 ## Example Requests
 
 ```json
-{"type":"hello","protocolVersion":1,"terminalControlVersion":"<installed-version>"}
+{"type":"hello","protocolVersion":1,"termaVersion":"<installed-version>"}
 {"id":1,"method":"launch","sessionId":"app","params":{"command":["my-terminal-app"],"cols":100,"rows":30,"inheritEnv":false,"env":{"TERM":"xterm-256color"}}}
 {"id":2,"method":"waitForText","sessionId":"app","params":{"text":"Ready","timeoutMs":5000}}
 {"id":3,"method":"send","sessionId":"app","params":{"input":[{"type":"text","value":"help"},{"type":"key","value":"enter"}]}}
@@ -32,7 +32,7 @@ increment `protocolVersion`; clients reject unsupported versions rather than gue
 ```
 
 Set launch `host` to `"opentui"` for OpenTUI startup probe responses and the private
-`TERMCTRL_SEMANTIC_SOCKET` used by compatible semantic snapshot adapters. The socket's separate
+`TERMA_SEMANTIC_SOCKET` used by compatible semantic snapshot adapters. The socket's separate
 application protocol is documented in [semantic-protocol.md](semantic-protocol.md).
 
 ## Capture Semantics

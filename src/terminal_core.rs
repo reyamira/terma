@@ -1,3 +1,5 @@
+pub(crate) mod mouse;
+
 use std::cell::{Cell as CounterCell, RefCell};
 use std::rc::Rc;
 
@@ -135,7 +137,8 @@ impl TerminalCore {
         Ok(InputModes {
             cursor_keys: self.terminal.mode(Mode::DECCKM)?,
             keypad_keys: self.terminal.mode(Mode::KEYPAD_KEYS)?,
-            normal_mouse: self.terminal.mode(Mode::NORMAL_MOUSE)?,
+            normal_mouse: self.terminal.mode(Mode::NORMAL_MOUSE)?
+                || self.terminal.mode(Mode::X10_MOUSE)?,
             button_mouse: self.terminal.mode(Mode::BUTTON_MOUSE)?,
             any_mouse: self.terminal.mode(Mode::ANY_MOUSE)?,
             sgr_mouse: self.terminal.mode(Mode::SGR_MOUSE)?,
@@ -160,16 +163,26 @@ impl TerminalCore {
         self.revision
     }
 
-    pub(crate) fn frame(&mut self) -> Result<Frame> {
+    /// Borrow the cached screen until the next update.
+    pub(crate) fn frame(&mut self) -> Result<&Frame> {
+        self.update_frame()?;
+        Ok(self.cached_frame.as_ref().expect("frame cache populated"))
+    }
+
+    /// Move the last screen out of a one-shot terminal without copying its cells.
+    pub(crate) fn into_frame(mut self) -> Result<Frame> {
+        self.update_frame()?;
+        Ok(self.cached_frame.expect("frame cache populated"))
+    }
+
+    fn update_frame(&mut self) -> Result<()> {
         let snapshot = self
             .render_state
             .update(&self.terminal)
             .context("update Ghostty render state")?;
         let dirty = snapshot.dirty().context("read Ghostty dirty state")?;
-        if dirty == Dirty::Clean
-            && let Some(frame) = &self.cached_frame
-        {
-            return Ok(frame.clone());
+        if dirty == Dirty::Clean && self.cached_frame.is_some() {
+            return Ok(());
         }
         let cols = snapshot.cols().context("read Ghostty columns")?;
         let rows = snapshot.rows().context("read Ghostty rows")?;
@@ -297,8 +310,8 @@ impl TerminalCore {
             frame.cells.sort_unstable_by_key(|cell| (cell.y, cell.x));
             frame
         };
-        self.cached_frame = Some(frame.clone());
-        Ok(frame)
+        self.cached_frame = Some(frame);
+        Ok(())
     }
 }
 
@@ -474,9 +487,9 @@ mod tests {
         assert_eq!(terminal.frame().unwrap().text(), "alpha\nbeta");
 
         let _responses = terminal.apply_output(b"\rB");
-        let updated = terminal.frame().unwrap();
+        let updated = terminal.frame().unwrap().clone();
         assert_eq!(updated.text(), "alpha\nBeta");
-        assert_eq!(terminal.frame().unwrap(), updated);
+        assert_eq!(terminal.frame().unwrap(), &updated);
 
         let _responses = terminal.apply_output(b"\r\x1b[2K");
         assert_eq!(terminal.frame().unwrap().text(), "alpha");
@@ -493,7 +506,7 @@ mod tests {
         let _warmup = terminal.frame().unwrap();
         let started = std::time::Instant::now();
         for _ in 0..1_000 {
-            std::hint::black_box(terminal.frame().unwrap());
+            std::hint::black_box(terminal.frame().unwrap().clone());
         }
         println!(
             "METRIC repeated_frame_median_proxy_us={:.1}",

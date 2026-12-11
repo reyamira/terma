@@ -1,8 +1,8 @@
-pub(crate) const SOCKET_ENV: &str = "TERMCTRL_SEMANTIC_SOCKET";
+pub(crate) const SOCKET_ENV: &str = "TERMA_SEMANTIC_SOCKET";
 
 pub(crate) fn empty_semantic_snapshot() -> serde_json::Value {
     serde_json::json!({
-        "format": "termctrl-semantic-snapshot-v1",
+        "format": "terma-semantic-snapshot-v1",
         "nodes": []
     })
 }
@@ -888,7 +888,7 @@ mod implementation {
                             "type": "result",
                             "id": request["id"],
                             "value": {
-                                "format": "termctrl-semantic-snapshot-v1",
+                                "format": "terma-semantic-snapshot-v1",
                                 "sequence": sequence,
                                 "nodes": []
                             }
@@ -915,7 +915,7 @@ mod implementation {
                 .snapshot(Duration::from_secs(2), || Ok(false))
                 .unwrap()
                 .unwrap();
-            assert_eq!(second["format"], "termctrl-semantic-snapshot-v1");
+            assert_eq!(second["format"], "terma-semantic-snapshot-v1");
             assert_eq!(second["sequence"], 2);
             application.join().unwrap();
             let path = socket.path().unwrap().to_owned();
@@ -1106,7 +1106,7 @@ mod implementation {
         #[test]
         fn named_semantic_request_enforces_one_absolute_response_deadline() {
             let path = std::env::temp_dir().join(format!(
-                "termctrl-semantic-timeout-test-{}.sock",
+                "terma-semantic-timeout-test-{}.sock",
                 std::process::id()
             ));
             let _ = fs::remove_file(&path);

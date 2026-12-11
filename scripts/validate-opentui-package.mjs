@@ -6,18 +6,18 @@ import { spawnSync } from "node:child_process"
 const input = resolve(process.argv[2] ?? "npm-artifacts")
 const files = await readdir(input)
 const matches = files.filter(
-  (file) => file.startsWith("kitlangton-terminal-control-opentui-") && file.endsWith(".tgz"),
+  (file) => file.startsWith("terma-opentui-") && file.endsWith(".tgz"),
 )
 if (matches.length !== 1) {
   throw new Error(`expected one OpenTUI adapter tarball in ${input}, found ${matches.length}`)
 }
 const tarball = join(input, matches[0])
 const manifest = JSON.parse(run("tar", ["-xOf", tarball, "package/package.json"]))
-if (manifest.name !== "@kitlangton/terminal-control-opentui") {
+if (manifest.name !== "@terma/opentui") {
   throw new Error(`unexpected OpenTUI adapter package name ${manifest.name}`)
 }
 
-const temp = await mkdtemp(join(tmpdir(), "termctrl-opentui-validation-"))
+const temp = await mkdtemp(join(tmpdir(), "terma-opentui-validation-"))
 try {
   for (const opentuiVersion of ["0.4.1", "0.4.5"]) {
     const consumer = join(temp, `opentui-${opentuiVersion}`)
@@ -29,7 +29,7 @@ try {
           private: true,
           type: "module",
           dependencies: {
-            "@kitlangton/terminal-control-opentui": `file:${tarball}`,
+            "@terma/opentui": `file:${tarball}`,
             "@opentui/core": opentuiVersion,
             "@types/node": "^24.0.0",
             typescript: "^5.9.0",
@@ -60,11 +60,11 @@ try {
     )
     await writeFile(
       join(consumer, "consumer.ts"),
-      `import { elements, provideTerminalControl, semanticSnapshot } from "@kitlangton/terminal-control-opentui"\nvoid elements\nvoid provideTerminalControl\nvoid semanticSnapshot\n`,
+      `import { elements, provideTerma, semanticSnapshot } from "@terma/opentui"\nvoid elements\nvoid provideTerma\nvoid semanticSnapshot\n`,
     )
     await writeFile(
       join(consumer, "consumer.mjs"),
-      `import { elements, provideTerminalControl, semanticSnapshot } from "@kitlangton/terminal-control-opentui"\nfor (const value of [elements, provideTerminalControl, semanticSnapshot]) {\n  if (typeof value !== "function") throw new Error("missing OpenTUI adapter export")\n}\n`,
+      `import { elements, provideTerma, semanticSnapshot } from "@terma/opentui"\nfor (const value of [elements, provideTerma, semanticSnapshot]) {\n  if (typeof value !== "function") throw new Error("missing OpenTUI adapter export")\n}\n`,
     )
     run("npm", ["install", "--ignore-scripts"], consumer)
     run("npm", ["exec", "--", "tsc", "--noEmit"], consumer)

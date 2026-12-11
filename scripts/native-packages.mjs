@@ -7,10 +7,10 @@ import { pathToFileURL } from "node:url"
 const repository = resolve(import.meta.dirname, "..")
 
 export const nativePackages = [
-  { target: "darwin-arm64", name: "@kitlangton/terminal-control-darwin-arm64" },
-  { target: "darwin-x64", name: "@kitlangton/terminal-control-darwin-x64" },
-  { target: "linux-arm64-gnu", name: "@kitlangton/terminal-control-linux-arm64-gnu" },
-  { target: "linux-x64-gnu", name: "@kitlangton/terminal-control-linux-x64-gnu" },
+  { target: "darwin-arm64", name: "@terma/darwin-arm64" },
+  { target: "darwin-x64", name: "@terma/darwin-x64" },
+  { target: "linux-arm64-gnu", name: "@terma/linux-arm64-gnu" },
+  { target: "linux-x64-gnu", name: "@terma/linux-x64-gnu" },
 ]
 
 export const runtimeTargets = {
@@ -33,10 +33,10 @@ export async function packNativePackage(target, binary, output) {
   const binaryVersion = run(binary, ["--version"], repository).trim().split(/\s+/).at(-1)
   if (binaryVersion !== manifest.version) {
     throw new Error(
-      `${native.name}@${manifest.version} cannot package termctrl ${binaryVersion ?? "with no version"}`,
+      `${native.name}@${manifest.version} cannot package terma ${binaryVersion ?? "with no version"}`,
     )
   }
-  const staging = await mkdtemp(join(tmpdir(), `termctrl-${target}-package-`))
+  const staging = await mkdtemp(join(tmpdir(), `terma-${target}-package-`))
   try {
     await mkdir(join(staging, "bin"), { recursive: true })
     await mkdir(output, { recursive: true })
@@ -47,8 +47,8 @@ export async function packNativePackage(target, binary, output) {
       join(repository, "THIRD_PARTY_LICENSES.md"),
       join(staging, "THIRD_PARTY_LICENSES.md"),
     )
-    await cp(binary, join(staging, "bin", "termctrl"))
-    await chmod(join(staging, "bin", "termctrl"), 0o755)
+    await cp(binary, join(staging, "bin", "terma"))
+    await chmod(join(staging, "bin", "terma"), 0o755)
     return pack(staging, output)
   } finally {
     await rm(staging, { recursive: true, force: true })

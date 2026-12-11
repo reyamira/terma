@@ -1,4 +1,4 @@
-const binary = process.env.TERMCTRL_BIN ?? "./target/release/termctrl"
+const binary = process.env.TERMA_BIN ?? "./target/release/terma"
 const runs = Number(process.env.RUNS ?? 9)
 const suffix = `${process.pid}-${Date.now()}`
 const workspace = `bench-attach-${suffix}`

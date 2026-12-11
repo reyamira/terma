@@ -13,9 +13,9 @@ use std::os::unix::process::CommandExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
-use terminal_control::{session, shot};
+use terma::{session, shot};
 
-use super::{mouse_click, mouse_drag, mouse_secondary_click, session_input};
+use super::session_input;
 
 const MAX_TAPE_BYTES: usize = 1024 * 1024;
 const MAX_DURATION_MS: u64 = 10 * 60 * 1000;
@@ -170,9 +170,7 @@ impl Step {
 
 pub(super) fn play(path: &Path, json_receipt: bool) -> Result<PlayReceipt> {
     if path.extension().and_then(|extension| extension.to_str()) != Some("tape") {
-        bail!(
-            "tape source must use the .tape extension; .termctrl is reserved for recording output"
-        );
+        bail!("tape source must use the .tape extension; .terma is reserved for recording output");
     }
     let source = fs::canonicalize(path).with_context(|| format!("open tape {}", path.display()))?;
     let bytes = fs::read(&source).with_context(|| format!("read tape {}", source.display()))?;
@@ -322,14 +320,13 @@ fn parse(source: &Path, text: &str) -> Result<Tape> {
             }
             "Record" => {
                 require_header(source, line, command, before_launch)?;
-                exact_args(source, line, &tokens, 1, "Record FILE.termctrl")?;
+                exact_args(source, line, &tokens, 1, "Record FILE.terma")?;
                 let path = PathBuf::from(&tokens[1]);
-                if path.extension().and_then(|extension| extension.to_str()) != Some("termctrl") {
-                    return line_error(
-                        source,
-                        line,
-                        "Record output must use the .termctrl extension",
-                    );
+                if !matches!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("terma" | "termctrl")
+                ) {
+                    return line_error(source, line, "Record output must use .terma or .termctrl");
                 }
                 set_once(
                     source,
@@ -455,8 +452,6 @@ fn parse(source: &Path, text: &str) -> Result<Tape> {
                 exact_args(source, line, &tokens, 2, "Click X Y")?;
                 let x = number::<u16>(source, line, &tokens[1], "click x")?;
                 let y = number::<u16>(source, line, &tokens[2], "click y")?;
-                mouse_click(x, y)
-                    .map_err(|error| located_error(source, line, "invalid Click", error))?;
                 steps.push(Step::Click { line, x, y });
             }
             "RightClick" => {
@@ -464,8 +459,6 @@ fn parse(source: &Path, text: &str) -> Result<Tape> {
                 exact_args(source, line, &tokens, 2, "RightClick X Y")?;
                 let x = number::<u16>(source, line, &tokens[1], "right-click x")?;
                 let y = number::<u16>(source, line, &tokens[2], "right-click y")?;
-                mouse_secondary_click(x, y)
-                    .map_err(|error| located_error(source, line, "invalid RightClick", error))?;
                 steps.push(Step::RightClick { line, x, y });
             }
             "Move" => {
@@ -478,8 +471,6 @@ fn parse(source: &Path, text: &str) -> Result<Tape> {
                     number::<u16>(source, line, &tokens[2], "move y")?,
                 );
                 let (move_steps, pace) = motion_options(source, line, &tokens, 3, "Move")?;
-                super::mouse_move(None, to, move_steps)
-                    .map_err(|error| located_error(source, line, "invalid Move", error))?;
                 steps.push(Step::Move {
                     line,
                     to,
@@ -505,8 +496,6 @@ fn parse(source: &Path, text: &str) -> Result<Tape> {
                     number::<u16>(source, line, &tokens[4], "drag to y")?,
                 );
                 let (drag_steps, pace) = motion_options(source, line, &tokens, 5, "Drag")?;
-                mouse_drag(from, to, drag_steps)
-                    .map_err(|error| located_error(source, line, "invalid Drag", error))?;
                 steps.push(Step::Drag {
                     line,
                     from,
@@ -565,14 +554,14 @@ fn parse(source: &Path, text: &str) -> Result<Tape> {
     }
     if !markers.is_empty() && record.is_none() {
         bail!(
-            "{}: Mark requires a Record FILE.termctrl directive before Launch",
+            "{}: Mark requires a Record FILE.terma directive before Launch",
             source.display()
         );
     }
     let pointer_recording = pointer.is_some_and(|value| value.value);
     if pointer_recording && record.is_none() {
         bail!(
-            "{}: Pointer on requires a Record FILE.termctrl directive before Launch",
+            "{}: Pointer on requires a Record FILE.terma directive before Launch",
             source.display()
         );
     }
@@ -761,26 +750,17 @@ fn execute_step(
         Step::Key { keys, pace, .. } => {
             session::send(&tape.name, session_input(keys, !pace.is_zero())?, *pace)?;
         }
-        Step::Click { x, y, .. } => {
+        Step::Click { x, y, .. } | Step::RightClick { x, y, .. } => {
+            let button = if matches!(step, Step::RightClick { .. }) {
+                terma::recording::PointerButton::Secondary
+            } else {
+                terma::recording::PointerButton::Primary
+            };
             session::mouse_to_in(
                 &tape.name,
                 None,
                 None,
-                super::mouse_click_events(*x, *y)?,
-                Duration::ZERO,
-            )?;
-            *pointer_position = Some((*x, *y));
-        }
-        Step::RightClick { x, y, .. } => {
-            session::mouse_to_in(
-                &tape.name,
-                None,
-                None,
-                super::mouse_click_events_with_button(
-                    *x,
-                    *y,
-                    terminal_control::recording::PointerButton::Secondary,
-                )?,
+                super::mouse_click_events(*x, *y, button),
                 Duration::ZERO,
             )?;
             *pointer_position = Some((*x, *y));
@@ -792,7 +772,7 @@ fn execute_step(
                 &tape.name,
                 None,
                 None,
-                super::mouse_move_events(*pointer_position, *to, *steps)?,
+                super::motion_events(*pointer_position, *to, *steps).collect(),
                 *pace,
             )?;
             *pointer_position = Some(*to);
@@ -808,7 +788,7 @@ fn execute_step(
                 &tape.name,
                 None,
                 None,
-                super::mouse_drag_events(*from, *to, *steps)?,
+                super::mouse_drag_events(*from, *to, *steps),
                 *pace,
             )?;
             *pointer_position = Some(*to);
@@ -1608,7 +1588,7 @@ Cell 9 18
 MaxBytes 4096
 Cwd "."
 Env DEMO_VALUE "quoted # value\nnext"
-Record "artifacts/demo.termctrl"
+Record "artifacts/demo.terma"
 Host opentui
 Color always
 Setup "/usr/bin/touch" "fixture ready" Timeout 2s

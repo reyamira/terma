@@ -1,30 +1,30 @@
 ---
-name: terminal-control
-description: Drive and verify terminal applications with the termctrl CLI in a real PTY - read visible screens, run named live sessions, send typed keyboard input, wait for text, save evidence, record timelines, and export edited videos. Use when an agent must operate or test a TUI, REPL, interactive CLI, shell process, or OpenTUI application.
+name: terma
+description: Drive and verify terminal applications with the terma CLI in a real PTY - read visible screens, run named live sessions, send typed keyboard input, wait for text, save evidence, record timelines, and export edited videos. Use when an agent must operate or test a TUI, REPL, interactive CLI, shell process, or OpenTUI application.
 ---
 
-# Terminal Control
+# Terma
 
-Use `termctrl` to observe the actual visible terminal state and drive interaction deterministically.
+Use `terma` to observe the actual visible terminal state and drive interaction deterministically.
 
 ## Start With The Smallest Workflow
 
 Read a disposable terminal application's settled visible screen when no further interaction is required:
 
 ```bash
-termctrl show -- my-terminal-app
+terma show -- my-terminal-app
 ```
 
 Keep an application alive when interaction or repeated inspection is required:
 
 ```bash
-termctrl start app -- my-terminal-app
-termctrl wait app "Ready"
-termctrl show app
-termctrl send app text:help enter
-termctrl wait app "Commands"
-termctrl show app
-termctrl stop app
+terma start app -- my-terminal-app
+terma wait app "Ready"
+terma show app
+terma send app text:help enter
+terma wait app "Commands"
+terma show app
+terma stop app
 ```
 
 Always stop named sessions after use unless the user explicitly wants the live process retained.
@@ -32,7 +32,7 @@ Always stop named sessions after use unless the user explicitly wants the live p
 Use a checked-in `.tape` when the interaction itself should be repeatable as a deterministic demo:
 
 ```bash
-termctrl play demos/app.tape
+terma play demos/app.tape
 ```
 
 `play` validates the complete source before launching its named session. Tape steps reuse the normal
@@ -43,7 +43,7 @@ implicitly invoke a shell, default to a 30-second timeout, and retain bounded di
 before Launch and reverse-order cleanup runs only after the owned session is confirmed stopped,
 including safe failure paths. Action output-pipe drain is also finite; an escaped descendant retaining
 a pipe fails the action rather than blocking cleanup indefinitely. Relative paths resolve from the
-tape directory. The `.tape` authoring source is distinct from any private `.termctrl` recording it
+tape directory. The `.tape` authoring source is distinct from any private `.terma` recording it
 creates; inspect that recording and run `video --edit` as a separate phase.
 Add `Pointer on` only when the demo needs structured click, move, and drag overlays. It requires `Record`,
 writes opt-in recording version 2, and is rendered only with `--pointer`; ordinary recordings remain
@@ -56,30 +56,33 @@ visible row must match rather than a substring. Bare `--pointer` fades as
 before. Use `--pointer=persistent` when a long presentation hold should retain the latest position;
 click feedback remains brief and no pointer appears before the first event. Do not confuse this
 render choice with the tape's `Pointer on` capture policy.
+Video `--pointer[=persistent]` animates travel and click feedback and defaults to 60 fps when enabled.
+Use `--fps` to change the rate. `--pointer-reduced-motion` requires `--pointer` and disables travel animation.
+Saved PNG and SVG screenshots remain static. Older `.termctrl` recordings remain readable.
 
 Enter a visible workspace that humans and agents control together:
 
 ```bash
-termctrl run
-termctrl run -- /usr/bin/nvim
-termctrl run editor -- nvim
-termctrl run workspace --tab-position top
-termctrl run editor
-termctrl attach editor
-termctrl windows workspace --json
-termctrl current --json
-termctrl tab-position workspace top
-termctrl move-window workspace editor --index 0
-termctrl new-window workspace editor -- nvim
-termctrl show workspace --window editor
-termctrl panes workspace --json
-termctrl layout workspace --grid 2x2
-termctrl layout workspace --grid 2x2 -- nvim
-termctrl send workspace --pane 1 text:opencode2 enter
-termctrl focus workspace --pane 1
-termctrl close-pane workspace --pane 1
-termctrl resize-pane workspace --pane 1 --direction left --cells 5
-termctrl zoom-pane workspace --pane 1
+terma run
+terma run -- /usr/bin/nvim
+terma run editor -- nvim
+terma run workspace --tab-position top
+terma run editor
+terma attach editor
+terma windows workspace --json
+terma current --json
+terma tab-position workspace top
+terma move-window workspace editor --index 0
+terma new-window workspace editor -- nvim
+terma show workspace --window editor
+terma panes workspace --json
+terma layout workspace --grid 2x2
+terma layout workspace --grid 2x2 -- nvim
+terma send workspace --pane 1 text:opencode2 enter
+terma focus workspace --pane 1
+terma close-pane workspace --pane 1
+terma resize-pane workspace --pane 1 --direction left --cells 5
+terma zoom-pane workspace --pane 1
 ```
 
 With no arguments, `run` starts `$SHELL` in the `workspace/main` window. The persistent tab strip
@@ -95,17 +98,17 @@ closes the current window, and `ctrl-b Q` closes the workspace after `y` confirm
 
 `run NAME` creates when absent and reattaches when the workspace already exists. `attach NAME`
 requires an existing workspace. Closing the terminal detaches without killing panes; `ctrl-b Q`
-followed by `y`, or `termctrl stop NAME`, ends the workspace. Only one human terminal may be attached,
+followed by `y`, or `terma stop NAME`, ends the workspace. Only one human terminal may be attached,
 while agent controls remain available when detached.
 
 Discover windows before panes. Window names are exact stable selectors; numeric indexes shift after reorder or close.
 Pane IDs are globally stable across windows; do not infer identity from geometry or titles.
-Inside a pane, use `termctrl current --json`; `TERMCTRL_WORKSPACE` and `TERMCTRL_PANE_ID` identify
+Inside a pane, use `terma current --json`; `TERMA_WORKSPACE` and `TERMA_PANE_ID` identify
 the caller while the daemon resolves its current window after moves or renames.
 Window-targeted `show`, `send`, `wait`, `logs`, `panes`, and `layout` do not change human selection.
 Only `select-window` and `focus --pane ID` intentionally move the visible human context.
 
-Workspaces follow their current human terminal and reject `termctrl resize`. `run --record` records
+Workspaces follow their current human terminal and reject `terma resize`. `run --record` records
 the composed workspace, including tabs, splits, window switches, resizes, and markers. Composed ANSI
 output is a rendered snapshot; pane-targeted ANSI is the original pane stream.
 
@@ -139,7 +142,7 @@ moment. If the application is still starting, wait for visible readiness and ret
 the visible screen instead. Treat protocol and provider errors as actionable failures rather than retrying
 them blindly.
 The application must be launched with `--host opentui`; the full read command is
-`termctrl show app --format semantic`.
+`terma show app --format semantic`.
 
 Attempt to use the semantic UI tree if you need to discover available UI elements.
 
@@ -148,12 +151,12 @@ Attempt to use the semantic UI tree if you need to discover available UI element
 Send plain text with `text:<value>` and named keys as separate input atoms:
 
 ```bash
-termctrl send app text:/connect enter
-termctrl send app down enter
-termctrl send app ctrl-c
-termctrl click app 12 4
-termctrl drag app 12 4 30 4
-printf '%s' 'multiline prompt' | termctrl send app --stdin
+terma send app text:/connect enter
+terma send app down enter
+terma send app ctrl-c
+terma click app 12 4
+terma drag app 12 4 30 4
+printf '%s' 'multiline prompt' | terma send app --stdin
 ```
 
 Use `wait` after sending input instead of sleeping or assuming that the interface has updated.
@@ -166,16 +169,18 @@ destination, and release; tune the event count with `--steps` and their interval
 Coordinates are checked against the actual target viewport before input or pointer evidence is sent.
 The daemon resolves selected-pane and named-window targets and performs that check in the same
 mutation as the PTY write; restart the named session if an older daemon lacks viewport-safe mouse input.
-The application must have enabled mouse tracking.
+The target must enable mouse tracking. Ghostty selects its active tracking and encoding modes; Terma does not force SGR.
+Click-only tracking omits drag motion. Button-event or any-event tracking reports held-button motion.
+Unpressed tape `Move` hover requires any-event tracking.
 
 ## Operate OpenTUI Applications
 
 Use the OpenTUI host handshake for applications such as OpenCode:
 
 ```bash
-termctrl start app --host opentui --cols 112 --rows 34 -- opencode
-termctrl wait app "/connect"
-termctrl show app
+terma start app --host opentui --cols 112 --rows 34 -- opencode
+terma wait app "/connect"
+terma show app
 ```
 
 Use `resize` when the application requires more visible area. Use `restart app` to reuse stored launch settings after a deliberate application restart.
@@ -185,35 +190,37 @@ Use `resize` when the application requires more visible area. Use `restart app` 
 Save only requested formats:
 
 ```bash
-termctrl save app --format txt --format png --out artifacts/current
+terma save app --format txt --format png --out artifacts/current
 ```
 
 Record demos only when the user wants a retained timeline or video. Add markers while the session is running, inspect them after stopping, then export with an explicit edit plan:
 
 ```bash
-termctrl start app --record artifacts/run.termctrl -- my-terminal-app
-termctrl wait app "Ready"
-termctrl mark app ready
-termctrl send app text:demo enter
-termctrl wait app "Done" --timeout 60000
-termctrl mark app done
-termctrl stop app
-termctrl markers artifacts/run.termctrl
-termctrl show --recording artifacts/run.termctrl --at-marker done
-termctrl video artifacts/run.termctrl --edit artifacts/run-edit.json --footer --out artifacts/run.mp4
+terma start app --record artifacts/run.terma -- my-terminal-app
+terma wait app "Ready"
+terma mark app ready
+terma send app text:demo enter
+terma wait app "Done" --timeout 60000
+terma mark app done
+terma stop app
+terma markers artifacts/run.terma
+terma show --recording artifacts/run.terma --at-marker done
+terma video artifacts/run.terma --edit artifacts/run-edit.json --footer --out artifacts/run.mp4
 ```
 
-Use edit-plan `speed` values conservatively when terminal text should remain readable. Use `hold_ms` or `--tail-ms` when the final frame is the payoff. Pass `--footer` when a polished demo should show the clip caption, elapsed timecode, and `TERMINAL CONTROL` branding in a bottom footer; omit it for ordinary videos.
+Use edit-plan `speed` values conservatively when terminal text should remain readable. Use `hold_ms` or `--tail-ms` when the final frame is the payoff. Pass `--footer` when a polished demo should show the clip caption, elapsed timecode, and `TERMA` branding in a bottom footer; omit it for ordinary videos.
 
-Treat `.termctrl` recordings, ANSI transcripts, screen artifacts, command arguments, and terminal input as potentially sensitive. Do not retain them unless needed, and do not expose their contents unnecessarily.
+Treat `.terma` recordings, ANSI transcripts, screen artifacts, command arguments, and terminal input as potentially sensitive. Do not retain them unless needed, and do not expose their contents unnecessarily.
 
 ## Recover From Problems
 
-- Run `termctrl status app` to inspect state and launch settings.
-- Run `termctrl list` for running sessions, or `termctrl list --all` to include retained exited and
-  stale entries. Preview cleanup with `termctrl prune --dry-run`, then run `termctrl prune`.
+- Run `terma status app` to inspect state and launch settings.
+- Run `terma list` for running sessions, or `terma list --all` to include retained exited and
+  stale entries. Preview cleanup with `terma prune --dry-run`, then run `terma prune`.
 - MCP agents should use semantic workspace tools for context, windows, panes, layout, focus, movement,
   resize, zoom, and close operations instead of sending human prefix shortcuts. Use `get_screen` or
   `interact` for visible state and `save_screen` only for a retained PNG.
-- If a session socket path is too long, set `TERMCTRL_RUNTIME_DIR` to a short private directory under `/tmp` before starting sessions.
-- If `termctrl` is unavailable, install Terminal Control with `cargo install terminal-control` or ask the user which installed binary to use.
+- If a session socket path is too long, set `TERMA_RUNTIME_DIR` to a short private directory under `/tmp` before starting sessions.
+- If `terma` is unavailable, build this checkout with `cargo install --path . --locked`.
+  Source builds require Rust 1.93 or newer and Zig 0.15.2.
+  JavaScript workspace tools use Bun 1.3.14 and Node 24/npm 11. Do not assume renamed registry packages exist.

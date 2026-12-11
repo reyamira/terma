@@ -1,4 +1,4 @@
-const binary = process.env.TERMCTRL_BIN ?? "./target/release/termctrl"
+const binary = process.env.TERMA_BIN ?? "./target/release/terma"
 const runs = Number(process.env.RUNS ?? 9)
 const suffix = `${process.pid}-${Date.now()}`
 const workspace = `bench-idle-${suffix}`
@@ -22,7 +22,7 @@ function spawn(command: ReadonlyArray<string>, allowFailure = false) {
   return result.stdout.toString()
 }
 
-function termctrl(args: ReadonlyArray<string>, allowFailure = false) {
+function terma(args: ReadonlyArray<string>, allowFailure = false) {
   return spawn([binary, ...args], allowFailure)
 }
 
@@ -35,14 +35,14 @@ function median(values: ReadonlyArray<number>) {
 }
 
 function cleanup(name: string) {
-  termctrl(["stop", name], true)
+  terma(["stop", name], true)
 }
 
 function waitForSession(name: string) {
   const deadline = performance.now() + 5_000
   while (performance.now() < deadline) {
     try {
-      termctrl(["status", name])
+      terma(["status", name])
       return
     } catch {
       Bun.sleepSync(10)
@@ -52,7 +52,7 @@ function waitForSession(name: string) {
 }
 
 try {
-  termctrl([
+  terma([
     "start",
     bootstrap,
     "--cols",
@@ -74,7 +74,7 @@ try {
   Bun.sleepSync(600)
 
   const uid = spawn(["id", "-u"]).trim()
-  const runtime = process.env.TERMCTRL_RUNTIME_DIR ?? `/tmp/termctrl-${uid}`
+  const runtime = process.env.TERMA_RUNTIME_DIR ?? `/tmp/terma-${uid}`
   const socket = `${runtime}/${workspace}.sock`
   const daemon = spawn(["lsof", "-n", "-t", socket])
     .trim()

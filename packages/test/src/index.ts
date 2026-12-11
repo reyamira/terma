@@ -210,7 +210,7 @@ type InputAtom =
 type ProtocolHello = {
   type: "hello"
   protocolVersion: number
-  terminalControlVersion: string
+  termaVersion: string
 }
 
 type ProtocolResponse = {
@@ -235,12 +235,12 @@ type Pending = {
 
 type DriverRequest = <T>(method: string, params?: unknown, sessionId?: string) => Promise<T>
 
-export class TerminalControlError extends Error {
+export class TermaError extends Error {
   readonly code: string
 
   constructor(code: string, message: string) {
     super(message)
-    this.name = "TerminalControlError"
+    this.name = "TermaError"
     this.code = code
   }
 }
@@ -256,28 +256,28 @@ export class IncompleteCaptureError extends Error {
 }
 
 const nativePackages: Record<string, string> = {
-  "darwin-arm64": "@kitlangton/terminal-control-darwin-arm64",
-  "darwin-x64": "@kitlangton/terminal-control-darwin-x64",
-  "linux-arm64": "@kitlangton/terminal-control-linux-arm64-gnu",
-  "linux-x64": "@kitlangton/terminal-control-linux-x64-gnu",
+  "darwin-arm64": "@terma/darwin-arm64",
+  "darwin-x64": "@terma/darwin-x64",
+  "linux-arm64": "@terma/linux-arm64-gnu",
+  "linux-x64": "@terma/linux-x64-gnu",
 }
 
-export function resolveTerminalControlBinary(explicit?: string): string {
+export function resolveTermaBinary(explicit?: string): string {
   if (explicit) return explicit
-  if (process.env.TERMCTRL_BINARY) return process.env.TERMCTRL_BINARY
+  if (process.env.TERMA_BINARY) return process.env.TERMA_BINARY
   const target = `${process.platform}-${process.arch}`
   const packageName = nativePackages[target]
   if (!packageName) {
-    throw new Error(`no packaged termctrl binary is available for ${target}; provide binaryPath`)
+    throw new Error(`no packaged terma binary is available for ${target}; provide binaryPath`)
   }
   try {
-    return createRequire(import.meta.url).resolve(`${packageName}/bin/termctrl`)
+    return createRequire(import.meta.url).resolve(`${packageName}/bin/terma`)
   } catch {
-    throw new Error(`termctrl native package ${packageName} is not installed; provide binaryPath`)
+    throw new Error(`terma native package ${packageName} is not installed; provide binaryPath`)
   }
 }
 
-export class TerminalControl implements AsyncDisposable {
+export class Terma implements AsyncDisposable {
   private readonly child: ChildProcessWithoutNullStreams
   private readonly pending = new Map<number, Pending>()
   private readonly ready: Promise<ProtocolHello>
@@ -291,7 +291,7 @@ export class TerminalControl implements AsyncDisposable {
 
   private constructor(options: DriverOptions) {
     this.artifacts = options.artifacts ?? false
-    this.child = spawn(resolveTerminalControlBinary(options.binaryPath), ["driver"], {
+    this.child = spawn(resolveTermaBinary(options.binaryPath), ["driver"], {
       cwd: options.cwd,
       env: { ...process.env, ...options.env },
       stdio: "pipe",
@@ -304,16 +304,16 @@ export class TerminalControl implements AsyncDisposable {
         try {
           message = JSON.parse(line) as ProtocolHello | ProtocolResponse | ProtocolFailure
         } catch (error) {
-          this.abort(new Error(`invalid termctrl driver response: ${String(error)}`))
+          this.abort(new Error(`invalid terma driver response: ${String(error)}`))
           return
         }
         if (message.type === "hello") {
           if (this.readySettled) {
-            this.abort(new Error("termctrl driver sent more than one hello message"))
+            this.abort(new Error("terma driver sent more than one hello message"))
             return
           }
           if (message.protocolVersion !== 1) {
-            this.abort(new Error(`unsupported termctrl protocol version ${message.protocolVersion}`))
+            this.abort(new Error(`unsupported terma protocol version ${message.protocolVersion}`))
             return
           }
           this.readySettled = true
@@ -322,13 +322,13 @@ export class TerminalControl implements AsyncDisposable {
         }
         if (message.type === "error") {
           if (message.id === null) {
-            this.abort(new TerminalControlError(message.error.code, message.error.message))
+            this.abort(new TermaError(message.error.code, message.error.message))
             return
           }
           const pending = this.pending.get(message.id)
           if (!pending) return
           this.pending.delete(message.id)
-          pending.reject(new TerminalControlError(message.error.code, message.error.message))
+          pending.reject(new TermaError(message.error.code, message.error.message))
           return
         }
         const pending = this.pending.get(message.id)
@@ -345,14 +345,14 @@ export class TerminalControl implements AsyncDisposable {
       if (this.closed) return
       const detail = this.stderr.trim()
       const error = new Error(
-        `termctrl driver exited (${signal ?? code ?? "unknown"})${detail ? `: ${detail}` : ""}`,
+        `terma driver exited (${signal ?? code ?? "unknown"})${detail ? `: ${detail}` : ""}`,
       )
       this.abort(error)
     })
   }
 
-  static async make(options: DriverOptions = {}): Promise<TerminalControl> {
-    const client = new TerminalControl(options)
+  static async make(options: DriverOptions = {}): Promise<Terma> {
+    const client = new Terma(options)
     await client.ready
     return client
   }
@@ -360,7 +360,7 @@ export class TerminalControl implements AsyncDisposable {
   async launch(options: LaunchOptions): Promise<Session> {
     const sessionId = `session-${this.nextSessionId++}`
     const temporaryRecording = options.record === true || options.record === "on-failure"
-      ? join(tmpdir(), `termctrl-${process.pid}-${randomUUID()}.termctrl`)
+      ? join(tmpdir(), `terma-${process.pid}-${randomUUID()}.terma`)
       : undefined
     const record = temporaryRecording ?? options.record
     await this.request("launch", {
@@ -399,7 +399,7 @@ export class TerminalControl implements AsyncDisposable {
 
   private async request<T>(method: string, params?: unknown, sessionId?: string): Promise<T> {
     await this.ready
-    if (this.closed) throw new Error("termctrl driver is closed")
+    if (this.closed) throw new Error("terma driver is closed")
     const id = this.nextRequestId++
     const result = new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
@@ -496,7 +496,7 @@ export class Session implements AsyncDisposable {
   }
 
   async writeArtifacts(name = this.id): Promise<ArtifactManifest> {
-    if (!this.artifacts) throw new Error("configure Terminal Control artifacts before writing failure evidence")
+    if (!this.artifacts) throw new Error("configure Terma artifacts before writing failure evidence")
     const directory = join(this.artifacts.directory, artifactName(name))
     const includeTranscript = this.artifacts.includeTranscript === true
     const capture = await this.screen.capture({
@@ -532,7 +532,7 @@ export class Session implements AsyncDisposable {
       await writeFile(manifest.transcript, capture.ansi)
     }
     if (this.artifacts.includeRecording && status.recording) {
-      manifest.recording = join(directory, "recording.termctrl")
+      manifest.recording = join(directory, "recording.terma")
       await writeFile(manifest.recording, await this.recording())
     }
     return manifest

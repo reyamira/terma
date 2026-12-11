@@ -7,39 +7,39 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use terminal_control::{driver, mcp, recording, render, session, shot as shot_engine};
+use terma::{driver, mcp, recording, render, session, shot as shot_engine};
 
 const HELP: &str = "\
-termctrl controls and captures terminal applications for agents and tests. Start a named live
+terma controls and captures terminal applications for agents and tests. Start a named live
 application, read its visible screen with `show`, or retain selected artifacts with `save`.";
 
 const ROOT_EXAMPLES: &str = "\
 Examples:
-  termctrl show -- my-terminal-app
-  termctrl save --format png --out captures/app.png -- my-terminal-app
-  termctrl start demo --host opentui -- opencode
-  termctrl play demos/opencode.tape
-  termctrl run
-  termctrl attach workspace
-  termctrl wait demo '/connect' && termctrl send demo text:/connect enter
-  termctrl click demo 12 4
-  termctrl drag demo 12 4 30 4
-  termctrl show demo
-  termctrl show demo --format semantic
-  termctrl save demo --format png --out captures/provider.png
-  termctrl logs demo
-  termctrl restart demo
-  termctrl stop demo";
+  terma show -- my-terminal-app
+  terma save --format png --out captures/app.png -- my-terminal-app
+  terma start demo --host opentui -- opencode
+  terma play demos/opencode.tape
+  terma run
+  terma attach workspace
+  terma wait demo '/connect' && terma send demo text:/connect enter
+  terma click demo 12 4
+  terma drag demo 12 4 30 4
+  terma show demo
+  terma show demo --format semantic
+  terma save demo --format png --out captures/provider.png
+  terma logs demo
+  terma restart demo
+  terma stop demo";
 
 const SHOW_HELP: &str = "\
 Show prints a settled visible terminal screen to standard output, as text by default.
 
 Sources:
-  termctrl show NAME                    Read a named live session.
-  termctrl show -- COMMAND...           Run a disposable command in a PTY.
-  termctrl show --pipe -- COMMAND...    Read piped stdout/stderr.
-  termctrl show --input FILE            Read ANSI/VT bytes from FILE, or use - for stdin.
-  termctrl show --recording FILE        Replay the final screen of a .termctrl recording.
+  terma show NAME                    Read a named live session.
+  terma show -- COMMAND...           Run a disposable command in a PTY.
+  terma show --pipe -- COMMAND...    Read piped stdout/stderr.
+  terma show --input FILE            Read ANSI/VT bytes from FILE, or use - for stdin.
+  terma show --recording FILE        Replay the final screen of a .terma recording.
 
 Use --format json, --format ansi, or --format svg for another terminal representation. Use
 `--format semantic` with a named target for optional application-provided UI semantics.
@@ -53,15 +53,15 @@ On pointer-enabled sources, bare `--pointer` preserves the existing fading overl
 `--pointer=persistent` keeps the latest position visible without extending click feedback.
 
 Examples:
-  termctrl save demo --format png --out captures/current.png
-  termctrl save demo --format png --format txt --out captures/current
-  termctrl save --input debug.ansi --format png --out captures/replay.png
-  termctrl save --recording captures/demo.termctrl --at-marker done --format png --out captures/done.png
-  termctrl save --format png --out captures/startup.png -- my-terminal-app";
+  terma save demo --format png --out captures/current.png
+  terma save demo --format png --format txt --out captures/current
+  terma save --input debug.ansi --format png --out captures/replay.png
+  terma save --recording captures/demo.terma --at-marker done --format png --out captures/done.png
+  terma save --format png --out captures/startup.png -- my-terminal-app";
 
 const START_HELP: &str = "\
 Start creates one background PTY session and returns once its local control socket is available.
-The application stays alive until `termctrl stop NAME`, so later commands interact with the
+The application stays alive until `terma stop NAME`, so later commands interact with the
 same screen and application state. Persistent sessions currently require macOS or Linux. Session
 sockets are local control endpoints protected for the current user; recordings contain terminal
 output plus client and automatic host input, so treat them as sensitive artifacts.
@@ -69,18 +69,18 @@ Add `--record-pointer` with `--record` to write opt-in recording version 2 point
 default recording remains version 1.
 
 Example:
-  termctrl start demo --host opentui --cols 112 --rows 34 -- opencode
-  termctrl status demo
-  termctrl wait demo '/connect'
-  termctrl send demo text:/connect enter
-  termctrl resize demo --cols 132 --rows 38
-  termctrl show demo
-  termctrl save demo --format png --out captures/provider.png
-  termctrl stop demo";
+  terma start demo --host opentui --cols 112 --rows 34 -- opencode
+  terma status demo
+  terma wait demo '/connect'
+  terma send demo text:/connect enter
+  terma resize demo --cols 132 --rows 38
+  terma show demo
+  terma save demo --format png --out captures/provider.png
+  terma stop demo";
 
 const PLAY_HELP: &str = "\
 Play validates an entire UTF-8 .tape file, then runs its deterministic named-session demo. Tape
-files are line-oriented source programs; they are distinct from the private .termctrl recording
+files are line-oriented source programs; they are distinct from the private .terma recording
 timelines they may produce. Relative Cwd and Record paths resolve from the tape's directory.
 
 Use Wait for application readiness and Sleep only for deliberate presentation holds. Setup, Action,
@@ -90,21 +90,22 @@ descendant cannot block cleanup by retaining them. Setup runs before Launch. Cle
 declaration order after the owned session stops, including failure paths where shutdown is confirmed.
 `Pointer on` requires Record and captures structured click, move, and drag events for rendering.
 Move sends smooth unpressed motion from the last tape pointer position; the first Move establishes it.
+Move requires any-event tracking (1003). Drag requires button-event (1002) or any-event tracking.
 RightClick sends a secondary click and retains its button in pointer-enabled recordings. Key accepts
 the live send vocabulary, including shift+enter. Wait defaults to substring matching; add `Match line`
 when one complete visible row must match exactly.
 Add `Timeout DURATION` to any host action when the default is unsuitable. Cleanup errors are reported
 after the primary playback error. Video rendering remains a separate
-`termctrl video RECORDING --edit PLAN` phase.
+`terma video RECORDING --edit PLAN` phase.
 Successful playback prints the canonical tape path and recording path, when present. Use `--json`
 for a stable structured receipt or `--quiet` when stdout must remain empty. JSON receipt paths must
 be UTF-8 and are checked before setup or launch.
 
 Example:
-  termctrl play demos/opencode.tape";
+  terma play demos/opencode.tape";
 
 const RUN_HELP: &str = "\
-Run creates or reattaches a visible Terminal Control workspace. With no arguments it uses the
+Run creates or reattaches a visible Terma workspace. With no arguments it uses the
 default name `workspace`. Supply a command after -- to replace the first shell when creating, or
 NAME to expose a stable explicit control socket. If NAME already exists, no command may be supplied.
 
@@ -117,23 +118,23 @@ ctrl-b q to show pane ids, ctrl-b d to detach, ctrl-b ? for help, and ctrl-b ctr
 windows without changing human selection. Foreground workspaces inherit the outer terminal colors.
 
 Examples:
-  termctrl run
-  termctrl new-window workspace editor -- nvim
-  termctrl windows workspace
-  termctrl current --json
-  termctrl tab-position workspace top
-  termctrl move-window workspace editor --index 0
-  termctrl show workspace --window editor
-  termctrl panes workspace
-  termctrl layout workspace --grid 2x2
-  termctrl send workspace --pane 1 text:opencode2 enter
-  termctrl focus workspace --pane 1
-  termctrl close-pane workspace --pane 1
-  termctrl resize-pane workspace --pane 1 --direction left --cells 5
-  termctrl zoom-pane workspace --pane 1
-  termctrl show workspace --pane 1
-  termctrl run editor --cwd ~/src/project -- nvim
-  termctrl run -- /usr/bin/nvim";
+  terma run
+  terma new-window workspace editor -- nvim
+  terma windows workspace
+  terma current --json
+  terma tab-position workspace top
+  terma move-window workspace editor --index 0
+  terma show workspace --window editor
+  terma panes workspace
+  terma layout workspace --grid 2x2
+  terma send workspace --pane 1 text:opencode2 enter
+  terma focus workspace --pane 1
+  terma close-pane workspace --pane 1
+  terma resize-pane workspace --pane 1 --direction left --cells 5
+  terma zoom-pane workspace --pane 1
+  terma show workspace --pane 1
+  terma run editor --cwd ~/src/project -- nvim
+  terma run -- /usr/bin/nvim";
 
 const ATTACH_HELP: &str = "\
 Attach connects the current terminal to an existing detached workspace. It adopts this terminal's
@@ -141,7 +142,7 @@ size and colors and repaints the complete workspace. A workspace accepts one hum
 time; agent controls remain available independently.
 
 Example:
-  termctrl attach workspace";
+  terma attach workspace";
 
 const SEND_HELP: &str = "\
 Send ordered input to a live session. Text uses `text:<value>`; named keys include `enter`,
@@ -153,93 +154,95 @@ character in the terminal instead of as one immediate paste. Use `--stdin` to se
 from standard input as one burst.
 
 Examples:
-  termctrl send demo ctrl-p text:model enter
-  termctrl send demo ctrl-c
-  printf '%s' 'a multiline prompt' | termctrl send demo --stdin
-  termctrl send demo --pace-ms 35 'text:Write a terminal haiku.' enter";
+  terma send demo ctrl-p text:model enter
+  terma send demo ctrl-c
+  printf '%s' 'a multiline prompt' | terma send demo --stdin
+  terma send demo --pace-ms 35 'text:Write a terminal haiku.' enter";
 
 const CLICK_HELP: &str = "\
 Click sends a primary mouse press and release using zero-based application-cell coordinates: X is
 the column from left to right and Y is the row from top to bottom. Workspace coordinates are local
 to the targeted pane and exclude workspace chrome and borders. Target the selected pane by default,
 one stable pane with `--pane`, or one named window's active pane with `--window`. The application
-must have mouse tracking enabled. X and Y must be inside the actual target viewport.
+must enable mouse reporting. Ghostty encodes clicks using the target's active mouse protocol.
 The target is resolved and coordinates are checked by the current session daemon immediately before input.
 Direct sessions started with `--record-pointer` also retain this click as a structured event.
 
 Examples:
-  termctrl click demo 12 4
-  termctrl click workspace 3 8 --pane 2";
+  terma click demo 12 4
+  terma click workspace 3 8 --pane 2";
 
 const DRAG_HELP: &str = "\
 Drag sends a primary mouse press at FROM, linearly interpolated held-button motion, and a release at
 TO. Coordinates use the same zero-based, pane-local convention as `click`. `--steps` controls the
 number of motion events, including the destination; short drags may emit the same cell more than
 once. Target the selected pane by default, one stable pane with `--pane`, or one named window's
-active pane with `--window`. The application must have mouse tracking enabled.
+active pane with `--window`. Enable button-event (1002) or any-event (1003) tracking in the app.
 Both endpoints must be inside the actual target viewport.
 The target is resolved and coordinates are checked by the current session daemon immediately before input.
 Direct sessions started with `--record-pointer` also retain structured press, movement, and release.
 
 Examples:
-  termctrl drag demo 12 4 30 4
-  termctrl drag workspace 3 8 18 8 --pane 2 --steps 6";
+  terma drag demo 12 4 30 4
+  terma drag workspace 3 8 18 8 --pane 2 --steps 6";
 
 const VIDEO_HELP: &str = "\
-Replay a recording produced by `termctrl start --record` into a video artifact. Without `--edit`,
+Replay a recording produced by `terma start --record` into a video artifact. Without `--edit`,
 the video preserves observed timing. For a concise annotated demo, add named moments while recording
-with `termctrl mark`, then pass an edit-plan JSON file with `--edit`. Each clip selects a marker range
+with `terma mark`, then pass an edit-plan JSON file with `--edit`. Each clip selects a marker range
 and may set `speed`, optional visible `caption`, or optional `hold_ms`. Omit `hold_ms` for no artificial
 pause between clips. Use `--tail-ms 0` if the final frame should not be held after the last clip.
 
 `--fps` controls the maximum sampled frame rate; identical rendered screens are rasterized once and
 reused. Pass `--include-startup` to retain blank startup or capability negotiation frames. The source
-`.termctrl` file always retains the original timing, terminal bytes, client input, automatic host
+`.terma` file always retains the original timing, terminal bytes, client input, automatic host
 input, and markers until the session is closed. Video export requires `ffmpeg` to be installed.
-Pass `--footer` to add a bottom row with the clip caption, elapsed timecode, and TERMINAL CONTROL
+Pass `--footer` to add a bottom row with the clip caption, elapsed timecode, and TERMA
 branding; without it, edit-plan captions render as inline annotation rows.
 Use `--pointer` to overlay structured pointer events from a version 2 recording. Pointer capture is
 opt-in at direct-session start and leaves default version 1 recordings and exports unchanged.
 Bare `--pointer` fades after inactivity. `--pointer=persistent` keeps the latest position fully
 opaque while click feedback still expires normally; no overlay precedes the first pointer event.
+Animated pointer exports default to 60 fps instead of 20. `--pointer-reduced-motion` disables
+travel and press scaling. These effects never send additional input to the application.
 
 Example:
-  termctrl start demo --record captures/demo.termctrl -- opencode
-  termctrl mark demo before-connect
-  termctrl send demo text:/connect enter
-  termctrl mark demo after-connect
-  termctrl stop demo
-  termctrl markers captures/demo.termctrl
-  termctrl video captures/demo.termctrl --edit captures/demo.json --tail-ms 0 --out captures/demo.mp4";
+  terma start demo --record captures/demo.terma -- opencode
+  terma mark demo before-connect
+  terma send demo text:/connect enter
+  terma mark demo after-connect
+  terma stop demo
+  terma markers captures/demo.terma
+  terma video captures/demo.terma --edit captures/demo.json --tail-ms 0 --out captures/demo.mp4";
 
 const MARK_HELP: &str = "\
-Add a named marker to the active `.termctrl` recording at the current session time. Markers do not
+Add a named marker to the active `.terma` recording at the current session time. Markers do not
 change the raw recording; they give later `show --recording --at-marker` and `video --edit` commands
 stable names for important moments.
 
 Example:
-  termctrl start demo --record captures/demo.termctrl -- opencode
-  termctrl wait demo \"Ask anything\"
-  termctrl mark demo ready
-  termctrl send demo text:/connect enter
-  termctrl mark demo after-connect";
+  terma start demo --record captures/demo.terma -- opencode
+  terma wait demo \"Ask anything\"
+  terma mark demo ready
+  terma send demo text:/connect enter
+  terma mark demo after-connect";
 
 const MARKERS_HELP: &str = "\
-List named markers from a .termctrl recording. Use the timestamps to audit an edit plan, or inspect
-screens with `termctrl show --recording FILE --at-marker NAME` before exporting a demo video.";
+List named markers from a .terma recording. Use the timestamps to audit an edit plan, or inspect
+screens with `terma show --recording FILE --at-marker NAME` before exporting a demo video.";
 
 const DRIVER_HELP: &str = "\
 Driver mode serves isolated embedded sessions as newline-delimited JSON over standard input and
-standard output. It is used by the `@kitlangton/terminal-control` package; standard output
+standard output. It is used by the `@terma/test` package; standard output
 contains protocol messages only. Driver sessions support isolated child environments, stable
 captures, SVG evidence, recordings, resizing, and explicit exit waiting.
 
 Example:
-  termctrl driver";
+  terma driver";
 
 #[derive(Parser)]
 #[command(
-    name = "termctrl",
+    name = "terma",
     version,
     about = "Control and capture terminal applications",
     long_about = HELP,
@@ -337,7 +340,7 @@ enum Command {
     /// Serve isolated sessions for external testing clients.
     #[command(after_help = DRIVER_HELP)]
     Driver,
-    /// Serve named Terminal Control sessions as MCP tools over stdio.
+    /// Serve named Terma sessions as MCP tools over stdio.
     Mcp,
     #[command(name = "__serve", hide = true)]
     Serve(ServeArgs),
@@ -402,7 +405,7 @@ struct SourceArgs {
     /// Render ANSI/VT bytes from this file; use `-` for stdin.
     #[arg(long, value_name = "FILE")]
     input: Option<PathBuf>,
-    /// Replay a .termctrl recording instead of reading a live session or command.
+    /// Replay a .terma recording instead of reading a live session or command.
     #[arg(long, value_name = "FILE")]
     recording: Option<PathBuf>,
     /// Replay a recording up to this named marker.
@@ -509,7 +512,7 @@ struct StartArgs {
 
 #[derive(Args)]
 struct PlayArgs {
-    /// UTF-8 Terminal Control tape source; must use the .tape extension.
+    /// UTF-8 Terma tape source; must use the .tape extension.
     #[arg(value_name = "FILE.tape")]
     input: PathBuf,
     /// Print a stable JSON success receipt.
@@ -701,10 +704,10 @@ struct WindowsArgs {
 
 #[derive(Args)]
 struct CurrentArgs {
-    /// Workspace name; defaults to TERMCTRL_WORKSPACE from the current pane.
+    /// Workspace name; defaults to TERMA_WORKSPACE from the current pane.
     #[arg(value_name = "NAME")]
     name: Option<String>,
-    /// Stable pane id; defaults to TERMCTRL_PANE_ID from the current pane.
+    /// Stable pane id; defaults to TERMA_PANE_ID from the current pane.
     #[arg(long)]
     pane: Option<u32>,
     /// Write structured JSON context.
@@ -725,7 +728,7 @@ struct TabPositionArgs {
 struct MoveWindowArgs {
     /// Name of a running workspace.
     name: String,
-    /// Exact window name returned by `termctrl windows`.
+    /// Exact window name returned by `terma windows`.
     window: String,
     /// Final zero-based tab index.
     #[arg(long)]
@@ -751,7 +754,7 @@ struct NewWindowArgs {
 struct WindowActionArgs {
     /// Name of a running workspace.
     name: String,
-    /// Exact window name returned by `termctrl windows`.
+    /// Exact window name returned by `terma windows`.
     window: String,
 }
 
@@ -784,7 +787,7 @@ struct LayoutArgs {
 struct PaneActionArgs {
     /// Name of a running workspace.
     name: String,
-    /// Stable pane id returned by `termctrl panes`.
+    /// Stable pane id returned by `terma panes`.
     #[arg(long)]
     pane: u32,
 }
@@ -793,7 +796,7 @@ struct PaneActionArgs {
 struct MovePaneArgs {
     /// Name of a running workspace.
     name: String,
-    /// Globally stable pane id returned by `termctrl panes`.
+    /// Globally stable pane id returned by `terma panes`.
     #[arg(long)]
     pane: u32,
     /// Exact destination window name.
@@ -808,7 +811,7 @@ struct MovePaneArgs {
 struct ResizePaneArgs {
     /// Name of a running workspace.
     name: String,
-    /// Globally stable pane id returned by `termctrl panes`.
+    /// Globally stable pane id returned by `terma panes`.
     #[arg(long)]
     pane: u32,
     /// Boundary toward which the pane should grow.
@@ -866,7 +869,7 @@ struct MarkArgs {
 
 #[derive(Args)]
 struct MarkersArgs {
-    /// Recording created by `termctrl start --record`.
+    /// Recording created by `terma start --record`.
     input: PathBuf,
     /// Write structured JSON marker entries.
     #[arg(long)]
@@ -983,7 +986,7 @@ struct ServeWorkspaceArgs {
 
 #[derive(Args)]
 struct VideoArgs {
-    /// Recording created by `termctrl start --record`.
+    /// Recording created by `terma start --record`.
     input: PathBuf,
     /// Override the recorded terminal cell width in rendered pixels.
     #[arg(long)]
@@ -1009,12 +1012,12 @@ struct VideoArgs {
     /// Hide the terminal cursor in rendered output.
     #[arg(long)]
     hide_cursor: bool,
-    /// Add a bottom footer with clip caption, elapsed timecode, and TERMINAL CONTROL branding.
+    /// Add a bottom footer with clip caption, elapsed timecode, and TERMA branding.
     #[arg(long)]
     footer: bool,
-    /// Maximum sampled frames per second (1 to 1000).
-    #[arg(long, default_value_t = 20)]
-    fps: u32,
+    /// Maximum sampled frames per second (1 to 1000; default 60 with a pointer, 20 otherwise).
+    #[arg(long)]
+    fps: Option<u32>,
     /// Marker-based JSON edit plan with clips, captions, speeds, and holds.
     #[arg(long)]
     edit: Option<PathBuf>,
@@ -1033,6 +1036,9 @@ struct VideoArgs {
         require_equals = true
     )]
     pointer: Option<PointerMode>,
+    /// Disable animated travel and press scaling without changing pointer visibility.
+    #[arg(long, requires = "pointer")]
+    pointer_reduced_motion: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1231,7 +1237,13 @@ fn main() -> Result<()> {
         Command::Stop(args) => session::stop(&args.name)?,
         Command::Video(args) => {
             let out = args.out.clone();
-            let pointer_mode = args.pointer.map(Into::into);
+            let pointer_mode = args
+                .pointer
+                .map(|mode| match (mode, args.pointer_reduced_motion) {
+                    (PointerMode::Fading, true) => render::PointerMode::ReducedMotion,
+                    (PointerMode::Persistent, true) => render::PointerMode::PersistentReducedMotion,
+                    (mode, false) => mode.into(),
+                });
             recording::video_with_pointer_mode(
                 &args.input,
                 &recording::VideoOptions {
@@ -1243,7 +1255,9 @@ fn main() -> Result<()> {
                     pixel_ratio: args.pixel_ratio,
                     hide_cursor: args.hide_cursor,
                     footer: args.footer,
-                    fps: args.fps,
+                    fps: args
+                        .fps
+                        .unwrap_or(if pointer_mode.is_some() { 60 } else { 20 }),
                     tail: Duration::from_millis(args.tail_ms),
                     include_startup: args.include_startup,
                     edit: args.edit,
@@ -1551,7 +1565,7 @@ fn click(args: ClickArgs) -> Result<()> {
         &args.name,
         args.window,
         args.pane,
-        mouse_click_events(args.x, args.y)?,
+        mouse_click_events(args.x, args.y, recording::PointerButton::Primary),
         Duration::ZERO,
     )
 }
@@ -1565,156 +1579,70 @@ fn drag(args: DragArgs) -> Result<()> {
             (args.from_x, args.from_y),
             (args.to_x, args.to_y),
             args.steps,
-        )?,
+        ),
         Duration::from_millis(args.pace_ms),
     )
 }
 
-fn mouse_click(x: u16, y: u16) -> Result<Vec<Vec<u8>>> {
-    Ok(mouse_click_events(x, y)?
-        .into_iter()
-        .map(|event| event.bytes)
-        .collect())
-}
-
-fn mouse_secondary_click(x: u16, y: u16) -> Result<Vec<Vec<u8>>> {
-    Ok(
-        mouse_click_events_with_button(x, y, recording::PointerButton::Secondary)?
-            .into_iter()
-            .map(|event| event.bytes)
-            .collect(),
-    )
-}
-
-fn mouse_drag(from: (u16, u16), to: (u16, u16), steps: u16) -> Result<Vec<Vec<u8>>> {
-    Ok(mouse_drag_events(from, to, steps)?
-        .into_iter()
-        .map(|event| event.bytes)
-        .collect())
-}
-
-fn mouse_move(from: Option<(u16, u16)>, to: (u16, u16), steps: u16) -> Result<Vec<Vec<u8>>> {
-    Ok(mouse_move_events(from, to, steps)?
-        .into_iter()
-        .map(|event| event.bytes)
-        .collect())
-}
-
-fn mouse_click_events(x: u16, y: u16) -> Result<Vec<session::MouseInput>> {
-    mouse_click_events_with_button(x, y, recording::PointerButton::Primary)
-}
-
-fn mouse_click_events_with_button(
+fn mouse_click_events(
     x: u16,
     y: u16,
     button: recording::PointerButton,
-) -> Result<Vec<session::MouseInput>> {
-    let sgr_button = match button {
-        recording::PointerButton::Primary => 0,
-        recording::PointerButton::Secondary => 2,
-    };
-    Ok(vec![
+) -> Vec<session::MouseInput> {
+    use recording::PointerPhase::{Press, Release};
+    vec![
         session::MouseInput {
-            bytes: sgr_mouse(sgr_button, x, y, b'M')?,
             x,
             y,
-            phase: recording::PointerPhase::Press,
+            phase: Press,
             button,
         },
         session::MouseInput {
-            bytes: sgr_mouse(sgr_button, x, y, b'm')?,
             x,
             y,
-            phase: recording::PointerPhase::Release,
+            phase: Release,
             button,
         },
-    ])
+    ]
 }
 
-fn mouse_drag_events(
-    from: (u16, u16),
-    to: (u16, u16),
-    steps: u16,
-) -> Result<Vec<session::MouseInput>> {
-    if steps == 0 {
-        bail!("drag steps must be greater than zero");
-    }
+fn mouse_drag_events(from: (u16, u16), to: (u16, u16), steps: u16) -> Vec<session::MouseInput> {
     let mut input = Vec::with_capacity(usize::from(steps) + 2);
+    let button = recording::PointerButton::Primary;
     input.push(session::MouseInput {
-        bytes: sgr_mouse(0, from.0, from.1, b'M')?,
         x: from.0,
         y: from.1,
         phase: recording::PointerPhase::Press,
-        button: recording::PointerButton::Primary,
+        button,
     });
-    for step in 1..=steps {
-        let x = interpolate(from.0, to.0, step, steps);
-        let y = interpolate(from.1, to.1, step, steps);
-        input.push(session::MouseInput {
-            bytes: sgr_mouse(32, x, y, b'M')?,
-            x,
-            y,
-            phase: recording::PointerPhase::Move,
-            button: recording::PointerButton::Primary,
-        });
-    }
+    input.extend(motion_events(Some(from), to, steps));
     input.push(session::MouseInput {
-        bytes: sgr_mouse(0, to.0, to.1, b'm')?,
         x: to.0,
         y: to.1,
         phase: recording::PointerPhase::Release,
-        button: recording::PointerButton::Primary,
+        button,
     });
-    Ok(input)
+    input
 }
 
-fn mouse_move_events(
+fn motion_events(
     from: Option<(u16, u16)>,
     to: (u16, u16),
     steps: u16,
-) -> Result<Vec<session::MouseInput>> {
-    if steps == 0 {
-        bail!("move steps must be greater than zero");
-    }
-    let points = match from {
-        Some(from) => (1..=steps)
-            .map(|step| {
-                (
-                    interpolate(from.0, to.0, step, steps),
-                    interpolate(from.1, to.1, step, steps),
-                )
-            })
-            .collect::<Vec<_>>(),
-        None => vec![to],
-    };
-    points
-        .into_iter()
-        .map(|(x, y)| {
-            Ok(session::MouseInput {
-                bytes: sgr_mouse(35, x, y, b'M')?,
-                x,
-                y,
-                phase: recording::PointerPhase::Move,
-                button: recording::PointerButton::Primary,
-            })
-        })
-        .collect()
+) -> impl Iterator<Item = session::MouseInput> {
+    let (from, steps) = from.map_or((to, 1), |from| (from, steps));
+    (1..=steps).map(move |step| session::MouseInput {
+        x: interpolate(from.0, to.0, step, steps),
+        y: interpolate(from.1, to.1, step, steps),
+        phase: recording::PointerPhase::Move,
+        button: recording::PointerButton::Primary,
+    })
 }
 
 fn interpolate(from: u16, to: u16, step: u16, steps: u16) -> u16 {
     let from = i64::from(from);
     let distance = i64::from(to) - from;
     (from + distance * i64::from(step) / i64::from(steps)) as u16
-}
-
-fn sgr_mouse(button: u8, x: u16, y: u16, final_byte: u8) -> Result<Vec<u8>> {
-    let x = x
-        .checked_add(1)
-        .context("mouse x coordinate exceeds the SGR protocol limit")?;
-    let y = y
-        .checked_add(1)
-        .context("mouse y coordinate exceeds the SGR protocol limit")?;
-    Ok(format!("\x1b[<{button};{x};{y}{}", char::from(final_byte)).into_bytes())
 }
 
 fn status(args: StatusArgs) -> Result<()> {
@@ -1739,15 +1667,14 @@ fn status(args: StatusArgs) -> Result<()> {
 }
 
 fn current(args: CurrentArgs) -> Result<()> {
-    let workspace = std::env::var("TERMCTRL_WORKSPACE").ok();
-    let session_name = std::env::var("TERMCTRL_SESSION").ok();
+    let workspace = std::env::var("TERMA_WORKSPACE").ok();
+    let session_name = std::env::var("TERMA_SESSION").ok();
     if args.name.is_none() && workspace.is_none() {
         if args.pane.is_some() {
-            bail!("--pane requires a workspace name or TERMCTRL_WORKSPACE");
+            bail!("--pane requires a workspace name or TERMA_WORKSPACE");
         }
-        let name = session_name.context(
-            "not running inside a named Terminal Control session; provide a workspace NAME",
-        )?;
+        let name = session_name
+            .context("not running inside a named Terma session; provide a workspace NAME")?;
         let status = session::status(&name)?;
         if args.json {
             println!(
@@ -1769,10 +1696,11 @@ fn current(args: CurrentArgs) -> Result<()> {
         }
         return Ok(());
     }
-    let name = args.name.or_else(|| workspace.clone()).context(
-        "not running inside a Terminal Control workspace; provide NAME or set TERMCTRL_WORKSPACE",
-    )?;
-    let inherited_pane = std::env::var("TERMCTRL_PANE_ID").ok();
+    let name = args
+        .name
+        .or_else(|| workspace.clone())
+        .context("not running inside a Terma workspace; provide NAME or set TERMA_WORKSPACE")?;
+    let inherited_pane = std::env::var("TERMA_PANE_ID").ok();
     let pane = resolve_current_pane(
         args.pane,
         &name,
@@ -1807,7 +1735,7 @@ fn resolve_current_pane(
         .map(|value| {
             value
                 .parse::<u32>()
-                .with_context(|| format!("invalid TERMCTRL_PANE_ID {value:?}"))
+                .with_context(|| format!("invalid TERMA_PANE_ID {value:?}"))
         })
         .transpose()
 }
@@ -2310,21 +2238,19 @@ mod tests {
 
     #[test]
     fn parses_play_receipt_modes() {
-        let cli = Cli::try_parse_from(["termctrl", "play", "demo.tape", "--json"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "play", "demo.tape", "--json"]).unwrap();
         let Command::Play(args) = cli.command else {
             panic!("expected play command");
         };
         assert!(args.json);
         assert!(!args.quiet);
-        assert!(
-            Cli::try_parse_from(["termctrl", "play", "demo.tape", "--json", "--quiet"]).is_err()
-        );
+        assert!(Cli::try_parse_from(["terma", "play", "demo.tape", "--json", "--quiet"]).is_err());
     }
 
     #[test]
     fn parses_one_off_show_input_sequence() {
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "show",
             "--wait-for",
             "ready",
@@ -2347,7 +2273,7 @@ mod tests {
     #[test]
     fn parses_explicit_saved_formats_and_named_source() {
         let cli = Cli::try_parse_from([
-            "termctrl", "save", "demo", "--out", "capture", "--format", "png", "--format", "txt",
+            "terma", "save", "demo", "--out", "capture", "--format", "png", "--format", "txt",
         ])
         .unwrap();
         let Command::Save(args) = cli.command else {
@@ -2360,7 +2286,7 @@ mod tests {
     #[test]
     fn named_screen_reads_are_immediate_without_explicit_zero_flags() {
         let defaults = shot_engine::Options::default();
-        let cli = Cli::try_parse_from(["termctrl", "show", "demo"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "show", "demo"]).unwrap();
         let Command::Show(args) = cli.command else {
             panic!("expected show command");
         };
@@ -2369,7 +2295,7 @@ mod tests {
             (Duration::ZERO, Duration::ZERO)
         );
 
-        let cli = Cli::try_parse_from(["termctrl", "show", "--", "app"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "show", "--", "app"]).unwrap();
         let Command::Show(args) = cli.command else {
             panic!("expected show command");
         };
@@ -2379,7 +2305,7 @@ mod tests {
         );
 
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "show",
             "demo",
             "--settle-ms",
@@ -2399,23 +2325,23 @@ mod tests {
 
     #[test]
     fn parses_flat_session_control_commands() {
-        assert!(Cli::try_parse_from(["termctrl", "run"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "run"]).is_ok());
         let cli =
-            Cli::try_parse_from(["termctrl", "run", "workspace", "--tab-position", "top"]).unwrap();
+            Cli::try_parse_from(["terma", "run", "workspace", "--tab-position", "top"]).unwrap();
         let Command::Run(run) = cli.command else {
             panic!("expected run command");
         };
         assert!(matches!(run.tab_position, TabPositionArg::Top));
-        assert!(Cli::try_parse_from(["termctrl", "attach", "workspace"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "run", "editor", "--", "nvim", "."]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "panes", "workspace", "--json"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "windows", "workspace", "--json"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "current", "--json"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "current", "workspace", "--pane", "3"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "tab-position", "workspace", "top"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "attach", "workspace"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "run", "editor", "--", "nvim", "."]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "panes", "workspace", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "windows", "workspace", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "current", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "current", "workspace", "--pane", "3"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "tab-position", "workspace", "top"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "termctrl",
+                "terma",
                 "move-window",
                 "workspace",
                 "editor",
@@ -2426,7 +2352,7 @@ mod tests {
         );
         assert!(
             Cli::try_parse_from([
-                "termctrl",
+                "terma",
                 "new-window",
                 "workspace",
                 "editor",
@@ -2438,15 +2364,14 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["termctrl", "select-window", "workspace", "editor"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "select-window", "workspace", "editor"]).is_ok());
         assert!(
-            Cli::try_parse_from(["termctrl", "rename-window", "workspace", "editor", "code",])
-                .is_ok()
+            Cli::try_parse_from(["terma", "rename-window", "workspace", "editor", "code",]).is_ok()
         );
-        assert!(Cli::try_parse_from(["termctrl", "close-window", "workspace", "code"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "close-window", "workspace", "code"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "termctrl",
+                "terma",
                 "move-pane",
                 "workspace",
                 "--pane",
@@ -2459,7 +2384,7 @@ mod tests {
         );
         assert!(
             Cli::try_parse_from([
-                "termctrl",
+                "terma",
                 "panes",
                 "workspace",
                 "--window",
@@ -2468,9 +2393,9 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["termctrl", "layout", "workspace", "--grid", "2x2"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "layout", "workspace", "--grid", "2x2"]).is_ok());
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "layout",
             "workspace",
             "--grid",
@@ -2486,7 +2411,7 @@ mod tests {
         assert_eq!(layout.command, ["nvim", "--clean"]);
         assert!(
             Cli::try_parse_from([
-                "termctrl",
+                "terma",
                 "layout",
                 "workspace",
                 "--window",
@@ -2496,13 +2421,11 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["termctrl", "focus", "workspace", "--pane", "2"]).is_ok());
-        assert!(
-            Cli::try_parse_from(["termctrl", "close-pane", "workspace", "--pane", "2"]).is_ok()
-        );
+        assert!(Cli::try_parse_from(["terma", "focus", "workspace", "--pane", "2"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "close-pane", "workspace", "--pane", "2"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "termctrl",
+                "terma",
                 "resize-pane",
                 "workspace",
                 "--pane",
@@ -2514,40 +2437,33 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["termctrl", "zoom-pane", "workspace", "--pane", "2"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "layout", "workspace", "--grid", "3x2"]).is_err());
+        assert!(Cli::try_parse_from(["terma", "zoom-pane", "workspace", "--pane", "2"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "layout", "workspace", "--grid", "3x2"]).is_err());
         assert!(
-            Cli::try_parse_from(["termctrl", "send", "workspace", "--pane", "1", "enter"]).is_ok()
+            Cli::try_parse_from(["terma", "send", "workspace", "--pane", "1", "enter"]).is_ok()
         );
-        assert!(Cli::try_parse_from(["termctrl", "show", "workspace", "--pane", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "show", "workspace", "--pane", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "show", "workspace", "--window", "editor"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "status", "demo", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "show", "demo", "--format", "semantic"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "list", "--all", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "prune", "--dry-run"]).is_ok());
         assert!(
-            Cli::try_parse_from(["termctrl", "show", "workspace", "--window", "editor"]).is_ok()
+            Cli::try_parse_from(["terma", "resize", "demo", "--cols", "120", "--rows", "40"])
+                .is_ok()
         );
-        assert!(Cli::try_parse_from(["termctrl", "status", "demo", "--json"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "show", "demo", "--format", "semantic"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "list"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "list", "--all", "--json"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "prune", "--dry-run"]).is_ok());
-        assert!(
-            Cli::try_parse_from([
-                "termctrl", "resize", "demo", "--cols", "120", "--rows", "40"
-            ])
-            .is_ok()
-        );
-        assert!(Cli::try_parse_from(["termctrl", "send", "demo", "--stdin"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "mark", "demo", "before-send"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "markers", "captures/demo.termctrl"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "logs", "demo", "--ansi"]).is_ok());
-        assert!(Cli::try_parse_from(["termctrl", "restart", "demo"]).is_ok());
-        assert!(
-            Cli::try_parse_from(["termctrl", "wait", "demo", "ready", "--timeout", "5"]).is_ok()
-        );
+        assert!(Cli::try_parse_from(["terma", "send", "demo", "--stdin"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "mark", "demo", "before-send"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "markers", "captures/demo.terma"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "logs", "demo", "--ansi"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "restart", "demo"]).is_ok());
+        assert!(Cli::try_parse_from(["terma", "wait", "demo", "ready", "--timeout", "5"]).is_ok());
     }
 
     #[test]
     fn parses_semantic_show_format() {
-        let cli =
-            Cli::try_parse_from(["termctrl", "show", "demo", "--format", "semantic"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "show", "demo", "--format", "semantic"]).unwrap();
         let Command::Show(args) = cli.command else {
             panic!("expected show command");
         };
@@ -2559,7 +2475,7 @@ mod tests {
     #[test]
     fn semantic_show_rejects_ignored_source_options() {
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "show",
             "demo",
             "--format",
@@ -2597,7 +2513,7 @@ mod tests {
 
     #[test]
     fn parses_default_shell_workspace() {
-        let cli = Cli::try_parse_from(["termctrl", "run"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "run"]).unwrap();
         let Command::Run(args) = cli.command else {
             panic!("expected run command");
         };
@@ -2608,7 +2524,7 @@ mod tests {
 
     #[test]
     fn parses_tape_play_command() {
-        let cli = Cli::try_parse_from(["termctrl", "play", "demos/ttt.tape"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "play", "demos/ttt.tape"]).unwrap();
         let Command::Play(args) = cli.command else {
             panic!("expected play command");
         };
@@ -2619,7 +2535,7 @@ mod tests {
     #[test]
     fn parses_foreground_run_with_an_inferred_name() {
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "run",
             "--cwd",
             "/tmp",
@@ -2639,7 +2555,7 @@ mod tests {
 
     #[test]
     fn preserves_explicit_foreground_run_names() {
-        let cli = Cli::try_parse_from(["termctrl", "run", "editor", "--", "nvim"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "run", "editor", "--", "nvim"]).unwrap();
         let Command::Run(args) = cli.command else {
             panic!("expected run command");
         };
@@ -2650,8 +2566,7 @@ mod tests {
 
     #[test]
     fn show_rejects_png_before_starting_a_source() {
-        let cli =
-            Cli::try_parse_from(["termctrl", "show", "--format", "png", "--", "app"]).unwrap();
+        let cli = Cli::try_parse_from(["terma", "show", "--format", "png", "--", "app"]).unwrap();
         let Command::Show(args) = cli.command else {
             panic!("expected show command");
         };
@@ -2665,10 +2580,10 @@ mod tests {
     #[test]
     fn parses_recording_source_seek_options() {
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "show",
             "--recording",
-            "captures/demo.termctrl",
+            "captures/demo.terma",
             "--at-marker",
             "done",
         ])
@@ -2679,15 +2594,15 @@ mod tests {
 
         assert_eq!(
             args.source.recording.as_deref(),
-            Some(Path::new("captures/demo.termctrl"))
+            Some(Path::new("captures/demo.terma"))
         );
         assert_eq!(args.source.at_marker.as_deref(), Some("done"));
     }
 
     #[test]
     fn pointer_flag_defaults_to_fading_and_accepts_explicit_modes() {
-        let cli = Cli::try_parse_from(["termctrl", "show", "--pointer", "demo", "--format", "svg"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["terma", "show", "--pointer", "demo", "--format", "svg"]).unwrap();
         let Command::Show(args) = cli.command else {
             panic!("expected show command");
         };
@@ -2695,7 +2610,7 @@ mod tests {
         assert_eq!(args.source.name.as_deref(), Some("demo"));
 
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "save",
             "demo",
             "--format",
@@ -2710,8 +2625,8 @@ mod tests {
         };
         assert_eq!(args.render.pointer, Some(PointerMode::Persistent));
 
-        let cli = Cli::try_parse_from(["termctrl", "video", "demo.termctrl", "--pointer=fading"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["terma", "video", "demo.terma", "--pointer=fading"]).unwrap();
         let Command::Video(args) = cli.command else {
             panic!("expected video command");
         };
@@ -2721,7 +2636,7 @@ mod tests {
     #[test]
     fn rejects_settling_options_for_pipe_reads() {
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "show",
             "--pipe",
             "--settle-ms",
@@ -2755,15 +2670,15 @@ mod tests {
 
     #[test]
     fn parses_mouse_control_commands() {
-        let cli = Cli::try_parse_from(["termctrl", "click", "workspace", "12", "4", "--pane", "2"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["terma", "click", "workspace", "12", "4", "--pane", "2"]).unwrap();
         let Command::Click(args) = cli.command else {
             panic!("expected click command");
         };
         assert_eq!((args.x, args.y, args.pane), (12, 4, Some(2)));
 
         let cli = Cli::try_parse_from([
-            "termctrl",
+            "terma",
             "drag",
             "workspace",
             "12",
@@ -2795,56 +2710,8 @@ mod tests {
         );
 
         assert!(
-            Cli::try_parse_from([
-                "termctrl", "drag", "demo", "0", "0", "1", "1", "--steps", "0",
-            ])
-            .is_err()
+            Cli::try_parse_from(["terma", "drag", "demo", "0", "0", "1", "1", "--steps", "0",])
+                .is_err()
         );
-    }
-
-    #[test]
-    fn encodes_primary_mouse_click_with_zero_based_cells() {
-        assert_eq!(
-            mouse_click(12, 4).unwrap(),
-            [b"\x1b[<0;13;5M".to_vec(), b"\x1b[<0;13;5m".to_vec()]
-        );
-        assert!(mouse_click(u16::MAX, 0).is_err());
-    }
-
-    #[test]
-    fn encodes_secondary_mouse_click_with_zero_based_cells() {
-        assert_eq!(
-            mouse_secondary_click(12, 4).unwrap(),
-            [b"\x1b[<2;13;5M".to_vec(), b"\x1b[<2;13;5m".to_vec()]
-        );
-        assert!(mouse_secondary_click(u16::MAX, 0).is_err());
-    }
-
-    #[test]
-    fn encodes_primary_mouse_drag_with_interpolated_motion() {
-        assert_eq!(
-            mouse_drag((0, 2), (4, 0), 2).unwrap(),
-            [
-                b"\x1b[<0;1;3M".to_vec(),
-                b"\x1b[<32;3;2M".to_vec(),
-                b"\x1b[<32;5;1M".to_vec(),
-                b"\x1b[<0;5;1m".to_vec(),
-            ]
-        );
-        assert!(mouse_drag((0, 0), (1, 1), 0).is_err());
-    }
-
-    #[test]
-    fn encodes_first_and_interpolated_unpressed_mouse_motion() {
-        assert_eq!(
-            mouse_move(None, (4, 2), 10).unwrap(),
-            [b"\x1b[<35;5;3M".to_vec()]
-        );
-        assert_eq!(
-            mouse_move(Some((4, 2)), (8, 0), 2).unwrap(),
-            [b"\x1b[<35;7;2M".to_vec(), b"\x1b[<35;9;1M".to_vec()]
-        );
-        assert!(mouse_move(None, (u16::MAX, 0), 1).is_err());
-        assert!(mouse_move(Some((0, 0)), (1, 1), 0).is_err());
     }
 }

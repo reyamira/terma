@@ -1,42 +1,42 @@
-# Terminal Control
+# Terma
 
 Control, inspect, test, and capture real terminal applications for agents and TUI review.
 
-[![crates.io](https://img.shields.io/crates/v/terminal-control.svg)](https://crates.io/crates/terminal-control)
-[![CI](https://github.com/anomalyco/terminal-control/actions/workflows/ci.yml/badge.svg)](https://github.com/anomalyco/terminal-control/actions/workflows/ci.yml)
+Terma is an independent local fork of [Terminal Control](https://github.com/anomalyco/terminal-control).
+The upstream MIT attribution remains in [LICENSE](LICENSE).
+The Terma package names below identify this fork; they do not imply registry publication.
 
-![OpenCode answering a playful terminal request](https://raw.githubusercontent.com/anomalyco/terminal-control/main/docs/screenshots/opencode-haikus.png)
+![OpenCode answering a playful terminal request](docs/screenshots/opencode-haikus.png)
 
 Saved from one live OpenCode session using `start`, `send`, and `save`.
 
 ## Install
 
-Source builds require Rust 1.93 or newer, Zig 0.15.2, Git, and network access while the pinned
-Ghostty terminal core is built. Video export also requires `ffmpeg`.
+Source builds require Rust 1.93 or newer, Zig 0.15.2, Git, and network access for the pinned Ghostty core.
+Use Bun 1.3.14 and Node 24 with npm 11 for the JavaScript workspace and package tools.
+Video export also requires `ffmpeg`. Run these commands from this checkout:
 
 ```bash
-cargo install --locked terminal-control
-termctrl --help
+cargo install --path . --locked
+terma --help
 ```
 
-Or install the current repository head:
+For the local JavaScript packages, install dependencies and build their exports:
 
 ```bash
-cargo install --locked --git https://github.com/anomalyco/terminal-control terminal-control
+bun install --frozen-lockfile
+bun run build:npm
 ```
 
 ## Set Up Your Agent
 
-Terminal Control is built for agents first. Install the skill so your coding agent knows the workflow:
-
-```bash
-npx skills add anomalyco/terminal-control --skill terminal-control
-```
+Use the checked-in [Terma skill](skills/terma/SKILL.md) with your agent's local skill configuration.
+Its local skill name is `terma`. This does not change any installed external skills.
 
 Or expose sessions as structured MCP tools instead of shell commands (stdio server):
 
 ```bash
-termctrl mcp
+terma mcp
 ```
 
 MCP screen reads and interactions return the current frame immediately. Use `waitFor` on `interact`
@@ -54,7 +54,7 @@ named window, or one stable pane.
 Then ask for terminal work in ordinary language:
 
 ```text
-Use terminal-control to open my TUI, press through the setup flow, and save a screenshot of the final screen.
+Use terma to open my TUI, press through the setup flow, and save a screenshot of the final screen.
 ```
 
 ```text
@@ -66,25 +66,25 @@ The skill teaches the safe workflow: start named sessions, wait for visible text
 ## Read A Screen
 
 `show` runs a program in a PTY and prints its settled visible screen to stdout. No files are created.
-Named-session reads such as `termctrl show app` are immediate by default; omit `--settle-ms` and
+Named-session reads such as `terma show app` are immediate by default; omit `--settle-ms` and
 `--deadline-ms` unless intentional nonzero settling is required.
 
 ```bash
-termctrl show --cols 100 --rows 32 -- my-terminal-app
+terma show --cols 100 --rows 32 -- my-terminal-app
 ```
 
 Wait for the app to mount and interact before reading:
 
 ```bash
-termctrl show --cols 100 --rows 32 --wait-for "Commands" \
+terma show --cols 100 --rows 32 --wait-for "Commands" \
   -s ctrl-p text:model enter -- my-terminal-app
 ```
 
 Other stdout representations are explicit:
 
 ```bash
-termctrl show --format json -- my-terminal-app
-termctrl show --format svg -- my-terminal-app
+terma show --format json -- my-terminal-app
+terma show --format svg -- my-terminal-app
 ```
 
 ## Save Evidence
@@ -92,8 +92,8 @@ termctrl show --format svg -- my-terminal-app
 `save` writes only the artifact formats you request:
 
 ```bash
-termctrl save --format png --out captures/home.png -- my-terminal-app
-termctrl save --format png --format txt --out captures/model -- my-terminal-app
+terma save --format png --out captures/home.png -- my-terminal-app
+terma save --format png --format txt --out captures/model -- my-terminal-app
 ```
 
 The second command writes `captures/model.png` and `captures/model.txt`. Raw ANSI artifacts can contain sensitive terminal data and require explicit `--format ansi`.
@@ -103,15 +103,15 @@ The second command writes `captures/model.png` and `captures/model.txt`. Raw ANS
 Use a named session when several interactions target the same running application:
 
 ```bash
-termctrl start demo --host opentui --cols 112 --rows 34 -- my-terminal-app
-termctrl wait demo "Ready"
-termctrl send demo text:help enter
-termctrl click demo 12 4
-termctrl drag demo 12 4 30 4
-termctrl show demo
-termctrl show demo --format semantic
-termctrl save demo --format png --out captures/help.png
-termctrl stop demo
+terma start demo --host opentui --cols 112 --rows 34 -- my-terminal-app
+terma wait demo "Ready"
+terma send demo text:help enter
+terma click demo 12 4
+terma drag demo 12 4 30 4
+terma show demo
+terma show demo --format semantic
+terma save demo --format png --out captures/help.png
+terma stop demo
 ```
 
 - `send` accepts `text:<value>`, named keys (`enter`, `escape`, arrows, `tab`, `shift-tab`, `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`), modifier chords including `shift+enter`, and `ctrl-a` through `ctrl-z`. Pipe exact bytes with `--stdin`.
@@ -123,8 +123,10 @@ termctrl stop demo
   the daemon resolves the selected pane or window and validates its current dimensions in the same
   mutation that writes the PTY, so concurrent resizes or selection changes cannot stale the check.
   Invalid clicks and drag endpoints fail before input or pointer evidence is recorded. The application
-  must have mouse tracking enabled. Restart an older named session if the client reports that it
-  predates viewport-safe mouse input.
+  must enable mouse tracking. Ghostty encodes input for the target's active tracking and encoding modes.
+  Click-only tracking does not report drag motion; button-event or any-event tracking does.
+  Unpressed hover requires any-event tracking. Terma does not force SGR encoding or enable tracking.
+  Restart an older named session when the client requests it.
 - `wait` blocks until text is visible; use it instead of sleeping. It defaults to a five-second
   maximum, so omit `--timeout 5000` and override only when choosing a different limit.
 - `status` reports running/exited state, command, cwd, viewport, and recording path. `list` shows
@@ -139,15 +141,15 @@ termctrl stop demo
 OpenTUI applications such as OpenCode need the opt-in host handshake:
 
 ```bash
-termctrl start demo --host opentui --cols 112 --rows 34 -- opencode
-termctrl wait demo "/connect"
+terma start demo --host opentui --cols 112 --rows 34 -- opencode
+terma wait demo "/connect"
 ```
 
 For normal-screen tools and log-like processes, read retained scrollback with `logs`:
 
 ```bash
-termctrl logs demo
-termctrl logs demo --ansi > captures/demo-output.ansi
+terma logs demo
+terma logs demo --ansi > captures/demo-output.ansi
 ```
 
 Full-screen alternate-screen TUIs do not produce useful logs; read their visible screen with `show`.
@@ -163,7 +165,7 @@ Session ttt-demo
 Viewport 80 24
 Cwd ".."
 Env TTT_FIXTURE "demo game"
-Record "captures/ttt.termctrl"
+Record "captures/ttt.terma"
 Pointer on
 Setup "/usr/bin/cp" "fixtures/empty.json" "fixtures/game.json"
 Cleanup "/usr/bin/rm" "-f" "fixtures/game.json"
@@ -183,12 +185,12 @@ Stop
 ```
 
 ```bash
-termctrl play demos/ttt.tape
-termctrl video demos/captures/ttt.termctrl --edit demos/captures/ttt-edit.json \
+terma play demos/ttt.tape
+terma video demos/captures/ttt.terma --edit demos/captures/ttt-edit.json \
   --out demos/captures/ttt.mp4
 ```
 
-A `.tape` file is readable authoring source, not a `.termctrl` recording. Relative `Cwd` and `Record`
+A `.tape` file is readable authoring source, not a `.terma` recording. Relative `Cwd` and `Record`
 paths use the tape directory; host actions use the configured cwd and environment. Prefer state-aware
 `Wait` steps; reserve `Sleep` for a deliberate presentation hold. `Setup`, `Action`, and `Cleanup`
 run explicit argv vectors without implicit shell evaluation. They default to a finite 30-second
@@ -208,11 +210,14 @@ direct named-session capability; composed workspaces continue to use version 1 r
 `--pointer` retains the fading behavior. Use `--pointer=persistent` to keep the latest pointer at
 full opacity through long idle periods; the click ring still expires, and nothing renders before the
 first structured pointer event. Capture policy (`Pointer on`) and render persistence are independent.
+Video `--pointer[=persistent]` animates pointer travel and click feedback, with a 60 fps default when enabled.
+Use `--fps` to select another rate. `--pointer-reduced-motion` requires `--pointer` and disables travel animation.
+PNG and SVG screenshots remain static. Existing `.termctrl` recordings remain readable.
 
-Tape `Move X Y [Steps N] [Pace DURATION]` emits unpressed SGR motion. The first Move establishes the
+Tape `Move X Y [Steps N] [Pace DURATION]` requests unpressed motion; the target must enable any-event tracking. The first Move establishes the
 authoritative position with one event; later Moves interpolate from it, defaulting to 10 points at
 8 ms. Click, RightClick, and Drag update that position so subsequent motion remains continuous.
-`RightClick X Y` emits a secondary SGR press and release. With `Pointer on`, its version 2 pointer
+`RightClick X Y` requests a secondary press and release through Ghostty's active mouse mode. With `Pointer on`, its version 2 pointer
 events add `button: "secondary"`; primary events retain their original representation and default
 recordings remain version 1.
 
@@ -226,26 +231,24 @@ On Unix, `--json` requires UTF-8 tape and recording paths; this is rejected befo
 
 ## Semantic UI Snapshots
 
-Terminal Control gives applications launched with `--host opentui` a private
-`TERMCTRL_SEMANTIC_SOCKET`. Applications may connect to it and provide structured UI semantics
+Terma gives applications launched with `--host opentui` a private
+`TERMA_SEMANTIC_SOCKET`. Applications may connect to it and provide structured UI semantics
 without changing terminal output:
 
 ```bash
-termctrl start demo --host opentui -- my-tui
-termctrl show demo --format semantic
+terma start demo --host opentui -- my-tui
+terma show demo --format semantic
 ```
 
 Applications that do not implement the protocol continue to work normally; semantic output is an
-empty snapshot. OpenTUI applications can install the adapter package and pass their live renderer:
-
-```bash
-bun add @kitlangton/terminal-control-opentui
-```
+empty snapshot. Build the local adapter with `bun run build:npm` from this checkout.
+In the consuming application, add this checkout's `packages/opentui` directory as a local dependency.
+The adapter exports from `@terma/opentui`; pass it the live renderer:
 
 ```ts
-import { provideTerminalControl } from "@kitlangton/terminal-control-opentui"
+import { provideTerma } from "@terma/opentui"
 
-const semanticProvider = provideTerminalControl(renderer, {
+const semanticProvider = provideTerma(renderer, {
   application: { name: "my-tui", version: "1.0.0" },
 })
 
@@ -260,15 +263,15 @@ messages, limits, timeout behavior, and output contract.
 `run` creates a persistent workspace when its name is absent and attaches the current terminal. Running the same name later reattaches to the existing panes. `attach` is the strict attach-only form:
 
 ```bash
-termctrl run
-termctrl run -- nvim
-termctrl run workspace --tab-position top
-termctrl run editor --cwd ~/src/project -- nvim
-termctrl run editor
-termctrl attach editor
+terma run
+terma run -- nvim
+terma run workspace --tab-position top
+terma run editor --cwd ~/src/project -- nvim
+terma run editor
+terma attach editor
 ```
 
-The workspace daemon owns named windows and their panes independently from any terminal. Every workspace starts with a `main` window. Closing an attached terminal detaches without killing anything; `ctrl-b Q` followed by `y`, `termctrl stop NAME`, or closing the final window ends the workspace. One human terminal may be attached at a time, while agent controls remain available whether attached or detached. A new attachment adopts its terminal size and theme and performs a full repaint.
+The workspace daemon owns named windows and their panes independently from any terminal. Every workspace starts with a `main` window. Closing an attached terminal detaches without killing anything; `ctrl-b Q` followed by `y`, `terma stop NAME`, or closing the final window ends the workspace. One human terminal may be attached at a time, while agent controls remain available whether attached or detached. A new attachment adopts its terminal size and theme and performs a full repaint.
 
 The persistent tab strip shows the selected window, pane count, zoom, and unread activity: `+`
 output, `!` bell, and `x` a pane exit while its window remains. It defaults to the bottom; use
@@ -293,38 +296,38 @@ primary click also focuses that pane; divider clicks are ignored.
 Agents discover stable pane IDs and geometry, declaratively grow a layout, and inspect or drive a pane without changing human focus:
 
 ```bash
-termctrl windows workspace --json
-termctrl current --json
-termctrl tab-position workspace top
-termctrl move-window workspace editor --index 0
-termctrl new-window workspace editor --cwd ~/src/project -- nvim
-termctrl show workspace --window editor
-termctrl send workspace --window editor text::help enter
-termctrl panes workspace --window editor --json
-termctrl layout workspace --window editor --grid 2x2
-termctrl layout workspace --window editor --grid 2x2 -- nvim
-termctrl select-window workspace editor
-termctrl rename-window workspace editor code
-termctrl close-window workspace code
-termctrl move-pane workspace --pane 3 --window editor
-termctrl resize-pane workspace --pane 3 --direction left --cells 5
-termctrl zoom-pane workspace --pane 3
-termctrl panes workspace --json
-termctrl layout workspace --grid 2x2
-termctrl show workspace
-termctrl show workspace --pane 1
-termctrl send workspace --pane 1 text:opencode2 enter
-termctrl click workspace 12 4 --pane 1
-termctrl drag workspace 12 4 30 4 --pane 1
-termctrl focus workspace --pane 1
-termctrl close-pane workspace --pane 1
+terma windows workspace --json
+terma current --json
+terma tab-position workspace top
+terma move-window workspace editor --index 0
+terma new-window workspace editor --cwd ~/src/project -- nvim
+terma show workspace --window editor
+terma send workspace --window editor text::help enter
+terma panes workspace --window editor --json
+terma layout workspace --window editor --grid 2x2
+terma layout workspace --window editor --grid 2x2 -- nvim
+terma select-window workspace editor
+terma rename-window workspace editor code
+terma close-window workspace code
+terma move-pane workspace --pane 3 --window editor
+terma resize-pane workspace --pane 3 --direction left --cells 5
+terma zoom-pane workspace --pane 3
+terma panes workspace --json
+terma layout workspace --grid 2x2
+terma show workspace
+terma show workspace --pane 1
+terma send workspace --pane 1 text:opencode2 enter
+terma click workspace 12 4 --pane 1
+terma drag workspace 12 4 30 4 --pane 1
+terma focus workspace --pane 1
+terma close-pane workspace --pane 1
 ```
 
 Window names are stable exact selectors; numeric indexes are presentation order and change after reorder or close. Pane IDs are globally unique across every window. `move-pane` preserves the process, screen, logs, recording, and stable ID while inserting it beside the destination's active pane. Pane resize moves the nearest boundary in the requested direction; zoom is reversible presentation state and does not remove hidden panes. Window-targeted reads, input, waits, logs, pane discovery, layouts, and moves do not select that window. Only `select-window`, a human shortcut, `focus --pane ID`, or `zoom-pane` changes the visible window. Layout shrinkage never kills a process implicitly; close exact pane IDs first. Pane titles remain application-owned and are not identities.
 
-Every named session child receives `TERMCTRL_SESSION`. Workspace panes also receive
-`TERMCTRL_WORKSPACE`, globally stable `TERMCTRL_PANE_ID`, and historical
-`TERMCTRL_LAUNCH_WINDOW_ID`. Run `termctrl current --json` inside a pane to resolve its authoritative
+Every named session child receives `TERMA_SESSION`. Workspace panes also receive
+`TERMA_WORKSPACE`, globally stable `TERMA_PANE_ID`, and historical
+`TERMA_LAUNCH_WINDOW_ID`. Run `terma current --json` inside a pane to resolve its authoritative
 current window after rename, reorder, or pane movement. Agents should prefer this command
 over inferring context from a title, geometry, or launch-time window ID. In a normal named session,
 the same command reports the session name, state, command, and working directory.
@@ -332,30 +335,30 @@ the same command reports the session name, state, command, and working directory
 Without a command or name, the workspace is named `workspace`. When a command is supplied without `NAME`, its executable basename remains the inferred name.
 
 A workspace follows the size of its current human attachment, so resize that terminal itself rather
-than using `termctrl resize`. Attachment resize tracking retries transient size and server errors
+than using `terma resize`. Attachment resize tracking retries transient size and server errors
 instead of silently stopping. An occupied attachment names the workspace and suggests either
-`ctrl-b d` there or `termctrl run NAME` for another workspace. `run --record` records the composed
+`ctrl-b d` there or `terma run NAME` for another workspace. `run --record` records the composed
 workspace, including tabs, splits, window switches, resizes, and markers. Composed ANSI saves are
 rendered snapshots, while `--pane ID --format ansi` retains that pane's original VT stream.
 
-Each human attachment queries its terminal's default foreground, background, and ANSI 0-15 palette before repainting. Existing Ghostty-backed panes, dividers, overlays, and panes opened later therefore inherit the current visible terminal theme; unsupported terminals retain Terminal Control's deterministic fallback palette.
+Each human attachment queries its terminal's default foreground, background, and ANSI 0-15 palette before repainting. Existing Ghostty-backed panes, dividers, overlays, and panes opened later therefore inherit the current visible terminal theme; unsupported terminals retain Terma's deterministic fallback palette.
 
 ## Record And Export Video
 
 Record a timeline, mark moments while it runs, then export an edited MP4:
 
 ```bash
-termctrl start demo --record captures/demo.termctrl --host opentui -- opencode
-termctrl wait demo "Ask anything"
-termctrl mark demo before-prompt
-termctrl send demo --pace-ms 35 'text:Write a terminal haiku. End with DONE.' enter
-termctrl wait demo "DONE" --timeout 60000
-termctrl mark demo after-answer
-termctrl stop demo
+terma start demo --record captures/demo.terma --host opentui -- opencode
+terma wait demo "Ask anything"
+terma mark demo before-prompt
+terma send demo --pace-ms 35 'text:Write a terminal haiku. End with DONE.' enter
+terma wait demo "DONE" --timeout 60000
+terma mark demo after-answer
+terma stop demo
 
-termctrl markers captures/demo.termctrl
-termctrl show --recording captures/demo.termctrl --at-marker after-answer
-termctrl video captures/demo.termctrl --edit captures/demo.json --footer --out captures/demo.mp4
+terma markers captures/demo.terma
+terma show --recording captures/demo.terma --at-marker after-answer
+terma video captures/demo.terma --edit captures/demo.json --footer --out captures/demo.mp4
 ```
 
 An edit plan selects marker ranges with per-clip speed, captions, and optional end holds:
@@ -383,24 +386,23 @@ also contain structured pointer events. They can include prompts or secrets. Tre
 Capture piped command output, or render an existing ANSI/VT stream without launching a process:
 
 ```bash
-termctrl save --pipe --format png --cols 100 --rows 16 --out captures/log -- my-command
-printf '\033[44;97m terminal output \033[0m\n' | termctrl show --input -
+terma save --pipe --format png --cols 100 --rows 16 --out captures/log -- my-command
+printf '\033[44;97m terminal output \033[0m\n' | terma show --input -
 ```
 
 One-off `show` and `save` own disposable processes: after the read or save, the launched process tree is terminated. Use `start` for long-running applications.
 
 ## TypeScript Testing
 
-`@kitlangton/terminal-control` on npm wraps the driver as typed test sessions with bundled native binaries — no Rust toolchain needed:
-
-```bash
-bun add -d @kitlangton/terminal-control vitest
-```
+The local `@terma/test` package wraps the driver as typed test sessions.
+Build it with `bun run build:npm`, then add `packages/test` as a local dependency in your consumer.
+Install Vitest in that consumer and set `TERMA_BINARY` to the locally installed `terma` executable.
+Do not assume the renamed npm packages or native binaries are available from a registry.
 
 ```ts
-import { TerminalControl } from "@kitlangton/terminal-control"
+import { Terma } from "@terma/test"
 
-await using terminal = await TerminalControl.make()
+await using terminal = await Terma.make()
 await using session = await terminal.launch({ command: ["my-tui"] })
 
 await session.screen.waitForText("Ready")
@@ -414,14 +416,14 @@ See [docs/typescript-client.md](docs/typescript-client.md) for artifacts, record
 
 - [docs/tape-scripting.md](docs/tape-scripting.md) — deterministic `.tape` demo scripts and their safety boundary.
 - [docs/rust-library.md](docs/rust-library.md) — embed the shot engine and sessions in Rust, plus versioned JSON schemas.
-- [docs/driver-protocol.md](docs/driver-protocol.md) — the `termctrl driver` JSON Lines protocol for external tooling.
+- [docs/driver-protocol.md](docs/driver-protocol.md) — the `terma driver` JSON Lines protocol for external tooling.
 - [docs/semantic-protocol.md](docs/semantic-protocol.md) — the application semantic socket handshake and snapshot contract.
 - [docs/typescript-client.md](docs/typescript-client.md) — the npm test client in full.
-- [docs/releasing.md](docs/releasing.md) — aligned crates.io, npm, and GitHub release process.
+- [docs/releasing.md](docs/releasing.md) — local package preparation and publication prerequisites.
 
 ## Notes
 
 - Persistent sessions use owner-only local Unix sockets and are supported on macOS and Linux.
-- `--host opentui` provides `TERMCTRL_SEMANTIC_SOCKET` and answers startup probes needed by current OpenTUI applications.
+- `--host opentui` provides `TERMA_SEMANTIC_SOCKET` and answers startup probes needed by current OpenTUI applications.
 - Terminal state and reflow use the statically linked Ghostty terminal core; renderers export PNG, SVG, JSON, text, and raw ANSI artifacts.
-- Run `termctrl <command> --help` for dimensions, timing, color, rendering, and output options.
+- Run `terma <command> --help` for dimensions, timing, color, rendering, and output options.

@@ -1,6 +1,9 @@
 # Third-Party Licenses
 
-Terminal Control statically links the Ghostty terminal core through `libghostty-vt`.
+Terma is an independent fork of Terminal Control (https://github.com/anomalyco/terminal-control).
+The upstream MIT license and Copyright (c) 2026 Kit Langton remain in `LICENSE`.
+
+Terma statically links the Ghostty terminal core through `libghostty-vt`.
 
 ## Ghostty
 

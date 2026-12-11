@@ -23,9 +23,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run --cwd packages/test typecheck
-      - run: TERMCTRL_TEST_BINARY="$PWD/target/release/termctrl" bun test packages/test/src/index.test.ts
+      - run: TERMA_TEST_BINARY="$PWD/target/release/terma" bun test packages/test/src/index.test.ts
       - run: bun run --cwd packages/opentui typecheck
       - run: bun run --cwd packages/opentui test
       - run: bun run --cwd packages/opentui release:check
-      - run: bun run validate:npm "$PWD/target/release/termctrl"
+      - run: bun run validate:npm "$PWD/target/release/terma"
       - run: cargo package

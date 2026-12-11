@@ -24,7 +24,7 @@ export type SemanticNode = {
 }
 
 export type SemanticSnapshot = {
-  readonly format: "termctrl-semantic-snapshot-v1"
+  readonly format: "terma-semantic-snapshot-v1"
   readonly nodes: ReadonlyArray<SemanticNode>
 }
 
@@ -78,7 +78,7 @@ export function semanticSnapshot(renderer: CliRenderer): SemanticSnapshot {
   const renderables = new Map(all(renderer.root).map((renderable) => [renderable.num, renderable]))
   const ids = new Set<string>()
   return {
-    format: "termctrl-semantic-snapshot-v1",
+    format: "terma-semantic-snapshot-v1",
     nodes: elements(renderer).map((element) => {
       const preferred = element.id || `renderable-${element.num}`
       let id = preferred
@@ -123,7 +123,7 @@ function visibleBounds(renderer: CliRenderer, renderable: Renderable) {
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
-export function provideTerminalControl(
+export function provideTerma(
   renderer: CliRenderer,
   options: {
     readonly application: { readonly name: string; readonly version?: string }

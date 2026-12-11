@@ -1521,7 +1521,9 @@ impl Workspace {
             if Instant::now() >= deadline {
                 bail!("timed out waiting for visible terminal text {text:?}");
             }
-            std::thread::sleep(Duration::from_millis(10));
+            self.windows[window_index].panes[pane_index]
+                .session
+                .wait_for_output(deadline)?;
         }
     }
 
@@ -1715,10 +1717,6 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    fn is_multi_pane(&self) -> bool {
-        self.selected_window().is_ok_and(Window::is_multi_pane)
-    }
-
     fn pane_at(&self, x: u16, y: u16) -> Option<(PaneId, u16, u16)> {
         self.selected_window().ok()?.pane_at(x, self.content_y(y))
     }
@@ -1727,14 +1725,6 @@ impl Workspace {
         self.selected_window()
             .ok()?
             .pane_position(pane, x, self.content_y(y))
-    }
-
-    fn pane_input_modes(&self, pane: PaneId) -> Result<InputModes> {
-        self.selected_window()?.pane_input_modes(pane)
-    }
-
-    fn send_to_if_open(&mut self, pane: PaneId, input: &[u8]) -> Result<bool> {
-        self.selected_window_mut()?.send_to_if_open(pane, input)
     }
 
     fn active_cursor_style(&self) -> Result<libghostty_vt::render::CursorVisualStyle> {
@@ -1991,10 +1981,6 @@ impl Window {
 
     pub(crate) fn active_id(&self) -> Option<PaneId> {
         self.active
-    }
-
-    fn is_multi_pane(&self) -> bool {
-        self.panes.len() > 1
     }
 
     pub(crate) fn set_theme(&mut self, theme: TerminalTheme) -> Result<()> {
@@ -2377,11 +2363,6 @@ impl Window {
         self.panes[index].session.send_current_if_open(input)
     }
 
-    fn send_to_if_open(&mut self, pane: PaneId, input: &[u8]) -> Result<bool> {
-        let index = self.resolve_pane(Some(pane))?;
-        self.panes[index].session.send_current_if_open(input)
-    }
-
     pub(crate) fn begin_paste(&mut self) -> Result<bool> {
         let index = self.resolve_pane(None)?;
         let target = self.panes[index].id;
@@ -2466,20 +2447,14 @@ impl Window {
         {
             return Ok(frame.clone());
         }
-        let mut frames = Vec::with_capacity(self.applied.geometry().panes.len());
-        for placed in &self.applied.geometry().panes {
-            let index = self
-                .pane_index(placed.id)
-                .ok_or_else(|| anyhow::anyhow!("layout references missing pane {}", placed.id))?;
-            frames.push((placed.id, self.panes[index].session.current_frame()?));
+        let geometry = self.applied.geometry();
+        let mut frames = Vec::with_capacity(geometry.panes.len());
+        for pane in &mut self.panes {
+            if geometry.panes.iter().any(|placed| placed.id == pane.id) {
+                frames.push((pane.id, pane.session.current_frame()?));
+            }
         }
-        let frame = compose_workspace(
-            self.cols,
-            self.rows,
-            self.applied.geometry(),
-            &frames,
-            self.active,
-        );
+        let frame = compose_workspace(self.cols, self.rows, geometry, &frames, self.active)?;
         self.cached_frame = Some((revisions.clone(), frame.clone()));
         Ok(frame)
     }
@@ -2500,7 +2475,7 @@ impl Window {
 
     fn constrained_frame(&mut self) -> Result<Frame> {
         let index = self.resolve_pane(None)?;
-        let mut frame = self.panes[index].session.current_frame()?;
+        let mut frame = self.panes[index].session.current_frame()?.clone();
         frame.cols = self.cols;
         frame.rows = self.rows;
         frame.cells.retain(|cell| {
@@ -2586,11 +2561,6 @@ impl Window {
         let index = self.resolve_pane(None)?;
         let modes = self.panes[index].session.input_modes()?;
         Ok(outer_input_modes(modes, self.panes.len()))
-    }
-
-    fn pane_input_modes(&self, pane: PaneId) -> Result<InputModes> {
-        let index = self.resolve_pane(Some(pane))?;
-        self.panes[index].session.input_modes()
     }
 
     pub(crate) fn active_title(&self) -> Result<String> {
@@ -2791,16 +2761,16 @@ fn pane_options(options: &Options, workspace: &str, window: WindowId, pane: Pane
     let mut options = options.clone();
     options
         .env
-        .insert("TERMCTRL_SESSION".to_owned(), workspace.to_owned());
+        .insert("TERMA_SESSION".to_owned(), workspace.to_owned());
     options
         .env
-        .insert("TERMCTRL_WORKSPACE".to_owned(), workspace.to_owned());
+        .insert("TERMA_WORKSPACE".to_owned(), workspace.to_owned());
     options
         .env
-        .insert("TERMCTRL_LAUNCH_WINDOW_ID".to_owned(), window.to_string());
+        .insert("TERMA_LAUNCH_WINDOW_ID".to_owned(), window.to_string());
     options
         .env
-        .insert("TERMCTRL_PANE_ID".to_owned(), pane.to_string());
+        .insert("TERMA_PANE_ID".to_owned(), pane.to_string());
     options
 }
 
@@ -2964,9 +2934,9 @@ fn compose_workspace(
     cols: u16,
     rows: u16,
     geometry: &WorkspaceGeometry,
-    frames: &[(PaneId, Frame)],
+    frames: &[(PaneId, &Frame)],
     active: Option<PaneId>,
-) -> Frame {
+) -> Result<Frame> {
     let active_frame = active.and_then(|active| {
         frames
             .iter()
@@ -2988,9 +2958,10 @@ fn compose_workspace(
             + divider_cells,
     );
     for placed in &geometry.panes {
-        let Some((_, frame)) = frames.iter().find(|(pane, _)| *pane == placed.id) else {
-            continue;
-        };
+        let (_, frame) = frames
+            .iter()
+            .find(|(pane, _)| *pane == placed.id)
+            .ok_or_else(|| anyhow::anyhow!("layout references missing pane {}", placed.id))?;
         if frame.background != background {
             for y in 0..placed.rect.rows {
                 cells.push(Cell {
@@ -3072,7 +3043,7 @@ fn compose_workspace(
                 })
             })
         });
-    Frame {
+    Ok(Frame {
         version: FORMAT_VERSION,
         cols,
         rows,
@@ -3080,7 +3051,7 @@ fn compose_workspace(
         background,
         cursor,
         cells,
-    }
+    })
 }
 
 fn divider_axis(axis: SplitAxis) -> u8 {
@@ -3124,8 +3095,8 @@ enum InputAction {
     Resize(Direction),
     ToggleZoom,
     Mouse {
-        input: Vec<u8>,
-        position: Option<(u16, u16)>,
+        code: u8,
+        position: (u16, u16),
         primary_press: bool,
         capture_start: bool,
         captured_event: bool,
@@ -3225,7 +3196,7 @@ impl PrefixDecoder {
                     .position(|byte| matches!(byte, b'M' | b'm'))
                 {
                     flush_plain(&mut actions, &mut plain);
-                    actions.push(sgr_mouse_action(&remaining[..=end]));
+                    actions.extend(sgr_mouse_action(&remaining[..=end]));
                     index += end + 1;
                     continue;
                 }
@@ -3361,69 +3332,26 @@ fn is_prefix_arrow_start(bytes: &[u8]) -> bool {
     ARROWS.iter().any(|arrow| arrow.starts_with(bytes))
 }
 
-fn sgr_mouse_action(bytes: &[u8]) -> InputAction {
-    let parsed = (|| {
-        let final_byte = *bytes.last()?;
-        let body = std::str::from_utf8(&bytes[SGR_MOUSE_PREFIX.len()..bytes.len() - 1]).ok()?;
-        let mut fields = body.split(';');
-        let button = fields.next()?.parse::<u16>().ok()?;
-        let x = fields.next()?.parse::<u16>().ok()?.checked_sub(1)?;
-        let y = fields.next()?.parse::<u16>().ok()?.checked_sub(1)?;
-        if fields.next().is_some() {
-            return None;
-        }
-        let wheel = button & 0b1100_0000 != 0;
-        let motion = button & 0b0010_0000 != 0;
-        let press = final_byte == b'M' && !wheel && !motion && button & 0b11 != 3;
-        let captured_event = (motion && button & 0b11 != 3) || final_byte == b'm';
-        Some((
-            (x, y),
-            press && button & 0b11 == 0,
-            press,
-            captured_event,
-            final_byte == b'm',
-        ))
-    })();
-    InputAction::Mouse {
-        input: bytes.to_vec(),
-        position: parsed.map(|(position, _, _, _, _)| position),
-        primary_press: parsed.is_some_and(|(_, primary_press, _, _, _)| primary_press),
-        capture_start: parsed.is_some_and(|(_, _, capture_start, _, _)| capture_start),
-        captured_event: parsed
-            .is_some_and(|(_, _, _, captured_event, capture_end)| captured_event || capture_end),
-        capture_end: parsed.is_some_and(|(_, _, _, _, capture_end)| capture_end),
-    }
-}
-
-fn translate_mouse(input: &[u8], x: u16, y: u16, sgr: bool) -> Option<Vec<u8>> {
-    if !input.starts_with(SGR_MOUSE_PREFIX) || input.len() <= SGR_MOUSE_PREFIX.len() + 1 {
+fn sgr_mouse_action(bytes: &[u8]) -> Option<InputAction> {
+    let release = *bytes.last()? == b'm';
+    let body = std::str::from_utf8(&bytes[SGR_MOUSE_PREFIX.len()..bytes.len() - 1]).ok()?;
+    let mut fields = body.split(';');
+    let code = fields.next()?.parse::<u8>().ok()?;
+    let x = fields.next()?.parse::<u16>().ok()?.checked_sub(1)?;
+    let y = fields.next()?.parse::<u16>().ok()?.checked_sub(1)?;
+    if fields.next().is_some() {
         return None;
     }
-    let final_byte = *input.last()?;
-    let body = std::str::from_utf8(&input[SGR_MOUSE_PREFIX.len()..input.len() - 1]).ok()?;
-    let mut button = body.split(';').next()?.parse::<u16>().ok()?;
-    if sgr {
-        return Some(
-            format!(
-                "\x1b[<{button};{};{}{}",
-                x + 1,
-                y + 1,
-                char::from(final_byte)
-            )
-            .into_bytes(),
-        );
-    }
-    if final_byte == b'm' {
-        button = (button & !0b11) | 0b11;
-    }
-    Some(vec![
-        0x1b,
-        b'[',
-        b'M',
-        u8::try_from(button).ok()?.checked_add(32)?,
-        u8::try_from(x).ok()?.checked_add(33)?,
-        u8::try_from(y).ok()?.checked_add(33)?,
-    ])
+    let motion = code & 32 != 0;
+    let press = !release && !motion && code & 0xc0 == 0 && code & 3 != 3;
+    Some(InputAction::Mouse {
+        code,
+        position: (x, y),
+        primary_press: press && code & 3 == 0,
+        capture_start: press,
+        captured_event: (motion && code & 3 != 3) || release,
+        capture_end: release,
+    })
 }
 
 fn flush_plain(actions: &mut Vec<InputAction>, plain: &mut Vec<u8>) {
@@ -4072,7 +4000,7 @@ impl WorkspaceTerminal {
                         }
                     }
                     InputAction::Mouse {
-                        input,
+                        code,
                         position,
                         primary_press,
                         capture_start,
@@ -4080,7 +4008,7 @@ impl WorkspaceTerminal {
                         capture_end,
                     } => {
                         if let Some((x, y)) = uncaptured_tab_position(
-                            position,
+                            Some(position),
                             workspace.rows,
                             workspace.tab_position,
                             matches!(self.mouse_capture, Some(MouseCapture::Pane(_))),
@@ -4128,45 +4056,39 @@ impl WorkspaceTerminal {
                             }
                             continue;
                         }
-                        if workspace.is_multi_pane()
-                            || matches!(self.mouse_capture, Some(MouseCapture::Pane(_)))
-                        {
-                            let target = position.and_then(|(x, y)| {
-                                if captured_event {
-                                    match self.mouse_capture {
-                                        Some(MouseCapture::Pane(pane)) => {
-                                            workspace.pane_position(pane, x, y)
-                                        }
-                                        _ => None,
-                                    }
-                                } else {
-                                    workspace.pane_at(x, y)
+                        let (x, y) = position;
+                        let target = if captured_event {
+                            match self.mouse_capture {
+                                Some(MouseCapture::Pane(pane)) => {
+                                    workspace.pane_position(pane, x, y)
                                 }
-                            });
-                            if capture_end {
-                                self.mouse_capture = None;
+                                _ => None,
                             }
-                            if let Some((pane, local_x, local_y)) = target {
-                                if capture_start {
-                                    self.mouse_capture = Some(MouseCapture::Pane(pane));
-                                }
-                                if primary_press {
-                                    self.ui.clear_armed();
-                                    workspace.focus_pane(pane)?;
-                                }
-                                let modes = workspace.pane_input_modes(pane)?;
-                                if (modes.normal_mouse || modes.button_mouse || modes.any_mouse)
-                                    && let Some(input) =
-                                        translate_mouse(&input, local_x, local_y, modes.sgr_mouse)
-                                    && !workspace.send_to_if_open(pane, &input)?
-                                {
-                                    workspace.observe_exits()?;
-                                    break;
-                                }
+                        } else {
+                            workspace.pane_at(x, y)
+                        };
+                        if capture_end {
+                            self.mouse_capture = None;
+                        }
+                        if let Some((pane, local_x, local_y)) = target {
+                            if capture_start {
+                                self.mouse_capture = Some(MouseCapture::Pane(pane));
                             }
-                        } else if !workspace.send_active_if_open(&input)? {
-                            workspace.observe_exits()?;
-                            break;
+                            if primary_press && workspace.active_id() != Some(pane) {
+                                self.ui.clear_armed();
+                                workspace.focus_pane(pane)?;
+                            }
+                            let window = workspace.selected_window_mut()?;
+                            let index = window.resolve_pane(Some(pane))?;
+                            if !window.panes[index].session.send_attached_mouse(
+                                code,
+                                capture_end,
+                                local_x,
+                                local_y,
+                            )? {
+                                workspace.observe_exits()?;
+                                break;
+                            }
                         }
                     }
                     InputAction::CloseActive => {
@@ -4799,15 +4721,11 @@ fn write_input_modes(writer: &mut impl Write, modes: InputModes) -> Result<()> {
     Ok(())
 }
 
-fn outer_input_modes(modes: InputModes, pane_count: usize) -> InputModes {
-    if pane_count == 1 {
-        modes
-    } else {
-        let mut modes = modes;
-        modes.normal_mouse = true;
-        modes.sgr_mouse = true;
-        modes
-    }
+fn outer_input_modes(mut modes: InputModes, pane_count: usize) -> InputModes {
+    // The outer terminal reports cells in SGR; each pane negotiates its own format.
+    modes.normal_mouse |= pane_count > 1;
+    modes.sgr_mouse |= modes.normal_mouse || modes.button_mouse || modes.any_mouse;
+    modes
 }
 
 fn attributes(attributes: &Attributes) -> String {
@@ -5001,11 +4919,12 @@ mod tests {
             3,
             &geometry,
             &[
-                (0, frame(5, 3, "L", Some((1, 1)))),
-                (1, frame(5, 3, "R", Some((2, 2)))),
+                (0, &frame(5, 3, "L", Some((1, 1)))),
+                (1, &frame(5, 3, "R", Some((2, 2)))),
             ],
             Some(1),
-        );
+        )
+        .unwrap();
 
         assert!(
             composed
@@ -5049,11 +4968,12 @@ mod tests {
             5,
             &geometry,
             &[
-                (0, frame(8, 2, "T", Some((1, 1)))),
-                (1, frame(8, 2, "B", Some((2, 1)))),
+                (0, &frame(8, 2, "T", Some((1, 1)))),
+                (1, &frame(8, 2, "B", Some((2, 1)))),
             ],
             Some(1),
-        );
+        )
+        .unwrap();
 
         assert_eq!(composed.cursor.as_ref().unwrap().y, 4);
         assert_eq!(composed.text(), "T\n\n────────\nB");
@@ -5079,7 +4999,8 @@ mod tests {
         let top = frame(8, 2, "T", None);
         let mut bottom = frame(8, 2, "B", None);
         bottom.background = crate::frame::Color { r: 1, g: 2, b: 3 };
-        let composed = compose_workspace(8, 5, &geometry, &[(0, top), (1, bottom)], Some(0));
+        let composed =
+            compose_workspace(8, 5, &geometry, &[(0, &top), (1, &bottom)], Some(0)).unwrap();
 
         assert!(composed.cells.iter().any(|cell| {
             cell.y == 3
@@ -5238,8 +5159,8 @@ mod tests {
         assert_eq!(
             decoder.push(b";13M"),
             [InputAction::Mouse {
-                input: b"\x1b[<0;42;13M".to_vec(),
-                position: Some((41, 12)),
+                code: 0,
+                position: (41, 12),
                 primary_press: true,
                 capture_start: true,
                 captured_event: false,
@@ -5249,8 +5170,8 @@ mod tests {
         assert_eq!(
             decoder.push(b"\x1b[<0;42;13m"),
             [InputAction::Mouse {
-                input: b"\x1b[<0;42;13m".to_vec(),
-                position: Some((41, 12)),
+                code: 0,
+                position: (41, 12),
                 primary_press: false,
                 capture_start: false,
                 captured_event: true,
@@ -5260,8 +5181,8 @@ mod tests {
         assert_eq!(
             decoder.push(b"\x1b[<64;42;13M"),
             [InputAction::Mouse {
-                input: b"\x1b[<64;42;13M".to_vec(),
-                position: Some((41, 12)),
+                code: 64,
+                position: (41, 12),
                 primary_press: false,
                 capture_start: false,
                 captured_event: false,
@@ -5271,21 +5192,13 @@ mod tests {
         assert_eq!(
             decoder.push(b"\x1b[<32;42;13M"),
             [InputAction::Mouse {
-                input: b"\x1b[<32;42;13M".to_vec(),
-                position: Some((41, 12)),
+                code: 32,
+                position: (41, 12),
                 primary_press: false,
                 capture_start: false,
                 captured_event: true,
                 capture_end: false,
             }]
-        );
-        assert_eq!(
-            translate_mouse(b"\x1b[<64;42;13M", 2, 3, true).as_deref(),
-            Some(b"\x1b[<64;3;4M".as_slice())
-        );
-        assert_eq!(
-            translate_mouse(b"\x1b[<0;42;13M", 2, 3, false).as_deref(),
-            Some(b"\x1b[M #$".as_slice())
         );
     }
 
@@ -5426,7 +5339,7 @@ mod tests {
             .semantic_snapshot_in(None, None, Duration::from_secs(1))
             .unwrap();
 
-        assert_eq!(snapshot["format"], "termctrl-semantic-snapshot-v1");
+        assert_eq!(snapshot["format"], "terma-semantic-snapshot-v1");
         assert_eq!(snapshot["nodes"], serde_json::json!([]));
         workspace.stop();
     }
@@ -5495,7 +5408,7 @@ mod tests {
     #[test]
     fn workspace_recording_replays_composed_panes_windows_and_tabs() {
         let record = std::env::temp_dir().join(format!(
-            "termctrl-workspace-recording-{}-{:?}.termctrl",
+            "terma-workspace-recording-{}-{:?}.terma",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -6006,13 +5919,14 @@ mod tests {
             7,
             &geometry,
             &[
-                (0, frame(5, 3, "0", Some((0, 0)))),
-                (1, frame(5, 3, "1", Some((0, 0)))),
-                (2, frame(5, 3, "2", Some((0, 0)))),
-                (3, frame(5, 3, "3", Some((2, 1)))),
+                (0, &frame(5, 3, "0", Some((0, 0)))),
+                (1, &frame(5, 3, "1", Some((0, 0)))),
+                (2, &frame(5, 3, "2", Some((0, 0)))),
+                (3, &frame(5, 3, "3", Some((2, 1)))),
             ],
             Some(3),
-        );
+        )
+        .unwrap();
         assert_eq!(
             composed.cursor.as_ref().map(|cursor| (cursor.x, cursor.y)),
             Some((8, 5))
@@ -6340,7 +6254,7 @@ mod tests {
         let command = [
             "sh".to_owned(),
             "-c".to_owned(),
-            "printf 'IDENTITY=%s:%s' \"$TERMCTRL_WORKSPACE\" \"$TERMCTRL_PANE_ID\"; cat".to_owned(),
+            "printf 'IDENTITY=%s:%s' \"$TERMA_WORKSPACE\" \"$TERMA_PANE_ID\"; cat".to_owned(),
         ];
         let mut workspace = Workspace::start_named_with_theme(
             "agent-home",

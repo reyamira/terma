@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/anomalyco/terminal-control/schemas/recording-entry-v2.schema.json",
-  "title": "Terminal Control recording JSON Lines entry v2",
+  "$id": "urn:terma:schema:recording-entry-v2.schema.json",
+  "title": "Terma recording JSON Lines entry v2",
   "description": "Version 2 extends the version 1 timeline with opt-in structured pointer events, including optional button evidence for secondary clicks.",
   "oneOf": [
     { "$ref": "#/$defs/header" },

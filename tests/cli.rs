@@ -23,10 +23,10 @@ impl NamedSession {
             .unwrap()
             .as_nanos();
         let runtime =
-            std::env::temp_dir().join(format!("termctrl-{label}-{}-{nonce}", std::process::id()));
+            std::env::temp_dir().join(format!("terma-{label}-{}-{nonce}", std::process::id()));
         fs::create_dir(&runtime).unwrap();
         Self {
-            binary: env!("CARGO_BIN_EXE_termctrl"),
+            binary: env!("CARGO_BIN_EXE_terma"),
             runtime,
             name,
         }
@@ -34,7 +34,7 @@ impl NamedSession {
 
     fn command(&self) -> Command {
         let mut command = Command::new(self.binary);
-        command.env("TERMCTRL_RUNTIME_DIR", &self.runtime);
+        command.env("TERMA_RUNTIME_DIR", &self.runtime);
         command
     }
 
@@ -96,11 +96,11 @@ fn named_session_survives_launcher_process_group_hangup() {
     launcher
         .arg("-c")
         .arg("\"$1\" start \"$2\" -- /bin/sh -c 'printf READY; sleep 30' && : > \"$3\" && sleep 30")
-        .arg("termctrl-launcher")
+        .arg("terma-launcher")
         .arg(session.binary)
         .arg(session.name)
         .arg(&ready)
-        .env("TERMCTRL_RUNTIME_DIR", &session.runtime)
+        .env("TERMA_RUNTIME_DIR", &session.runtime)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -143,7 +143,7 @@ fn click_and_drag_send_exact_sgr_mouse_events() {
         "--",
         "/bin/sh",
         "-c",
-        "stty raw -echo; printf READY; od -An -tx1 -v -N 58",
+        "stty raw -echo; printf '\\033[?1002h\\033[?1006hREADY'; od -An -tx1 -v -N 58",
     ]);
     assert_success(&output);
     assert_success(&session.output(&["wait", session.name, "READY"]));
@@ -177,9 +177,31 @@ fn click_and_drag_send_exact_sgr_mouse_events() {
 }
 
 #[test]
+fn unsupported_drag_does_not_send_a_partial_press_and_legacy_click_uses_x10_bytes() {
+    let session = NamedSession::new("legacy-mouse", "legacy-mouse-test");
+    assert_success(&session.output(&[
+        "start",
+        session.name,
+        "--",
+        "/bin/sh",
+        "-c",
+        "stty raw -echo; printf '\\033[?1000hREADY'; od -An -tx1 -v -N 12",
+    ]));
+    assert_success(&session.output(&["wait", session.name, "READY"]));
+    let result = session.output(&["drag", session.name, "0", "0", "2", "0"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("mouse reporting"));
+    assert_success(&session.output(&["click", session.name, "2", "3"]));
+    assert_eq!(
+        parsed_hex(&wait_for_logs(&session, 12).stdout),
+        b"\x1b[M #$\x1b[M##$"
+    );
+}
+
+#[test]
 fn live_mouse_rejects_coordinates_outside_the_actual_viewport_before_recording() {
     let session = NamedSession::new("mouse-bounds", "mouse-bounds-test");
-    let recording = session.runtime.join("mouse-bounds.termctrl");
+    let recording = session.runtime.join("mouse-bounds.terma");
     let output = session.output(&[
         "start",
         session.name,
@@ -238,7 +260,7 @@ fn live_send_accepts_shift_enter_modifier_chord() {
 #[test]
 fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay() {
     let session = NamedSession::new("pointer-recording", "pointer-recording-test");
-    let recording = session.runtime.join("pointer.termctrl");
+    let recording = session.runtime.join("pointer.terma");
     let before = session.runtime.join("before.svg");
     let live = session.runtime.join("live.svg");
     let replay = session.runtime.join("replay.svg");
@@ -255,7 +277,7 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
         "--",
         "/bin/sh",
         "-c",
-        "stty raw -echo; printf READY; cat >/dev/null",
+        "stty raw -echo; printf '\\033[?1002h\\033[?1006hREADY'; cat >/dev/null",
     ]);
     assert_success(&output);
     assert_success(&session.output(&["wait", session.name, "READY"]));
@@ -271,7 +293,7 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
     assert!(
         !fs::read_to_string(before)
             .unwrap()
-            .contains("data-termctrl-pointer=\"true\"")
+            .contains("data-terma-pointer=\"true\"")
     );
     assert_success(&session.output(&["click", session.name, "12", "4"]));
     assert_success(&session.output(&[
@@ -371,23 +393,17 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
     );
     for path in [live, replay] {
         let svg = fs::read_to_string(path).unwrap();
-        assert!(svg.contains("data-termctrl-pointer=\"true\""), "{svg}");
-        assert!(
-            svg.contains("data-termctrl-pointer-click=\"true\""),
-            "{svg}"
-        );
+        assert!(svg.contains("data-terma-pointer=\"true\""), "{svg}");
+        assert!(svg.contains("data-terma-pointer-click=\"true\""), "{svg}");
     }
     for path in [live_faded, replay_faded] {
         let svg = fs::read_to_string(path).unwrap();
-        assert!(!svg.contains("data-termctrl-pointer=\"true\""), "{svg}");
+        assert!(!svg.contains("data-terma-pointer=\"true\""), "{svg}");
     }
     for path in [live_persistent, replay_persistent] {
         let svg = fs::read_to_string(path).unwrap();
-        assert!(svg.contains("data-termctrl-pointer=\"true\""), "{svg}");
-        assert!(
-            !svg.contains("data-termctrl-pointer-click=\"true\""),
-            "{svg}"
-        );
+        assert!(svg.contains("data-terma-pointer=\"true\""), "{svg}");
+        assert!(!svg.contains("data-terma-pointer-click=\"true\""), "{svg}");
     }
 }
 
@@ -395,7 +411,7 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
 fn tape_play_runs_state_aware_demo_and_records_exact_input() {
     let session = NamedSession::new("tape-play", "tape-play-test");
     let tape = session.runtime.join("demo.tape");
-    let recording = session.runtime.join("demo.termctrl");
+    let recording = session.runtime.join("demo.terma");
     fs::write(
         &tape,
         r#"# comments and quoted # text are both supported
@@ -405,10 +421,10 @@ Cell 8 16
 MaxBytes 1048576
 Cwd "."
 Env DEMO_ENV "quoted # value"
-Record "demo.termctrl"
+Record "demo.terma"
 Pointer on
 Color never
-Launch "/bin/sh" "-c" "stty raw -echo; printf READY:%s:%s \"$DEMO_ENV\" \"$PWD\"; (while [ ! -f action-ready ]; do sleep 0.01; done; printf FIXTURE) & od -An -tx1 -v"
+Launch "/bin/sh" "-c" "stty raw -echo; printf '\\033[?1003h\\033[?1006hREADY:%s:%s' \"$DEMO_ENV\" \"$PWD\"; (while [ ! -f action-ready ]; do sleep 0.01; done; printf FIXTURE) & od -An -tx1 -v"
 Wait "READY:quoted # value" Timeout 2s
 Type "hello" Pace 1ms
 Key enter shift+enter
@@ -529,7 +545,7 @@ fn tape_move_sends_exact_unpressed_motion_without_pointer_recording() {
     let session = NamedSession::new("tape-move", "tape-move-test");
     let tape = session.runtime.join("move.tape");
     let observed = session.runtime.join("observed.hex");
-    let recording = session.runtime.join("move.termctrl");
+    let recording = session.runtime.join("move.terma");
     let expected = [
         b"\x1b[<35;2;2M".as_slice(),
         b"\x1b[<35;4;2M".as_slice(),
@@ -552,8 +568,8 @@ fn tape_move_sends_exact_unpressed_motion_without_pointer_recording() {
         r#"Session tape-move-test
 Viewport 80 24
 Cwd "."
-Record "move.termctrl"
-Launch "/bin/sh" "-c" "stty raw -echo; printf READY; od -An -tx1 -v -N {} > observed.hex; printf DONE; sleep 30"
+Record "move.terma"
+Launch "/bin/sh" "-c" "stty raw -echo; printf '\\033[?1003h\\033[?1006hREADY'; od -An -tx1 -v -N {} > observed.hex; printf DONE; sleep 30"
 Wait READY Timeout 2s
 Move 1 1 Steps 9 Pace 0ms
 Move 5 1 Steps 2 Pace 0ms

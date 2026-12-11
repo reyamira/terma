@@ -6,8 +6,8 @@ import { nativePackages } from "./native-packages.mjs"
 const directory = resolve(process.argv[2] ?? "npm-artifacts")
 const checkOnly = process.argv.includes("--check")
 const files = (await readdir(directory)).filter((file) => file.endsWith(".tgz"))
-const clientPackage = "@kitlangton/terminal-control"
-const opentuiPackage = "@kitlangton/terminal-control-opentui"
+const clientPackage = "@terma/test"
+const opentuiPackage = "@terma/opentui"
 const expected = [clientPackage, opentuiPackage, ...nativePackages.map((entry) => entry.name)]
 const tarballs = new Map()
 for (const file of files) {

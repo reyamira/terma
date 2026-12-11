@@ -1,11 +1,11 @@
 //! Control, model, render, and record terminal applications.
 //!
 //! The command-line interface is built on this library. A [`frame::Frame`] is the stable,
-//! structured representation of one visible terminal shot, while a `.termctrl` recording is a
+//! structured representation of one visible terminal shot, while a `.terma` recording is a
 //! JSON Lines stream of [`recording::Entry`] values.
 //!
 //! ```
-//! let shot = terminal_control::shot::from_ansi(b"ready".to_vec(), 1, 20, 1024).unwrap();
+//! let shot = terma::shot::from_ansi(b"ready".to_vec(), 1, 20, 1024).unwrap();
 //! assert_eq!(shot.frame.text(), "ready");
 //! ```
 

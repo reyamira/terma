@@ -10,12 +10,12 @@ type MatcherRegistry = {
   extend(matchers: Record<string, (received: unknown, expected: string) => Promise<MatcherResult>>): void
 }
 
-export const terminalControlMatchers = {
+export const termaMatchers = {
   async toHaveScreenText(received: unknown, expected: string): Promise<MatcherResult> {
     if (!(received instanceof Session) && !(received instanceof Screen)) {
       return {
         pass: false,
-        message: () => "toHaveScreenText expects a Terminal Control Session or Screen",
+        message: () => "toHaveScreenText expects a Terma Session or Screen",
       }
     }
     const screen = received instanceof Session ? received.screen : received
@@ -43,8 +43,8 @@ export const terminalControlMatchers = {
   },
 }
 
-export function extendTerminalControlMatchers(expect: MatcherRegistry): void {
-  expect.extend(terminalControlMatchers)
+export function extendTermaMatchers(expect: MatcherRegistry): void {
+  expect.extend(termaMatchers)
 }
 
 declare module "vitest" {

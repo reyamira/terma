@@ -1,13 +1,13 @@
 # Rust Library
 
-The crate exposes the shot engine, live sessions, and artifact model to Rust callers. The CLI is built on the same `terminal_control::shot`, `terminal_control::session`, `terminal_control::frame`, `terminal_control::render`, and `terminal_control::recording` modules.
+The crate exposes the shot engine, live sessions, and artifact model to Rust callers. The CLI is built on the same `terma::shot`, `terma::session`, `terma::frame`, `terma::render`, and `terma::recording` modules.
 
 ## Render An ANSI Stream
 
 ```rust
-let shot = terminal_control::shot::from_ansi(b"\x1b[32mready\x1b[0m".to_vec(), 1, 20, 1024)?;
+let shot = terma::shot::from_ansi(b"\x1b[32mready\x1b[0m".to_vec(), 1, 20, 1024)?;
 assert_eq!(shot.frame.text(), "ready");
-let svg = terminal_control::render::svg(&shot.frame, &terminal_control::render::Options::default());
+let svg = terma::render::svg(&shot.frame, &terma::render::Options::default());
 ```
 
 ## Embedded Sessions
@@ -17,11 +17,11 @@ A library session keeps one PTY-backed application in process for fast test inte
 ```rust
 use std::time::Duration;
 
-let mut session = terminal_control::session::Session::start(
+let mut session = terma::session::Session::start(
     &["my-terminal-app".to_owned()],
     None,
     None,
-    &terminal_control::shot::Options::default(),
+    &terma::shot::Options::default(),
 )?;
 session.wait_for_text("Ready", Duration::from_secs(5))?;
 let status = session.status()?;
@@ -41,9 +41,9 @@ the provider with the same embedded session:
 ```rust
 use std::time::Duration;
 
-let mut options = terminal_control::shot::Options::default();
+let mut options = terma::shot::Options::default();
 options.opentui_host = true;
-let mut session = terminal_control::session::Session::start(
+let mut session = terma::session::Session::start(
     &["my-opentui-app".to_owned()],
     None,
     None,
@@ -52,14 +52,15 @@ let mut session = terminal_control::session::Session::start(
 let semantics = session.semantic_snapshot(Duration::from_secs(1))?;
 ```
 
-No connected provider returns `termctrl-semantic-snapshot-v1` with an empty `nodes` array. See
+No connected provider returns `terma-semantic-snapshot-v1` with an empty `nodes` array. See
 [semantic-protocol.md](semantic-protocol.md) for the application-side wire contract.
 
 ## Versioned Structured Output
 
 - A `save --format json` capture is a `Frame` object with `version: 1`, described by `schemas/frame-v1.schema.json`.
-- A default `.termctrl` recording is JSON Lines version 1: its first line is a versioned header and
+- A default `.terma` recording is JSON Lines version 1: its first line is a versioned header and
   subsequent lines are timed output, input, resize, or marker entries described by
   `schemas/recording-entry-v1.schema.json`. Explicit structured pointer capture writes version 2 and
   adds press, move, and release entries described by `schemas/recording-entry-v2.schema.json`.
+- Existing `.termctrl` recordings remain readable; the `.terma` suffix does not change the timeline format.
 - Recording byte arrays contain the original terminal or input bytes as integers from `0` to `255`; recordings can contain sensitive text or input.

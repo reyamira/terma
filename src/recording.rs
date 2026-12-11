@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -12,6 +13,8 @@ use crate::frame::{Attributes, Cell, Frame};
 use crate::render;
 use crate::shot::Shot;
 use crate::terminal_core::{SCROLLBACK_ROWS, TerminalCore};
+
+mod pointer;
 
 const MAX_VIDEO_FPS: u32 = 1000;
 /// Default schema version written by recordings without pointer capture.
@@ -23,7 +26,7 @@ pub const POINTER_HOLD_MS: u64 = 500;
 pub const POINTER_FADE_MS: u64 = 700;
 pub const POINTER_CLICK_MS: u64 = 220;
 
-/// One JSON Lines entry in a `.termctrl` recording timeline.
+/// One JSON Lines entry in a `.terma` recording timeline.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -399,16 +402,23 @@ pub fn video_with_pointer_mode(
     } else {
         CaptionPlacement::Inline
     };
-    let states = match &options.edit {
-        Some(path) => edited_states(
-            states,
-            &recording.events,
-            &read_edit(path)?,
-            caption_placement,
-        )?,
-        None => states.to_vec(),
-    };
-    let samples = samples(&states, options);
+    let edited = options
+        .edit
+        .as_deref()
+        .map(|path| {
+            edited_states(
+                states,
+                &recording.events,
+                &read_edit(path)?,
+                caption_placement,
+            )
+        })
+        .transpose()?;
+    let playback = edited.as_ref().map(|(_, playback)| playback);
+    let states = edited
+        .as_ref()
+        .map_or(states, |(states, _)| states.as_slice());
+    let samples = samples(states, options);
     if let Some(parent) = options
         .out
         .parent()
@@ -417,7 +427,7 @@ pub fn video_with_pointer_mode(
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     let temp = std::env::temp_dir().join(format!(
-        "termctrl-video-{}-{}",
+        "terma-video-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -431,7 +441,15 @@ pub fn video_with_pointer_mode(
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o700))
             .with_context(|| format!("secure {}", temp.display()))?;
     }
-    let result = render_video_frames(&temp, &recording, &states, &samples, options, pointer_mode);
+    let result = render_video_frames(
+        &temp,
+        &recording,
+        states,
+        &samples,
+        options,
+        pointer_mode,
+        playback,
+    );
     let _ = fs::remove_dir_all(&temp);
     result
 }
@@ -452,7 +470,7 @@ pub struct Marker {
     pub name: String,
 }
 
-/// Read and validate a versioned `.termctrl` JSON Lines recording.
+/// Read and validate a versioned `.terma` JSON Lines recording.
 pub fn read(path: &Path) -> Result<Recording> {
     let file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut lines = BufReader::new(file).lines();
@@ -518,15 +536,14 @@ pub fn shot_at(path: &Path, at_ms: Option<u64>, marker: Option<&str>) -> Result<
             .with_context(|| format!("recording does not contain marker {marker:?}"))?,
         (None, None) => u64::MAX,
     };
-    let replay = replay(&recording, Some(at_ms))?;
+    let mut ansi = Vec::new();
+    let replay = replay(&recording, Some(at_ms), |_, _, bytes, _| {
+        ansi.extend_from_slice(bytes);
+        Ok(())
+    })?;
     Ok(Shot {
-        frame: replay
-            .frames
-            .last()
-            .expect("replay always has an initial frame")
-            .frame
-            .clone(),
-        ansi: replay.ansi,
+        frame: replay.terminal.into_frame()?,
+        ansi,
         pointer_recording: recording.version == POINTER_FORMAT_VERSION,
         pointer: replay.pointer,
     })
@@ -541,36 +558,49 @@ struct VideoFrame {
 }
 
 struct Replay {
-    ansi: Vec<u8>,
-    frames: Vec<VideoFrame>,
+    terminal: TerminalCore,
     pointer: Option<PointerSnapshot>,
 }
 
 fn states(recording: &Recording) -> Result<Vec<VideoFrame>> {
-    Ok(replay(recording, None)?.frames)
+    let mut frames: Vec<VideoFrame> = Vec::new();
+    replay(recording, None, |terminal, at_ms, _, pointer| {
+        let frame = terminal.frame()?;
+        if !frames
+            .last()
+            .is_some_and(|previous| &previous.frame == frame && previous.pointer == pointer)
+        {
+            frames.push(VideoFrame {
+                at_ms,
+                frame: frame.clone(),
+                footer_caption: None,
+                pointer,
+            });
+        }
+        Ok(())
+    })?;
+    Ok(frames)
 }
 
-fn replay(recording: &Recording, cutoff: Option<u64>) -> Result<Replay> {
+fn replay(
+    recording: &Recording,
+    cutoff: Option<u64>,
+    mut observe: impl FnMut(&mut TerminalCore, u64, &[u8], Option<PointerState>) -> Result<()>,
+) -> Result<Replay> {
     let mut terminal = TerminalCore::new(recording.rows, recording.cols, SCROLLBACK_ROWS)?;
-    let mut ansi = Vec::new();
-    let mut frames: Vec<VideoFrame> = Vec::new();
-    frames.push(VideoFrame {
-        at_ms: 0,
-        frame: terminal.frame()?,
-        footer_caption: None,
-        pointer: None,
-    });
+    // Shots retain bytes and materialize only the final frame; videos retain distinct states
+    // without constructing an unused transcript. Both replay the same ordered events.
+    observe(&mut terminal, 0, &[], None)?;
     let mut pointer = None;
     let mut replayed_at_ms = 0;
     for event in &recording.events {
-        let at_ms = match event {
+        let (at_ms, bytes) = match event {
             Entry::Output { at_ms, bytes } => {
                 if cutoff.is_some_and(|cutoff| *at_ms > cutoff) {
                     continue;
                 }
-                ansi.extend_from_slice(bytes);
                 let _responses = terminal.apply_output(bytes);
-                *at_ms
+                (*at_ms, bytes.as_slice())
             }
             Entry::Resize {
                 at_ms,
@@ -583,7 +613,7 @@ fn replay(recording: &Recording, cutoff: Option<u64>) -> Result<Replay> {
                     continue;
                 }
                 terminal.resize(*cols, *rows, *cell_width, *cell_height)?;
-                *at_ms
+                (*at_ms, &[][..])
             }
             Entry::Pointer {
                 at_ms, x, y, phase, ..
@@ -592,7 +622,7 @@ fn replay(recording: &Recording, cutoff: Option<u64>) -> Result<Replay> {
                     continue;
                 }
                 pointer = Some(PointerState::apply(pointer, *at_ms, *x, *y, *phase));
-                *at_ms
+                (*at_ms, &[][..])
             }
             Entry::Input { at_ms, .. } | Entry::Marker { at_ms, .. } => {
                 if cutoff.is_none_or(|cutoff| *at_ms <= cutoff) {
@@ -603,24 +633,11 @@ fn replay(recording: &Recording, cutoff: Option<u64>) -> Result<Replay> {
             Entry::Header { .. } => continue,
         };
         replayed_at_ms = replayed_at_ms.max(at_ms);
-        let frame = terminal.frame()?;
-        if frames
-            .last()
-            .is_some_and(|previous| previous.frame == frame && previous.pointer == pointer)
-        {
-            continue;
-        }
-        frames.push(VideoFrame {
-            at_ms,
-            frame,
-            footer_caption: None,
-            pointer,
-        });
+        observe(&mut terminal, at_ms, bytes, pointer)?;
     }
     let snapshot_at = cutoff.unwrap_or(replayed_at_ms).max(replayed_at_ms);
     Ok(Replay {
-        ansi,
-        frames,
+        terminal,
         pointer: pointer.map(|pointer| pointer.snapshot(snapshot_at)),
     })
 }
@@ -695,15 +712,85 @@ fn validate_edit(edit: &VideoEdit) -> Result<()> {
     Ok(())
 }
 
+struct PlaybackClip {
+    start: u64,
+    end: u64,
+    from: u64,
+    to: u64,
+    speed: f64,
+}
+
+struct Playback {
+    clips: Vec<PlaybackClip>,
+}
+
+impl Playback {
+    fn source_time(&self, at_ms: u64) -> (f64, u64) {
+        let clip = self
+            .clips
+            .iter()
+            .rfind(|clip| clip.start <= at_ms)
+            .unwrap_or(&self.clips[0]);
+        let time = if at_ms >= clip.end {
+            clip.to as f64
+        } else {
+            clip.from as f64 + at_ms.saturating_sub(clip.start) as f64 * clip.speed
+        };
+        (time.min(clip.to as f64), clip.to)
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+
+    #[test]
+    fn edits_sample_source_time_and_freeze_holds_before_jumping_at_cuts() {
+        let playback = Playback {
+            clips: vec![
+                PlaybackClip {
+                    start: 0,
+                    end: 500,
+                    from: 1000,
+                    to: 2000,
+                    speed: 2.0,
+                },
+                PlaybackClip {
+                    start: 900,
+                    end: 1900,
+                    from: 4000,
+                    to: 4500,
+                    speed: 0.5,
+                },
+            ],
+        };
+        assert_eq!(playback.source_time(250), (1500.0, 2000));
+        assert_eq!(playback.source_time(500), (2000.0, 2000));
+        assert_eq!(playback.source_time(899), (2000.0, 2000));
+        assert_eq!(playback.source_time(900), (4000.0, 4500));
+        assert_eq!(playback.source_time(901), (4000.5, 4500));
+        assert_eq!(playback.source_time(3000), (4500.0, 4500));
+    }
+
+    #[test]
+    fn pointer_viewport_follows_recorded_resizes_not_video_canvas() {
+        let resizes = [(100, 40, 10), (200, 20, 5), (150, 30, 8)];
+        assert_eq!(recorded_size(&resizes, 99.0), None);
+        assert_eq!(recorded_size(&resizes, 149.9), Some((40, 10)));
+        assert_eq!(recorded_size(&resizes, 200.0), Some((30, 8)));
+    }
+}
+
 fn edited_states(
     states: &[VideoFrame],
     entries: &[Entry],
     edit: &VideoEdit,
     caption_placement: CaptionPlacement,
-) -> Result<Vec<VideoFrame>> {
+) -> Result<(Vec<VideoFrame>, Playback)> {
     validate_edit(edit)?;
     let markers = marker_times(entries)?;
     let mut output = Vec::new();
+    let mut playback = Playback { clips: Vec::new() };
     let mut offset = 0_u64;
     for clip in &edit.clips {
         let from = *markers
@@ -750,6 +837,13 @@ fn edited_states(
                 }),
         );
         let clip_end = scale_clip_time(clip_start, from, to, speed);
+        playback.clips.push(PlaybackClip {
+            start: clip_start,
+            end: clip_end,
+            from,
+            to,
+            speed,
+        });
         if output.last().is_some_and(|last| last.at_ms < clip_end)
             && let Some(last) = output.last()
         {
@@ -773,7 +867,7 @@ fn edited_states(
             });
         }
     }
-    Ok(output)
+    Ok((output, playback))
 }
 
 fn frame_with_caption(frame: &Frame, caption: Option<&str>, placement: CaptionPlacement) -> Frame {
@@ -920,6 +1014,7 @@ fn render_video_frames(
     samples: &[VideoSample],
     options: &VideoOptions,
     pointer_mode: Option<render::PointerMode>,
+    playback: Option<&Playback>,
 ) -> Result<()> {
     eprintln!("Rendering {} sampled frames...", samples.len());
     let cols = states
@@ -934,10 +1029,20 @@ fn render_video_frames(
         .unwrap_or(recording.rows);
     let base_keys = states
         .iter()
-        .map(|state| render_key(&state.frame, cols, rows, options.hide_cursor))
+        .map(|state| Rc::new(render_key(&state.frame, cols, rows, options.hide_cursor)))
         .collect::<Vec<_>>();
-    let mut rendered = HashMap::<String, PathBuf>::new();
-    let renderer = render::PngRenderer::new();
+    let mut rendered = HashMap::<(Rc<Frame>, String), PathBuf>::new();
+    let pointer = pointer_mode.map(|mode| pointer::Track::new(&recording.events, mode));
+    let resizes = recording
+        .events
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Resize {
+                at_ms, cols, rows, ..
+            } => Some((*at_ms, *cols, *rows)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     let render_options = render::Options {
         cell_width: f32::from(options.cell_width.unwrap_or(recording.cell_width)),
         cell_height: f32::from(options.cell_height.unwrap_or(recording.cell_height)),
@@ -947,28 +1052,28 @@ fn render_video_frames(
         show_cursor: !options.hide_cursor,
         pointer: None,
     };
+    let mut renderer = VideoRenderer::new(render_options.clone(), options.pixel_ratio);
     for (index, sample) in samples.iter().enumerate() {
         let path = temp.join(format!("frame-{index:06}.png"));
+        let overlay = pointer.as_ref().map_or_else(String::new, |pointer| {
+            let (source_ms, cutoff) = playback
+                .map_or((sample.at_ms as f64, u64::MAX), |playback| {
+                    playback.source_time(sample.at_ms)
+                });
+            let (cols, rows) =
+                recorded_size(&resizes, source_ms).unwrap_or((recording.cols, recording.rows));
+            pointer.svg(source_ms, cutoff, cols, rows, &render_options)
+        });
         let key = if options.footer {
-            with_footer(
-                base_keys[sample.state].clone(),
+            Rc::new(with_footer(
+                base_keys[sample.state].as_ref().clone(),
                 states[sample.state].footer_caption.as_deref(),
                 sample.elapsed_ms,
-            )
+            ))
         } else {
-            base_keys[sample.state].clone()
+            Rc::clone(&base_keys[sample.state])
         };
-        let mut sample_options = render_options.clone();
-        sample_options.pointer =
-            sampled_pointer(states[sample.state].pointer, sample.at_ms, pointer_mode);
-        render_or_link(
-            &renderer,
-            &mut rendered,
-            &key,
-            &path,
-            &sample_options,
-            options.pixel_ratio,
-        )?;
+        render_or_link(&mut renderer, &mut rendered, (key, overlay), &path)?;
     }
     eprintln!("Rendered {} unique screens.", rendered.len());
     eprintln!("Encoding {}...", options.out.display());
@@ -987,33 +1092,61 @@ fn render_video_frames(
     Ok(())
 }
 
-fn sampled_pointer(
-    pointer: Option<PointerState>,
-    at_ms: u64,
-    mode: Option<render::PointerMode>,
-) -> Option<render::PointerOverlay> {
-    mode.and_then(|mode| {
-        pointer.and_then(|pointer| {
-            render::PointerOverlay::from_snapshot_with_mode(pointer.snapshot(at_ms), mode)
-        })
-    })
+struct VideoRenderer {
+    png: render::PngRenderer,
+    base: Option<(Rc<Frame>, render::Rasterized)>,
+    options: render::Options,
+    pixel_ratio: f32,
+}
+
+impl VideoRenderer {
+    fn new(options: render::Options, pixel_ratio: f32) -> Self {
+        Self {
+            png: render::PngRenderer::new(),
+            base: None,
+            options,
+            pixel_ratio,
+        }
+    }
+
+    fn render(&mut self, frame: &Rc<Frame>, overlay: &str, path: &Path) -> Result<()> {
+        // Keep only the latest text raster. Pointer-only frames reuse its pixels.
+        if self
+            .base
+            .as_ref()
+            .is_none_or(|(previous, _)| previous != frame)
+        {
+            let raster = self
+                .png
+                .rasterize(&render::svg(frame, &self.options), self.pixel_ratio)?;
+            self.base = Some((Rc::clone(frame), raster));
+        }
+        self.png
+            .render_overlay(&self.base.as_ref().unwrap().1, overlay, path)
+    }
+}
+
+fn recorded_size(resizes: &[(u64, u16, u16)], source_ms: f64) -> Option<(u16, u16)> {
+    // Match replay order, including recordings with out-of-order timestamps.
+    resizes
+        .iter()
+        .rev()
+        .find(|(at_ms, _, _)| *at_ms as f64 <= source_ms)
+        .map(|(_, cols, rows)| (*cols, *rows))
 }
 
 fn render_or_link(
-    renderer: &render::PngRenderer,
-    rendered: &mut HashMap<String, PathBuf>,
-    key: &Frame,
+    renderer: &mut VideoRenderer,
+    rendered: &mut HashMap<(Rc<Frame>, String), PathBuf>,
+    key: (Rc<Frame>, String),
     path: &Path,
-    options: &render::Options,
-    pixel_ratio: f32,
 ) -> Result<()> {
-    let svg = render::svg(key, options);
-    if let Some(existing) = rendered.get(&svg) {
+    if let Some(existing) = rendered.get(&key) {
         fs::hard_link(existing, path).or_else(|_| fs::copy(existing, path).map(|_| ()))?;
         return Ok(());
     }
-    renderer.render(&svg, path, pixel_ratio)?;
-    rendered.insert(svg, path.to_path_buf());
+    renderer.render(&key.0, &key.1, path)?;
+    rendered.insert(key, path.to_path_buf());
     Ok(())
 }
 
@@ -1028,7 +1161,7 @@ fn render_key(frame: &Frame, cols: u16, rows: u16, hide_cursor: bool) -> Frame {
 }
 
 fn with_footer(mut frame: Frame, caption: Option<&str>, elapsed_ms: u64) -> Frame {
-    const BRAND: &str = "TERMINAL CONTROL";
+    const BRAND: &str = "TERMA";
     let footer_y = frame.rows.saturating_add(1);
     frame.rows = frame.rows.saturating_add(2);
 
@@ -1195,7 +1328,7 @@ mod tests {
     fn painted_frame() -> Frame {
         let mut terminal = TerminalCore::new(1, 2, 0).unwrap();
         let _responses = terminal.apply_output(b"\x1b[48;2;30;34;42m ");
-        terminal.frame().unwrap()
+        terminal.into_frame().unwrap()
     }
 
     #[test]
@@ -1271,7 +1404,8 @@ mod tests {
             },
             CaptionPlacement::Inline,
         )
-        .unwrap();
+        .unwrap()
+        .0;
 
         assert_eq!(
             states.iter().map(|state| state.at_ms).collect::<Vec<_>>(),
@@ -1312,7 +1446,8 @@ mod tests {
             &edit("start", "done"),
             CaptionPlacement::Inline,
         )
-        .unwrap();
+        .unwrap()
+        .0;
 
         assert_eq!(
             states.iter().map(|state| state.at_ms).collect::<Vec<_>>(),
@@ -1351,7 +1486,8 @@ mod tests {
             },
             CaptionPlacement::Footer,
         )
-        .unwrap();
+        .unwrap()
+        .0;
 
         assert_eq!(states[0].frame.rows, 1);
         assert_eq!(states[0].frame.text(), "a");
@@ -1370,7 +1506,7 @@ mod tests {
         let brand = frame
             .cells
             .iter()
-            .find(|cell| cell.text == "TERMINAL CONTROL")
+            .find(|cell| cell.text == "TERMA")
             .unwrap();
 
         assert_eq!(frame.rows, 3);
@@ -1439,7 +1575,7 @@ mod tests {
     #[test]
     fn preserves_input_origin_and_binary_output() {
         let temp =
-            std::env::temp_dir().join(format!("termctrl-recording-test-{}", std::process::id()));
+            std::env::temp_dir().join(format!("terma-recording-test-{}", std::process::id()));
         let mut writer = Writer::new(&temp, Instant::now(), 2, 1, 9, 18).unwrap();
         writer.output(1, &[0, 255, b'A']).unwrap();
         writer.input(InputOrigin::Host, b"reply").unwrap();
@@ -1464,8 +1600,7 @@ mod tests {
 
     #[test]
     fn default_writer_remains_version_one_byte_for_byte() {
-        let temp =
-            std::env::temp_dir().join(format!("termctrl-recording-v1-{}", std::process::id()));
+        let temp = std::env::temp_dir().join(format!("terma-recording-v1-{}", std::process::id()));
         let mut writer = Writer::new(&temp, Instant::now(), 2, 1, 9, 18).unwrap();
         writer.output(1, b"A").unwrap();
         drop(writer);
@@ -1479,8 +1614,7 @@ mod tests {
 
     #[test]
     fn pointer_writer_uses_version_two_and_round_trips_structured_phases() {
-        let temp =
-            std::env::temp_dir().join(format!("termctrl-recording-v2-{}", std::process::id()));
+        let temp = std::env::temp_dir().join(format!("terma-recording-v2-{}", std::process::id()));
         let mut writer = Writer::new_with_pointer(&temp, Instant::now(), 20, 10, 9, 18).unwrap();
         writer.pointer(2, 3, PointerPhase::Press).unwrap();
         writer.pointer(4, 5, PointerPhase::Move).unwrap();
@@ -1520,7 +1654,7 @@ mod tests {
     #[test]
     fn secondary_pointer_events_retain_button_evidence() {
         let temp = std::env::temp_dir().join(format!(
-            "termctrl-recording-secondary-v2-{}",
+            "terma-recording-secondary-v2-{}",
             std::process::id()
         ));
         let mut writer = Writer::new_with_pointer(&temp, Instant::now(), 20, 10, 9, 18).unwrap();
@@ -1556,7 +1690,7 @@ mod tests {
     #[test]
     fn version_one_rejects_pointer_events_and_unknown_versions_are_clear() {
         let temp = std::env::temp_dir().join(format!(
-            "termctrl-recording-invalid-version-{}",
+            "terma-recording-invalid-version-{}",
             std::process::id()
         ));
         fs::write(
@@ -1610,7 +1744,7 @@ mod tests {
             ],
         };
 
-        let replay = replay(&recording, Some(1000)).unwrap();
+        let replay = replay(&recording, Some(1000), |_, _, _, _| Ok(())).unwrap();
         let pointer = replay.pointer.unwrap();
         assert_eq!((pointer.x, pointer.y), (4, 5));
         assert_eq!(pointer.age_ms, 980);
@@ -1619,17 +1753,135 @@ mod tests {
     }
 
     #[test]
-    fn video_pointer_mode_controls_idle_visibility_without_extending_clicks() {
-        let pointer = PointerState::apply(None, 0, 2, 3, PointerPhase::Press);
-        let pointer = PointerState::apply(Some(pointer), 10, 2, 3, PointerPhase::Release);
-
-        assert!(sampled_pointer(Some(pointer), 5_000, Some(render::PointerMode::Fading)).is_none());
-        let persistent =
-            sampled_pointer(Some(pointer), 5_000, Some(render::PointerMode::Persistent)).unwrap();
-        assert_eq!(persistent.opacity, u8::MAX);
-        assert_eq!(persistent.click, 0);
-        assert!(!persistent.pressed);
-        assert!(sampled_pointer(None, 5_000, Some(render::PointerMode::Persistent)).is_none());
+    fn single_shots_match_incremental_frames_across_cutoffs_and_resizes() {
+        let path =
+            std::env::temp_dir().join(format!("terma-final-shot-{}.terma", std::process::id()));
+        for version in [FORMAT_VERSION, POINTER_FORMAT_VERSION] {
+            let mut entries = vec![
+                Entry::Header {
+                    version,
+                    cols: 8,
+                    rows: 3,
+                    cell_width: 9,
+                    cell_height: 18,
+                },
+                Entry::Output {
+                    at_ms: 5,
+                    bytes: "\x1b[41mA界\x1b[0m\r\nabcdefghijk".as_bytes().to_vec(),
+                },
+                Entry::Resize {
+                    at_ms: 10,
+                    cols: 4,
+                    rows: 3,
+                    cell_width: 9,
+                    cell_height: 18,
+                },
+                Entry::Input {
+                    at_ms: 12,
+                    origin: InputOrigin::Client,
+                    bytes: b"not output".to_vec(),
+                },
+                Entry::Output {
+                    at_ms: 20,
+                    bytes: b"\x1b[6 q\x1b[1;4mtext".to_vec(),
+                },
+                // Cutoffs filter each event without sorting or stopping early.
+                Entry::Output {
+                    at_ms: 15,
+                    bytes: b"\x1b[0m\r\nx".to_vec(),
+                },
+                Entry::Resize {
+                    at_ms: 30,
+                    cols: 10,
+                    rows: 5,
+                    cell_width: 9,
+                    cell_height: 18,
+                },
+                Entry::Output {
+                    at_ms: 35,
+                    bytes: b"\x1b[8mhidden\x1b[0m\x1b[?25l".to_vec(),
+                },
+                Entry::Marker {
+                    at_ms: 40,
+                    name: "end".to_owned(),
+                },
+            ];
+            if version == POINTER_FORMAT_VERSION {
+                entries.extend([
+                    Entry::Pointer {
+                        at_ms: 17,
+                        x: 2,
+                        y: 1,
+                        phase: PointerPhase::Press,
+                        button: PointerButton::Primary,
+                    },
+                    Entry::Pointer {
+                        at_ms: 45,
+                        x: 3,
+                        y: 2,
+                        phase: PointerPhase::Release,
+                        button: PointerButton::Primary,
+                    },
+                ]);
+            }
+            fs::write(
+                &path,
+                entries
+                    .iter()
+                    .map(|entry| serde_json::to_string(entry).unwrap())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let recording = read(&path).unwrap();
+            for cutoff in [0, 5, 10, 18, 20, 30, 40, 45, u64::MAX] {
+                let mut frame = None;
+                let replay = replay(&recording, Some(cutoff), |terminal, _, _, _| {
+                    frame = Some(terminal.frame()?.clone());
+                    Ok(())
+                })
+                .unwrap();
+                let expected_ansi = recording
+                    .events
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        Entry::Output { at_ms, bytes } if *at_ms <= cutoff => {
+                            Some(bytes.as_slice())
+                        }
+                        _ => None,
+                    })
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>();
+                let shot = shot_at(&path, Some(cutoff), None).unwrap();
+                assert_eq!(
+                    shot.frame,
+                    frame.unwrap(),
+                    "version {version}, cutoff {cutoff}"
+                );
+                assert_eq!(shot.ansi, expected_ansi);
+                assert_eq!(shot.pointer, replay.pointer);
+                assert_eq!(shot.pointer_recording, version == POINTER_FORMAT_VERSION);
+            }
+            assert_eq!(
+                shot_at(&path, None, Some("end")).unwrap().frame,
+                shot_at(&path, None, None).unwrap().frame
+            );
+            if version == POINTER_FORMAT_VERSION {
+                let shot = shot_at(&path, Some(18), None).unwrap();
+                let pointer = shot.pointer.unwrap();
+                assert_eq!((pointer.x, pointer.y), (2, 1));
+                assert_eq!(pointer.age_ms, 1);
+                assert!(pointer.pressed);
+                let frames = states(&recording).unwrap();
+                let last = frames.last().unwrap();
+                assert_eq!(last.at_ms, 45);
+                assert_eq!(last.frame, frames[frames.len() - 2].frame);
+                assert_eq!(last.pointer.unwrap().y, 2);
+                assert!(!last.pointer.unwrap().pressed);
+            }
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1795,7 +2047,7 @@ mod tests {
         options.fps = MAX_VIDEO_FPS + 1;
 
         assert_eq!(
-            video(Path::new("not-read.termctrl"), &options)
+            video(Path::new("not-read.terma"), &options)
                 .unwrap_err()
                 .to_string(),
             "--fps must not exceed 1000"
@@ -1805,7 +2057,7 @@ mod tests {
     #[test]
     fn rejects_invalid_geometry_and_repeated_headers() {
         let invalid =
-            std::env::temp_dir().join(format!("termctrl-invalid-recording-{}", std::process::id()));
+            std::env::temp_dir().join(format!("terma-invalid-recording-{}", std::process::id()));
         fs::write(&invalid, "{\"type\":\"header\",\"version\":1,\"cols\":0,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n").unwrap();
         assert!(read(&invalid).is_err());
         fs::write(&invalid, "{\"type\":\"header\",\"version\":1,\"cols\":1,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n{\"type\":\"header\",\"version\":1,\"cols\":1,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n").unwrap();

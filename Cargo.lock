@@ -1251,7 +1251,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "terminal-control"
+name = "terma"
 version = "0.6.0"
 dependencies = [
  "anyhow",

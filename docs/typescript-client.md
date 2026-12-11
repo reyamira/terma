@@ -1,21 +1,28 @@
 # TypeScript Client
 
-`@kitlangton/terminal-control` exposes the `termctrl driver` as isolated typed test sessions. The source repository is hosted at `anomalyco/terminal-control`; the npm packages intentionally remain under the `@kitlangton` scope for install continuity.
+The local `@terma/test` package exposes `terma driver` as isolated typed test sessions.
+The fork's package names do not imply npm publication.
 
-The npm distribution includes an optional native package for macOS or GNU/Linux on arm64 or x64, so consumers do not need a Rust toolchain or a separate `termctrl` installation.
+Build this checkout with Rust 1.93 or newer, Zig 0.15.2, Bun 1.3.14, and Node 24/npm 11:
 
 ```bash
-bun add -d @kitlangton/terminal-control vitest
+cargo install --path . --locked
+bun install --frozen-lockfile
+bun run build:npm
 ```
+
+Add this checkout's `packages/test` directory as a local dependency in the consumer and install Vitest there.
+Set `TERMA_BINARY` to the absolute path of the installed `terma` executable.
+Native package manifests cover macOS and GNU/Linux on arm64 and x64; do not assume registry binaries are available.
 
 ## Launch And Interact
 
 ```ts
-import { TerminalControl } from "@kitlangton/terminal-control"
+import { Terma } from "@terma/test"
 
-await using terminal = await TerminalControl.make({
+await using terminal = await Terma.make({
   artifacts: {
-    directory: ".termctrl-artifacts",
+    directory: ".terma-artifacts",
     onFailure: true,
     includeTranscript: false,
     includeRecording: true,
@@ -45,7 +52,8 @@ const exit = await session.waitForExit({ timeoutMs: 5_000 })
 expect(exit).toMatchObject({ reason: "exited", exit: { code: 0 } })
 ```
 
-When working directly from this repository before installing the npm artifacts, pass `binaryPath: "./target/release/termctrl"` or set `TERMCTRL_BINARY`.
+When using `cargo build --release` from this checkout, pass `binaryPath: "./target/release/terma"` or set `TERMA_BINARY`.
+Resolve this path from the consumer's working directory.
 
 ## Stable Snapshots By Default
 
@@ -58,7 +66,7 @@ console.log(capture.reason, capture.text, capture.frame)
 
 ## Keyboard Input
 
-Keyboard presses are typed as the sequences Terminal Control encodes exactly, such as `"Enter"`, `"ArrowDown"`, or `"Control+C"`. Use `session.keyboard.write(bytes)` when a test deliberately needs exact terminal bytes outside that supported key set.
+Keyboard presses are typed as the sequences Terma encodes exactly, such as `"Enter"`, `"ArrowDown"`, or `"Control+C"`. Use `session.keyboard.write(bytes)` when a test deliberately needs exact terminal bytes outside that supported key set.
 
 ## Vitest Matchers And Failure Evidence
 
@@ -66,15 +74,15 @@ Standard `toMatchSnapshot()` and `toMatchInlineSnapshot()` remain the simplest s
 
 ```ts
 import { expect } from "vitest"
-import { extendTerminalControlMatchers } from "@kitlangton/terminal-control/vitest"
+import { extendTermaMatchers } from "@terma/test/vitest"
 
-extendTerminalControlMatchers(expect)
+extendTermaMatchers(expect)
 
 await expect(session).toHaveScreenText("Ready\n\nChoose an option")
 await expect(session.screen.text()).resolves.toMatchInlineSnapshot()
 ```
 
-`session.writeArtifacts(name)` and failing `toHaveScreenText(...)` assertions can write `screen.txt`, `screen.json`, `screen.svg`, `logs.txt`, and `metadata.json`. Environment variable values are redacted in metadata. `transcript.ansi` and `recording.termctrl` are opt-in because terminal streams and typed input may contain secrets.
+`session.writeArtifacts(name)` and failing `toHaveScreenText(...)` assertions can write `screen.txt`, `screen.json`, `screen.svg`, `logs.txt`, and `metadata.json`. Environment variable values are redacted in metadata. `transcript.ansi` and `recording.terma` are opt-in because terminal streams and typed input may contain secrets.
 
 Wrap ordinary snapshot assertions when evidence should be saved on any thrown assertion:
 
@@ -90,5 +98,5 @@ Enable a recording with `record: true` or `record: "on-failure"`; a test may exp
 
 ```ts
 await session.resize({ cols: 120, rows: 40 })
-await session.saveRecording("artifacts/navigation.termctrl")
+await session.saveRecording("artifacts/navigation.terma")
 ```

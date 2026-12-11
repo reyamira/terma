@@ -1,3 +1,3 @@
-# @kitlangton/terminal-control-darwin-x64
+# @terma/darwin-x64
 
-Native macOS x64 `termctrl` binary installed automatically by `@kitlangton/terminal-control`.
+Native macOS x64 `terma` binary installed automatically by `@terma/test`.
