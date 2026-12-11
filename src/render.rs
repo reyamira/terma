@@ -184,7 +184,8 @@ pub fn png(svg: &str, path: &Path, pixel_ratio: f32) -> Result<()> {
 }
 
 pub struct PngRenderer {
-    options: resvg::usvg::Options<'static>,
+    options: resvg::usvg::Options,
+    fonts: resvg::usvg::FontdbResolver,
 }
 
 /// One bounded video base layer, with its original SVG coordinate space.
@@ -196,9 +197,18 @@ pub(crate) struct Rasterized {
 
 impl PngRenderer {
     pub fn new() -> Self {
-        let mut options = resvg::usvg::Options::default();
-        options.fontdb_mut().load_system_fonts();
-        Self { options }
+        Self {
+            options: resvg::usvg::Options::default(),
+            fonts: resvg::usvg::FontdbResolver::system(),
+        }
+    }
+
+    fn parse(&self, svg: &str) -> Result<resvg::usvg::Tree, resvg::usvg::Error> {
+        let resolvers = resvg::usvg::Resolvers {
+            font: &self.fonts,
+            ..Default::default()
+        };
+        resvg::usvg::Tree::from_str(svg, &self.options, &resolvers)
     }
 
     pub fn render(&self, svg: &str, path: &Path, pixel_ratio: f32) -> Result<()> {
@@ -212,8 +222,7 @@ impl PngRenderer {
         if !pixel_ratio.is_finite() || pixel_ratio <= 0.0 {
             anyhow::bail!("PNG pixel ratio must be finite and greater than zero");
         }
-        let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &self.options)
-            .context("parse rendered SVG")?;
+        let tree = self.parse(svg).context("parse rendered SVG")?;
         let size = tree.size().to_int_size();
         let width = ((size.width() as f64) * f64::from(pixel_ratio)).ceil();
         let height = ((size.height() as f64) * f64::from(pixel_ratio)).ceil();
@@ -257,8 +266,7 @@ impl PngRenderer {
             base.size.width(),
             base.size.height(),
         );
-        let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &self.options)
-            .context("parse pointer SVG")?;
+        let tree = self.parse(&svg).context("parse pointer SVG")?;
         resvg::render(
             &tree,
             resvg::tiny_skia::Transform::from_scale(base.pixel_ratio, base.pixel_ratio),

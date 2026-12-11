@@ -1,6 +1,7 @@
 # @terma/opentui
 
 Expose semantic snapshots and live semantic changes from an OpenTUI application controlled by Terma.
+Use OpenTUI 0.4.x from 0.4.1 or 0.9.x from 0.9.17. OpenTUI 0.9.17 requires Bun 1.3.14 or newer, or Node 26.4 or newer.
 
 ```bash
 bun add @terma/opentui @opentui/core
@@ -35,7 +36,7 @@ integrations.
 ## Semantic events
 
 `provideTerma` observes rendered semantic state only while Terma requests semantic events.
-It uses OpenTUI's `addPostProcessFn` hook and reads the completed frame in a microtask.
+It reads the UI on OpenTUI's `frame` event, after the renderer presents the frame.
 It does not poll or take background snapshots when no semantic subscriber exists.
 
 Each watch starts with one `baseline` event.

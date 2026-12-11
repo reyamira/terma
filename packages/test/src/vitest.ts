@@ -48,7 +48,8 @@ export function extendTermaMatchers(expect: MatcherRegistry): void {
 }
 
 declare module "vitest" {
-  interface Assertion<T> {
+  // Omit defaulted type parameters: Vitest 3 uses <T>, while Vitest 5 uses <R, T>.
+  interface Assertion {
     toHaveScreenText(expected: string): Promise<void>
   }
 

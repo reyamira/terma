@@ -20,6 +20,9 @@ jobs:
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo build --release
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run --cwd packages/test typecheck

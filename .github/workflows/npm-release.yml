@@ -36,7 +36,7 @@ jobs:
           version: 0.15.2
       - uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 26
       - run: cargo build --release
       - run: node scripts/native-packages.mjs "${{ matrix.package }}" "$PWD/target/release/terma" "$PWD/npm-artifacts"
       - uses: actions/upload-artifact@v7
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 26
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run --cwd packages/test typecheck
@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 26
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run --cwd packages/opentui typecheck
@@ -99,7 +99,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 26
       - uses: oven-sh/setup-bun@v2
       - uses: actions/download-artifact@v8
         with:
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 26
           registry-url: https://registry.npmjs.org
       - run: npm install --global npm@latest
       - uses: actions/download-artifact@v8

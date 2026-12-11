@@ -3,7 +3,7 @@
 The local `@terma/test` package exposes `terma driver` as isolated typed test sessions.
 The fork's package names do not imply npm publication.
 
-Build this checkout with Rust 1.93 or newer, Zig 0.15.2, Bun 1.3.14, and Node 24/npm 11:
+Build this checkout with Rust 1.93 or newer, Zig 0.15.2, Bun 1.4.5, and Node 26.4 or newer with npm 11:
 
 ```bash
 cargo install --path . --locked

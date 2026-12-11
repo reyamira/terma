@@ -218,6 +218,7 @@ the visible screen instead. Treat protocol and provider errors as actionable fai
 them blindly.
 The application must be launched with `--host opentui`; the full read command is
 `terma show app --format semantic`.
+The `@terma/opentui` adapter supports OpenTUI 0.4.x from 0.4.1 and 0.9.x from 0.9.17.
 
 Attempt to use the semantic UI tree if you need to discover available UI elements.
 
@@ -304,4 +305,4 @@ Treat `.terma` recordings, ANSI transcripts, screen artifacts, command arguments
 - If a session socket path is too long, set `TERMA_RUNTIME_DIR` to a short private directory under `/tmp` before starting sessions.
 - If `terma` is unavailable, build this checkout with `cargo install --path . --locked`.
   Source builds require Rust 1.93 or newer and Zig 0.15.2.
-  JavaScript workspace tools use Bun 1.3.14 and Node 24/npm 11. Do not assume renamed registry packages exist.
+  JavaScript workspace tools use Bun 1.4.5 and Node 26.4 or newer with npm 11. Do not assume renamed registry packages exist.

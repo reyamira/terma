@@ -150,7 +150,7 @@ export function provideTerma(
       const afterRender = () => {
         if (scheduled) return
         scheduled = true
-        // Hit testing must see the completed native frame, not its pending hit grid.
+        // The frame event follows native presentation, including asynchronous output.
         queueMicrotask(() => {
           scheduled = false
           if (!active) return
@@ -160,11 +160,11 @@ export function provideTerma(
           previous = current
         })
       }
-      renderer.addPostProcessFn(afterRender)
+      renderer.on("frame", afterRender)
       renderer.requestRender()
       return () => {
         active = false
-        renderer.removePostProcessFn(afterRender)
+        renderer.off("frame", afterRender)
       }
     },
   })

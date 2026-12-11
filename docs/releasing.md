@@ -6,7 +6,7 @@ Keep the upstream MIT attribution in `LICENSE` and the dependency notices in `TH
 
 ## Local Toolchain
 
-Use Rust 1.93 or newer, Zig 0.15.2, Bun 1.3.14, and Node 24 with npm 11.
+Use Rust 1.93 or newer, Zig 0.15.2, Bun 1.4.5, and Node 26.4 or newer with npm 11.
 From this checkout:
 
 ```bash

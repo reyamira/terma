@@ -163,6 +163,7 @@ Raw terminal output bytes containing text and terminal control sequences. Files 
 
 Optional application-provided structured UI state read with `show --format semantic`.
 For OpenTUI host launches, Terma provides a private `TERMA_SEMANTIC_SOCKET`.
+The adapter supports OpenTUI 0.4.x from 0.4.1 and 0.9.x from 0.9.17.
 A cooperating application advertises `semantic.snapshot` and optionally `semantic.events` in the version 1 hello.
 Without a provider, snapshot reads return an empty snapshot.
 Semantic state complements, but does not replace, visible terminal evidence from `show`.

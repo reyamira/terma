@@ -1087,7 +1087,7 @@ struct VideoArgs {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum HostProfile {
-    /// Respond to OpenTUI startup terminal capability queries.
+    /// Respond to OpenTUI startup queries and accept semantic snapshots and events from cooperating applications.
     Opentui,
 }
 

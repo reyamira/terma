@@ -15,7 +15,13 @@ try {
   verifyDependencyVersion(clientTarball, nativeTarball)
   const installableClient = await clientWithLocalNative(temp, clientTarball, nativeTarball)
   await validateBunConsumer(join(temp, "bun-consumer"), installableClient)
-  await validateNodeConsumer(join(temp, "node-consumer"), installableClient)
+  const current = archiveManifest(clientTarball).devDependencies
+  await validateNodeConsumer(join(temp, "node-consumer"), installableClient, current)
+  await validateNodeConsumer(join(temp, "vitest-3-consumer"), installableClient, {
+    "@types/node": "^24.0.0",
+    typescript: "^5.9.0",
+    vitest: "^3.2.4",
+  })
   console.log(`validated ${basename(clientTarball)} with automatic ${basename(nativeTarball)} install`)
 } finally {
   if (!process.env.TERMA_KEEP_NPM_VALIDATION_TEMP) {
@@ -98,7 +104,7 @@ async function validateBunConsumer(directory, client) {
   run("bun", ["test", "client.test.ts"], directory)
 }
 
-async function validateNodeConsumer(directory, client) {
+async function validateNodeConsumer(directory, client, tools) {
   await mkdir(directory, { recursive: true })
   await writeFile(join(directory, "package.json"), JSON.stringify({
     private: true,
@@ -106,9 +112,9 @@ async function validateNodeConsumer(directory, client) {
     scripts: { test: "vitest run" },
     dependencies: {
       "@terma/test": `file:${client}`,
-      "@types/node": "^24.0.0",
-      typescript: "^5.9.0",
-      vitest: "^3.2.4",
+      "@types/node": tools["@types/node"],
+      typescript: tools.typescript,
+      vitest: tools.vitest,
     },
   }, null, 2))
   await writeFile(join(directory, "tsconfig.json"), JSON.stringify({

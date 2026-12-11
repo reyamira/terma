@@ -19,7 +19,8 @@ if (manifest.name !== "@terma/opentui") {
 
 const temp = await mkdtemp(join(tmpdir(), "terma-opentui-validation-"))
 try {
-  for (const opentuiVersion of ["0.4.1", "0.4.5"]) {
+  const versions = ["0.4.1", "0.4.5", "0.9.17"]
+  for (const opentuiVersion of versions) {
     const consumer = join(temp, `opentui-${opentuiVersion}`)
     await mkdir(consumer, { recursive: true })
     await writeFile(
@@ -31,8 +32,8 @@ try {
           dependencies: {
             "@terma/opentui": `file:${tarball}`,
             "@opentui/core": opentuiVersion,
-            "@types/node": "^24.0.0",
-            typescript: "^5.9.0",
+            "@types/node": manifest.devDependencies["@types/node"],
+            typescript: manifest.devDependencies.typescript,
           },
         },
         null,
@@ -60,7 +61,21 @@ try {
     )
     await writeFile(
       join(consumer, "consumer.ts"),
-      `import { elements, provideTerma, semanticSnapshot } from "@terma/opentui"\nvoid elements\nvoid provideTerma\nvoid semanticSnapshot\n`,
+      `import { BoxRenderable } from "@opentui/core"
+import { createTestRenderer } from "@opentui/core/testing"
+import { provideTerma, semanticSnapshot } from "@terma/opentui"
+const { renderer, renderOnce } = await createTestRenderer({ width: 20, height: 5 })
+const provider = provideTerma(renderer, { application: { name: "consumer" } })
+try {
+  renderer.root.add(new BoxRenderable(renderer, { id: "submit", width: 8, height: 2, onMouseDown() {} }))
+  await renderOnce()
+  const [button] = semanticSnapshot(renderer).nodes
+  if (button?.id !== "submit" || button.role !== "button") throw new Error("Missing semantic button")
+} finally {
+  provider.close()
+  renderer.destroy()
+}
+`,
     )
     await writeFile(
       join(consumer, "consumer.mjs"),
@@ -68,9 +83,10 @@ try {
     )
     run("npm", ["install", "--ignore-scripts"], consumer)
     run("npm", ["exec", "--", "tsc", "--noEmit"], consumer)
+    run("bun", ["consumer.ts"], consumer)
     run("node", ["consumer.mjs"], consumer)
   }
-  console.log(`validated ${basename(tarball)} with OpenTUI 0.4.1 and 0.4.5 consumers`)
+  console.log(`validated ${basename(tarball)} with OpenTUI ${versions.join(", ")} consumers`)
 } finally {
   await rm(temp, { recursive: true, force: true })
 }

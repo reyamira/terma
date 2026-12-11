@@ -13,7 +13,7 @@ Saved from one live OpenCode session using `start`, `send`, and `save`.
 ## Install
 
 Source builds require Rust 1.93 or newer, Zig 0.15.2, Git, and network access for the pinned Ghostty core.
-Use Bun 1.3.14 and Node 24 with npm 11 for the JavaScript workspace and package tools.
+Use Bun 1.4.5 and Node 26.4 or newer with npm 11 for the JavaScript workspace and package tools.
 Video export also requires `ffmpeg`. Run these commands from this checkout:
 
 ```bash
@@ -345,6 +345,7 @@ terma show demo --format semantic
 Applications that do not implement the protocol continue to work normally; semantic output is an
 empty snapshot. Build the local adapter with `bun run build:npm` from this checkout.
 In the consuming application, add this checkout's `packages/opentui` directory as a local dependency.
+The adapter supports OpenTUI 0.4.x from 0.4.1 and 0.9.x from 0.9.17.
 The adapter exports from `@terma/opentui`; pass it the live renderer:
 
 ```ts
