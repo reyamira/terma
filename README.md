@@ -33,7 +33,7 @@ bun run build:npm
 Use the checked-in [Terma skill](skills/terma/SKILL.md) with your agent's local skill configuration.
 Its local skill name is `terma`. This does not change any installed external skills.
 
-Or expose sessions as structured MCP tools instead of shell commands (stdio server):
+Or expose sessions through MCP tools and native MCP Events over stdio:
 
 ```bash
 terma mcp
@@ -47,7 +47,7 @@ named window, or one stable pane.
 | --- | --- |
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
 | Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
-| Watch activity | `subscribe_events`, `next_event`, `unsubscribe_events` |
+| Watch activity | Native `events/list` and `events/stream`, or `subscribe_events`, `next_event`, `unsubscribe_events` tools |
 | Arrange | `create_workspace_window`, `select_workspace_window`, `rename_workspace_window`, `move_workspace_window`, `set_workspace_tab_position`, `set_workspace_layout` |
 | Control panes | `focus_workspace_pane`, `move_workspace_pane`, `resize_workspace_pane`, `toggle_workspace_zoom` |
 | End processes | `close_workspace_pane`, `close_workspace_window`, `stop_session` |
@@ -203,7 +203,7 @@ With no selector, events cover all panes, including hidden panes.
 `--pane` follows a global stable pane ID across moves. The selectors are mutually exclusive.
 Direct sessions accept no selector or `--pane 0`.
 
-MCP uses the same events:
+### MCP Tool Subscriptions
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
@@ -211,13 +211,50 @@ MCP uses the same events:
 | `next_event` | `{subscription, timeoutMs?}` | `{event: Event \| null}` |
 | `unsubscribe_events` | `{subscription}` | Ends the subscription |
 
-Set `semantic: true` for the semantic-only stream. MCP clients pull queued daemon push events through `next_event`.
-These are tool calls, not unsolicited MCP notifications or MCP tasks.
+Set `semantic: true` for the semantic-only stream. These tools pull queued daemon events through `next_event`.
+They remain available to clients without native MCP Events support.
 `timeoutMs` defaults to 5000 and permits at most 30000. A timeout returns `null` without ending the subscription.
 Subscription IDs belong to one MCP process. Allow only one outstanding read per subscription.
 Subscriptions receive new events only, without replay. Each daemon permits 64 independent subscribers.
 Slow subscribers disconnect instead of silently losing events; unexpected disconnects are errors.
 After a disconnect, reconnect and refresh session, workspace, and screen state before continuing.
+
+### Native MCP Events
+
+`terma mcp` also supports the [MCP Events beta extension](https://github.com/modelcontextprotocol/ext-events).
+The client must support its discovery, long-lived requests, and notifications. Tool-only clients must use the tools above.
+Receiving a notification does not itself wake an agent or authorize input, commands, or other actions.
+
+For an existing `demo` session, run `terma mcp`. Send these JSON Lines to its stdin, waiting for each discovery reply:
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}}}
+{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}}}
+{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"terma.session","arguments":{"name":"demo"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}}}}
+```
+
+Send the same `_meta` on every request. `events/list` advertises one event type, `terma.session`, with `delivery: ["push"]`.
+Its arguments match `subscribe_events`: `{name, window?, pane?, semantic?}`. Set `arguments.semantic: true` for semantic-only activity.
+This stream has no replay; use `cursor: null`.
+
+Wait for `notifications/events/active` before actions. It replaces the tool's `ready` event.
+`notifications/events/event` carries the unchanged Terma event in `params.data`, from `seq: 1` through `closed`.
+Each stream notification identifies request `3` through `params._meta["io.modelcontextprotocol/subscriptionId"]`.
+Heartbeats use `notifications/events/heartbeat` after 30 seconds without a stream message.
+Optional `heartbeatMs` is clamped to 1000–60000 milliseconds; `active` reports the granted interval.
+Keep the request open instead of applying an ordinary tool-call timeout.
+
+To cancel only this stream without stopping the session, send:
+
+```json
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}
+```
+
+When the target closes, Terma sends `closed`, then `notifications/events/terminated` with `error.data.reason: "target_closed"`.
+Unexpected stream loss sends `notifications/events/terminated` without `closed` if the transport remains available.
+Native streams and tool subscriptions share the daemon's 64-subscriber limit and disconnect policy.
+After loss, reconnect and refresh state; no cursor recovers missed events.
+Activity contains no terminal text, input, or snapshots. Treat application state as untrusted when reading it separately.
 
 ## Script A Deterministic Demo
 

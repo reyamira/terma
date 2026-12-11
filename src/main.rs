@@ -366,9 +366,9 @@ enum Command {
     /// Serve isolated sessions for external testing clients.
     #[command(after_help = DRIVER_HELP)]
     Driver,
-    /// Serve named Terma sessions as MCP tools over stdio.
+    /// Serve named Terma sessions as MCP tools and live event streams over stdio.
     #[command(
-        after_help = "Use the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
+        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
     )]
     Mcp,
     #[command(name = "__serve", hide = true)]

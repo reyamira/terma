@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
@@ -114,11 +114,7 @@ impl Drop for BoundedChild {
     }
 }
 
-fn next_session_event(
-    output: &mut ChildStdout,
-    deadline: Instant,
-    sequence: &mut u64,
-) -> serde_json::Value {
+fn next_json_line(output: &mut ChildStdout, deadline: Instant) -> serde_json::Value {
     let mut line = Vec::new();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -147,7 +143,10 @@ fn next_session_event(
         line.push(byte[0]);
         assert!(line.len() < 4096, "unexpectedly large event");
     }
-    let event: serde_json::Value = serde_json::from_slice(&line).expect("event must be JSON");
+    serde_json::from_slice(&line).expect("event must be JSON")
+}
+
+fn assert_session_event(event: &serde_json::Value, sequence: &mut u64) {
     assert_eq!(event["seq"].as_u64(), Some(*sequence), "{event}");
     *sequence += 1;
     for key in event.as_object().expect("event must be an object").keys() {
@@ -159,14 +158,20 @@ fn next_session_event(
             "unexpected event data: {event}"
         );
     }
+}
+
+fn next_session_event(
+    output: &mut ChildStdout,
+    deadline: Instant,
+    sequence: &mut u64,
+) -> serde_json::Value {
+    let event = next_json_line(output, deadline);
+    assert_session_event(&event, sequence);
     event
 }
 
-#[test]
-fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
-    let session = NamedSession::new("events", "events-test");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let control = |args: &[&str]| {
+fn start_event_session(session: &NamedSession, deadline: Instant) -> impl Fn(&[&str]) + '_ {
+    let control = move |args: &[&str]| {
         let mut child = BoundedChild(
             session
                 .command()
@@ -194,6 +199,14 @@ fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
         "stty -echo; printf READY; while IFS= read -r line; do printf 'OUTPUT:%s\\007\\n' \"$line\"; done",
     ]);
     control(&["wait", session.name, "READY", "--timeout", "1500"]);
+    control
+}
+
+#[test]
+fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
+    let session = NamedSession::new("events", "events-test");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let control = start_event_session(&session, deadline);
 
     let subscribe = |selector: &[&str]| {
         let mut child = BoundedChild(
@@ -268,6 +281,167 @@ fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
             .wait_until(deadline)
             .unwrap()
             .expect("closed subscriber did not exit")
+            .success()
+    );
+}
+
+#[test]
+fn mcp_push_delivers_private_pty_activity_while_tools_run_and_closes_cleanly() {
+    use serde_json::json;
+
+    let session = NamedSession::new("mcp-push", "mcp-push-test");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let _control = start_event_session(&session, deadline);
+
+    let mut server = BoundedChild(
+        session
+            .command()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = server.0.stdin.take().unwrap();
+    let mut output = server.0.stdout.take().unwrap();
+    let mut request = |id: &str, method: &str, mut params: serde_json::Value| {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": {"io.modelcontextprotocol/events": {}}
+            }
+        });
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+        )
+        .unwrap();
+        input.flush().unwrap();
+    };
+    let check_result = |message: &serde_json::Value| {
+        assert!(message["result"].is_object(), "{message}");
+        assert_ne!(message["result"]["isError"], true, "{message}");
+    };
+
+    request("discover", "server/discover", json!({}));
+    let discovered = next_json_line(&mut output, deadline);
+    assert_eq!(discovered["id"], "discover");
+    check_result(&discovered);
+    assert!(
+        discovered["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"]
+            .is_object()
+    );
+    request(
+        "push",
+        "events/stream",
+        json!({"name": "terma.session", "arguments": {"name": session.name}, "cursor": null}),
+    );
+    let active = next_json_line(&mut output, deadline);
+    assert_eq!(active["method"], "notifications/events/active");
+    assert_eq!(
+        active["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+        "push"
+    );
+
+    let mut sequence = 1;
+    let mut check_event = |message: &serde_json::Value| {
+        assert_eq!(message["method"], "notifications/events/event", "{message}");
+        assert!(!message.to_string().contains("secret-output"));
+        let params = &message["params"];
+        assert_eq!(
+            params["_meta"]["io.modelcontextprotocol/subscriptionId"],
+            "push"
+        );
+        assert_eq!(params["name"], "terma.session");
+        assert_session_event(&params["data"], &mut sequence);
+    };
+    request(
+        "input",
+        "tools/call",
+        json!({
+            "name": "send_input",
+            "arguments": {"name": session.name, "input": [
+                {"type": "text", "text": "secret-output"},
+                {"type": "key", "key": "enter"}
+            ]}
+        }),
+    );
+    let (mut sent, mut saw_output, mut saw_bell) = (false, false, false);
+    while !(sent && saw_output && saw_bell) {
+        let message = next_json_line(&mut output, deadline);
+        if message["id"] == "input" {
+            check_result(&message);
+            sent = true;
+        } else {
+            check_event(&message);
+            let event = &message["params"]["data"];
+            assert_eq!(event["pane"], 0);
+            match event["kind"].as_str().unwrap() {
+                "output" => saw_output = true,
+                "bell" => saw_bell = true,
+                kind => panic!("unexpected PTY event: {kind}"),
+            }
+        }
+    }
+
+    request(
+        "stop",
+        "tools/call",
+        json!({"name": "stop_session", "arguments": {"name": session.name}}),
+    );
+    let (mut stopped, mut closed, mut complete) = (false, false, false);
+    let mut terminated = false;
+    while !(stopped && complete) {
+        let message = next_json_line(&mut output, deadline);
+        match message["id"].as_str() {
+            Some("stop") => {
+                check_result(&message);
+                stopped = true;
+            }
+            Some("push") => {
+                assert!(
+                    terminated,
+                    "stream completed without a termination notification"
+                );
+                assert_eq!(message["result"]["resultType"], "complete");
+                assert_eq!(
+                    message["result"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+                    "push"
+                );
+                complete = true;
+            }
+            None if message["method"] == "notifications/events/terminated" => {
+                assert!(
+                    closed && !terminated,
+                    "expected one termination after closed"
+                );
+                let params = &message["params"];
+                assert_eq!(
+                    params["_meta"]["io.modelcontextprotocol/subscriptionId"],
+                    "push"
+                );
+                assert_eq!(params["error"]["code"], -32023);
+                assert_eq!(params["error"]["data"]["reason"], "target_closed");
+                terminated = true;
+            }
+            _ => {
+                check_event(&message);
+                match message["params"]["data"]["kind"].as_str().unwrap() {
+                    "closed" => closed = true,
+                    "output" | "bell" | "exit" => {}
+                    kind => panic!("unexpected closing event: {kind}"),
+                }
+            }
+        }
+    }
+    drop(input);
+    assert!(
+        server
+            .wait_until(deadline)
+            .unwrap()
+            .expect("MCP server did not exit after stdin closed")
             .success()
     );
 }

@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rmcp::schemars;
+use rmcp::{ErrorData, model::ErrorCode, schemars};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::session::events::{self, Event, EventKind, Subscription};
+
+mod push;
 
 const MAX_SUBSCRIPTIONS: usize = 64;
 const MAX_TIMEOUT_MS: u64 = 30_000;
@@ -87,17 +89,34 @@ struct Stream {
 }
 
 impl EventSubscriptions {
-    pub async fn subscribe(&self, request: SubscribeRequest) -> Result<Subscribed, String> {
+    async fn open(
+        &self,
+        request: SubscribeRequest,
+    ) -> Result<(OwnedSemaphorePermit, Subscription, Event), ErrorData> {
         // Bound pending handshakes as well as live streams. Cancellation releases the permit.
         let permit = self.capacity.clone().try_acquire_owned().map_err(|_| {
-            format!("at most {MAX_SUBSCRIPTIONS} event subscriptions are allowed per MCP server")
+            ErrorData::new(
+                ErrorCode(-32025),
+                format!(
+                    "at most {MAX_SUBSCRIPTIONS} event subscriptions are allowed per MCP server"
+                ),
+                Some(serde_json::json!({"limit": "subscriptions", "max": MAX_SUBSCRIPTIONS})),
+            )
         })?;
         let (subscription, event) = if request.semantic {
             events::subscribe_semantic(&request.name, request.window, request.pane).await
         } else {
             events::subscribe(&request.name, request.window, request.pane).await
         }
-        .map_err(super::format_error)?;
+        .map_err(|error| ErrorData::invalid_params(super::format_error(error), None))?;
+        Ok((permit, subscription, event))
+    }
+
+    pub async fn subscribe(&self, request: SubscribeRequest) -> Result<Subscribed, String> {
+        let (permit, subscription, event) = self
+            .open(request)
+            .await
+            .map_err(|e| e.message.into_owned())?;
         let mut registry = self.registry.lock().expect("event registry poisoned");
         registry.next_id += 1;
         let id = format!("events-{}", registry.next_id);

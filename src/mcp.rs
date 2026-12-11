@@ -454,7 +454,7 @@ struct ScreenArtifact {
     rows: u16,
 }
 
-#[tool_router(server_handler)]
+#[tool_router]
 impl Terma {
     #[tool(
         description = "Subscribe to live daemon events. Set semantic for application UI changes instead of PTY activity. Returns ready without replay; use next_event to receive notices. Omit selectors for all panes."

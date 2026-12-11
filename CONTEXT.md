@@ -56,7 +56,22 @@ MCP `subscribe_events {name, window?, pane?, semantic?}` returns `{subscription:
 `next_event {subscription, timeoutMs?}` returns `{event: Event | null}`; its timeout defaults to 5000 milliseconds, with a 30000 maximum.
 `null` means timeout, not stream closure. `unsubscribe_events {subscription}` ends the subscription.
 IDs belong to one MCP process, with one outstanding read per subscription.
-MCP clients pull queued daemon push events with `next_event`; these are not unsolicited MCP notifications or tasks.
+These legacy tools pull queued daemon events and remain available to clients without native MCP Events support.
+
+By default, `terma mcp` also exposes the MCP Events beta extension over stdio.
+Clients discover it through `server/discover` using protocol version `2026-07-28` in request `_meta`.
+Every request sends `io.modelcontextprotocol/protocolVersion` and
+`io.modelcontextprotocol/clientCapabilities: {"extensions":{"io.modelcontextprotocol/events":{}}}` in `_meta`.
+`events/list` advertises one static event type, `terma.session`, with `delivery: ["push"]`.
+`events/stream` takes `{name: "terma.session", arguments: {name, window?, pane?, semantic?}, cursor: null, heartbeatMs?}`.
+It has no replay. `notifications/events/active` replaces `ready`; subsequent `notifications/events/event` messages carry the unchanged Terma event in `data`.
+Those events start at `seq: 1` and include the final `closed`.
+Stream notifications correlate through `_meta["io.modelcontextprotocol/subscriptionId"]`, equal to the `events/stream` request ID.
+`notifications/events/heartbeat` follows 30000 idle milliseconds by default; requested intervals are clamped to 1000–60000 milliseconds.
+`notifications/cancelled {requestId}` stops only that request.
+Terma sends `notifications/events/terminated` after `closed` (`error.data.reason: "target_closed"`) or on unexpected loss if it can still write.
+Native streams share the daemon's 64-subscriber limit with tool subscriptions.
+Clients must support this extension and long-lived requests; notification delivery alone does not wake an agent or authorize actions.
 
 `--semantic`, MCP `semantic: true`, and Rust `session::events::subscribe_semantic` select a separate semantic-only stream.
 It includes only `ready`, `semantic`, `exit`, `removed`, and `closed`, without PTY activity.
@@ -65,7 +80,8 @@ Each `semantic` event includes a nonempty `changes` array of distinct lowercase 
 `baseline`, `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, `updated`, `completed`, and `opened`.
 Changes contain no IDs, labels, arbitrary text, or snapshots. The daemon combines distinct changes between turns.
 
-Subscribe before actions and wait for `ready`. Read screens as needed; activity does not prove a visible result.
+Subscribe before actions and wait for `ready`, or native MCP `notifications/events/active`.
+Read screens as needed; activity does not prove a visible result or authorize input.
 After disconnect, reconnect and refresh session, workspace, and screen state. Events do not recover missed state.
 
 ### Workspace

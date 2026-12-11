@@ -94,8 +94,10 @@ Stop observation until enabled again. After reconnect and hello/ready, Terma ena
 Each new observation establishes a fresh baseline. Snapshot requests remain independent of watch state.
 
 CLI `terma events NAME --semantic [--window WINDOW | --pane ID]` subscribes to semantic-only events.
-MCP `subscribe_events` accepts `semantic: true`; Rust exposes `session::events::subscribe_semantic` with the same arguments as `subscribe`.
-These streams contain only `ready`, `semantic`, `exit`, `removed`, and `closed`, with no PTY activity or replay.
+MCP `subscribe_events` and native `events/stream` arguments accept `semantic: true`.
+Rust exposes `session::events::subscribe_semantic` with the same arguments as `subscribe`.
+These streams contain semantic and lifecycle activity only, with no PTY activity or replay.
+CLI, Rust, and MCP tools emit `ready` first; native MCP uses `notifications/events/active` instead.
 Start the session or workspace with `--host opentui`. Other launches reject semantic subscriptions.
 Until a provider advertises `semantic.events`, the stream carries only lifecycle events.
 The baseline marks the start of provider observation, not each additional subscription.
@@ -105,11 +107,23 @@ Default activity subscriptions stay unchanged.
 {"seq":1,"kind":"semantic","pane":0,"cols":80,"rows":24,"changes":["added"]}
 ```
 
-MCP clients pull queued daemon push events through `next_event`.
-This uses existing MCP tools, not unsolicited MCP notifications, a protocol upgrade, or MCP tasks.
+MCP tools pull queued daemon events through `next_event` and remain available to clients without native Events support.
+For supporting clients, `terma mcp` also exposes the MCP Events beta extension over stdio.
+Discover with `server/discover` using protocol version `2026-07-28` and the `io.modelcontextprotocol/events` client extension.
+Send both values in request `_meta` on every request; see the [README example](../README.md#native-mcp-events).
+`events/list` advertises `terma.session` with `delivery: ["push"]`.
+For semantic activity, open `events/stream` with
+`{name: "terma.session", arguments: {name: "app", semantic: true}, cursor: null}`.
+`notifications/events/event` carries the unchanged Terma event in `params.data`, starting at `seq: 1` and including `closed`.
+Stream notifications correlate through `params._meta["io.modelcontextprotocol/subscriptionId"]`, equal to the stream request ID.
+Cancel only that stream with `notifications/cancelled {requestId}`.
+Native delivery changes neither the version 1 application protocol nor its watch lifecycle.
+It does not add replay, snapshots, or text to activity events.
 
 ## Security
 
 The socket and its runtime directory are readable only by the current Unix user. Semantic snapshots
 are application output and must be treated as untrusted JSON. They may contain sensitive UI state;
 do not persist or publish them without the same care as terminal captures and recordings.
+MCP clients need explicit support for the Events extension and long-lived notification streams.
+Delivery alone does not wake an agent or authorize input or other actions.

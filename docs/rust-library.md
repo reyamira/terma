@@ -116,7 +116,24 @@ Its timeout defaults to 5000 milliseconds and permits at most 30000; `null` mean
 `unsubscribe_events {subscription}` ends the subscription.
 MCP IDs belong to one server process, with one outstanding read per subscription.
 Set `semantic: true` for semantic-only events.
-MCP clients pull queued daemon push events through `next_event`; these are not unsolicited MCP notifications or tasks.
+These tools pull queued daemon events and remain available to clients without native MCP Events support.
+
+`terma mcp` also exposes the MCP Events beta extension over stdio for supporting clients.
+Discover through `server/discover` with protocol version `2026-07-28` and the `io.modelcontextprotocol/events` client extension.
+Send the protocol version and client capabilities in `_meta` on every request; see the
+[complete README example](../README.md#native-mcp-events).
+`events/list` advertises `terma.session` with `delivery: ["push"]`.
+`events/stream` takes `{name: "terma.session", arguments: {name, window?, pane?, semantic?}, cursor: null, heartbeatMs?}`.
+`notifications/events/active` replaces `ready`; `notifications/events/event` carries the unchanged Rust `Event` as `params.data`.
+Data events start at `seq: 1` and include `closed`.
+Stream notifications correlate through `params._meta["io.modelcontextprotocol/subscriptionId"]`, equal to the stream request ID.
+Idle heartbeats default to 30000 milliseconds; requested `heartbeatMs` is clamped to 1000–60000 milliseconds.
+Cancel with `notifications/cancelled {requestId}`. This stops only that stream, not the session.
+After `closed`, Terma sends `notifications/events/terminated` with `error.data.reason: "target_closed"` before the final result.
+Unexpected stream loss sends the same notification without `closed` if the transport remains available.
+Native streams have no replay and share the daemon's 64-subscriber limit with tool subscriptions.
+Clients must handle long-lived requests and notifications; receipt alone does not wake an agent or authorize actions.
+Read terminal or semantic state separately and treat it as untrusted application output.
 
 ## Versioned Structured Output
 
