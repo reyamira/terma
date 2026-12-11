@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use terma::{driver, mcp, recording, render, session, shot as shot_engine};
+use terma::{driver, mcp, mouse, recording, render, session, shot as shot_engine};
 
 const HELP: &str = "\
 terma controls and captures terminal applications for agents and tests. Start a named live
@@ -235,7 +235,8 @@ const DRIVER_HELP: &str = "\
 Driver mode serves isolated embedded sessions as newline-delimited JSON over standard input and
 standard output. It is used by the `@terma/test` package; standard output
 contains protocol messages only. Driver sessions support isolated child environments, stable
-captures, SVG evidence, recordings, resizing, and explicit exit waiting.
+captures, SVG evidence, recordings, resizing, and explicit exit waiting. The mouse method sends
+click, move, or drag gestures. Set recordPointer with a recording path to retain pointer events.
 
 Example:
   terma driver";
@@ -341,6 +342,9 @@ enum Command {
     #[command(after_help = DRIVER_HELP)]
     Driver,
     /// Serve named Terma sessions as MCP tools over stdio.
+    #[command(
+        after_help = "Use the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
+    )]
     Mcp,
     #[command(name = "__serve", hide = true)]
     Serve(ServeArgs),
@@ -642,10 +646,10 @@ struct DragArgs {
     /// Zero-based destination application row.
     to_y: u16,
     /// Number of interpolated motion events, including the destination.
-    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=1000))]
+    #[arg(long, default_value_t = mouse::DEFAULT_STEPS, value_parser = clap::value_parser!(u16).range(1..=i64::from(mouse::MAX_STEPS)))]
     steps: u16,
     /// Delay between mouse events.
-    #[arg(long, default_value_t = 8, value_name = "MS")]
+    #[arg(long, default_value_t = mouse::DEFAULT_PACE_MS, value_name = "MS")]
     pace_ms: u64,
     /// Target one workspace pane instead of the selected pane.
     #[arg(long)]
@@ -1565,7 +1569,7 @@ fn click(args: ClickArgs) -> Result<()> {
         &args.name,
         args.window,
         args.pane,
-        mouse_click_events(args.x, args.y, recording::PointerButton::Primary),
+        mouse::click(args.x, args.y, recording::PointerButton::Primary),
         Duration::ZERO,
     )
 }
@@ -1575,74 +1579,13 @@ fn drag(args: DragArgs) -> Result<()> {
         &args.name,
         args.window,
         args.pane,
-        mouse_drag_events(
+        mouse::drag(
             (args.from_x, args.from_y),
             (args.to_x, args.to_y),
             args.steps,
         ),
         Duration::from_millis(args.pace_ms),
     )
-}
-
-fn mouse_click_events(
-    x: u16,
-    y: u16,
-    button: recording::PointerButton,
-) -> Vec<session::MouseInput> {
-    use recording::PointerPhase::{Press, Release};
-    vec![
-        session::MouseInput {
-            x,
-            y,
-            phase: Press,
-            button,
-        },
-        session::MouseInput {
-            x,
-            y,
-            phase: Release,
-            button,
-        },
-    ]
-}
-
-fn mouse_drag_events(from: (u16, u16), to: (u16, u16), steps: u16) -> Vec<session::MouseInput> {
-    let mut input = Vec::with_capacity(usize::from(steps) + 2);
-    let button = recording::PointerButton::Primary;
-    input.push(session::MouseInput {
-        x: from.0,
-        y: from.1,
-        phase: recording::PointerPhase::Press,
-        button,
-    });
-    input.extend(motion_events(Some(from), to, steps));
-    input.push(session::MouseInput {
-        x: to.0,
-        y: to.1,
-        phase: recording::PointerPhase::Release,
-        button,
-    });
-    input
-}
-
-fn motion_events(
-    from: Option<(u16, u16)>,
-    to: (u16, u16),
-    steps: u16,
-) -> impl Iterator<Item = session::MouseInput> {
-    let (from, steps) = from.map_or((to, 1), |from| (from, steps));
-    (1..=steps).map(move |step| session::MouseInput {
-        x: interpolate(from.0, to.0, step, steps),
-        y: interpolate(from.1, to.1, step, steps),
-        phase: recording::PointerPhase::Move,
-        button: recording::PointerButton::Primary,
-    })
-}
-
-fn interpolate(from: u16, to: u16, step: u16, steps: u16) -> u16 {
-    let from = i64::from(from);
-    let distance = i64::from(to) - from;
-    (from + distance * i64::from(step) / i64::from(steps)) as u16
 }
 
 fn status(args: StatusArgs) -> Result<()> {

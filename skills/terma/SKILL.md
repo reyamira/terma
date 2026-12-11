@@ -171,7 +171,13 @@ The daemon resolves selected-pane and named-window targets and performs that che
 mutation as the PTY write; restart the named session if an older daemon lacks viewport-safe mouse input.
 The target must enable mouse tracking. Ghostty selects its active tracking and encoding modes; Terma does not force SGR.
 Click-only tracking omits drag motion. Button-event or any-event tracking reports held-button motion.
-Unpressed tape `Move` hover requires any-event tracking.
+Unpressed hover requires any-event tracking.
+
+For MCP, call `mouse` with `name` and one `gesture`. Use either `window` or `pane` for an explicit target.
+Use `{"type":"click","x":12,"y":4}` for a primary click. Add `"button":"secondary"` for a right-click.
+Use `{"type":"move","x":12,"y":4}` to hover.
+Use `{"type":"drag","fromX":2,"fromY":1,"toX":12,"toY":4}` to drag.
+`mouse` confirms delivery, not a screen change. Check the same target with `get_screen`.
 
 ## Operate OpenTUI Applications
 

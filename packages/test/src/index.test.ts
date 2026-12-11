@@ -58,6 +58,61 @@ describe("isolated terminal sessions", () => {
     expect((await session.transcript.ansi()).byteLength).toBeGreaterThan(0)
   })
 
+  test("sends exact mouse gestures and keeps the session usable after errors", async () => {
+    const reports = [
+      "\x1b[<0;3;4M", "\x1b[<0;3;4m",
+      "\x1b[<2;5;2M", "\x1b[<2;5;2m",
+      "\x1b[<35;6;3M",
+      "\x1b[<0;1;1M", "\x1b[<32;3;2M", "\x1b[<32;5;3M", "\x1b[<0;5;3m",
+    ].join("")
+    await using session = await terminal.launch({
+      command: [
+        "sh",
+        "-c",
+        `stty raw -echo opost onlcr; printf '\\033[?1003h\\033[?1006hREADY\\r\\n'; od -An -tx1 -v -N ${reports.length}`,
+      ],
+      viewport: { cols: 80, rows: 12 },
+      record: true,
+      recordPointer: true,
+    })
+    await session.screen.waitForText("READY", { timeoutMs: 2_000 })
+
+    await expect(session.mouse.drag(0, 0, 4, 2, { steps: 0 })).rejects.toMatchObject({ name: "TermaError" })
+    await expect(session.mouse.click(80, 0)).rejects.toMatchObject({ name: "TermaError" })
+    await expect(session.mouse.move(Number.NaN, 0)).rejects.toBeInstanceOf(RangeError)
+    await expect(session.mouse.drag(0, 0, 4, 2, { steps: Number.POSITIVE_INFINITY })).rejects.toBeInstanceOf(RangeError)
+    await expect(session.mouse.drag(0, 0, 4, 2, { paceMs: Number.NaN })).rejects.toBeInstanceOf(RangeError)
+    await expect(session.mouse.drag(0, 0, 4, 2, { steps: 1.5 })).rejects.toBeInstanceOf(RangeError)
+
+    await session.mouse.click(2, 3)
+    await session.mouse.click(4, 1, { button: "secondary" })
+    await session.mouse.move(5, 2)
+    await session.mouse.drag(0, 0, 4, 2, { steps: 2, paceMs: 0 })
+    expect(await session.waitForExit({ timeoutMs: 2_000 })).toMatchObject({
+      reason: "exited",
+      exit: { code: 0 },
+    })
+
+    const hex = (await session.logs.text()).split("READY")[1]!.trim().split(/\s+/)
+    expect(Buffer.from(hex.map((byte) => Number.parseInt(byte, 16))).toString()).toBe(reports)
+    const recording = new TextDecoder().decode(await session.recording())
+    const entries = recording.trim().split("\n").map((line) => JSON.parse(line))
+    expect(entries[0]).toMatchObject({ type: "header", version: 2 })
+    expect(entries.filter((entry) => entry.type === "pointer").map(({ x, y, phase, button }) => ({
+      x, y, phase, button: button ?? "primary",
+    }))).toEqual([
+      { x: 2, y: 3, phase: "press", button: "primary" },
+      { x: 2, y: 3, phase: "release", button: "primary" },
+      { x: 4, y: 1, phase: "press", button: "secondary" },
+      { x: 4, y: 1, phase: "release", button: "secondary" },
+      { x: 5, y: 2, phase: "move", button: "primary" },
+      { x: 0, y: 0, phase: "press", button: "primary" },
+      { x: 2, y: 1, phase: "move", button: "primary" },
+      { x: 4, y: 2, phase: "move", button: "primary" },
+      { x: 4, y: 2, phase: "release", button: "primary" },
+    ])
+  })
+
   test("exposes current screen separately from logs", async () => {
     await using session = await terminal.launch({
       command: ["sh", "-c", "printf 'one\\r\\ntwo\\r\\nthree\\r\\nfour\\r\\nfive\\r\\n'; sleep 1"],

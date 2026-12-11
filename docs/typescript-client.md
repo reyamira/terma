@@ -68,6 +68,33 @@ console.log(capture.reason, capture.text, capture.frame)
 
 Keyboard presses are typed as the sequences Terma encodes exactly, such as `"Enter"`, `"ArrowDown"`, or `"Control+C"`. Use `session.keyboard.write(bytes)` when a test deliberately needs exact terminal bytes outside that supported key set.
 
+## Mouse Input
+
+Use zero-based cell coordinates within the session viewport:
+
+```ts
+await session.mouse.click(2, 3)
+await session.mouse.click(4, 1, { button: "secondary" })
+await session.mouse.move(5, 2)
+await session.mouse.drag(0, 0, 4, 2, { steps: 2, paceMs: 0 })
+```
+
+Each method returns `Promise<void>` and sends one complete gesture.
+Clicks use the primary button by default.
+Moves send one motion event without a pressed button.
+Drags use the primary button, with 10 steps and 8 milliseconds between events by default.
+`steps` accepts integers from 1 through 1000.
+`paceMs` accepts non-negative integer milliseconds.
+The driver rejects drags when `(steps + 1) * paceMs` exceeds 30,000 milliseconds.
+Coordinates and numeric options must be safe integers.
+The client rejects values that JSON cannot preserve; Rust validates gesture ranges and viewport bounds.
+
+The application must enable mouse reporting.
+Moves require any-event tracking (DECSET 1003).
+Drags require button-event tracking (DECSET 1002) or any-event tracking.
+Unsupported gestures reject without sending a partial press.
+A rejected gesture does not close the session.
+
 ## Vitest Matchers And Failure Evidence
 
 Standard `toMatchSnapshot()` and `toMatchInlineSnapshot()` remain the simplest snapshot format because visible text is reviewable in source control. A screen-aware assertion writes configured artifacts on failure:
@@ -100,3 +127,18 @@ Enable a recording with `record: true` or `record: "on-failure"`; a test may exp
 await session.resize({ cols: 120, rows: 40 })
 await session.saveRecording("artifacts/navigation.terma")
 ```
+
+For structured pointer capture, launch with both `record` and `recordPointer: true`:
+
+```ts
+await using session = await terminal.launch({
+  command: ["/absolute/path/to/my-terminal-app"],
+  record: true,
+  recordPointer: true,
+})
+await session.mouse.click(2, 3)
+await session.saveRecording("artifacts/pointer.terma")
+```
+
+`recordPointer: true` selects recording format v2 and requires a recording path or temporary recording.
+Without this option, recordings keep format v1.

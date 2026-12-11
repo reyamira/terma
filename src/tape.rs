@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
-use terma::{session, shot};
+use terma::{mouse, session, shot};
 
 use super::session_input;
 
@@ -760,7 +760,7 @@ fn execute_step(
                 &tape.name,
                 None,
                 None,
-                super::mouse_click_events(*x, *y, button),
+                mouse::click(*x, *y, button),
                 Duration::ZERO,
             )?;
             *pointer_position = Some((*x, *y));
@@ -772,7 +772,7 @@ fn execute_step(
                 &tape.name,
                 None,
                 None,
-                super::motion_events(*pointer_position, *to, *steps).collect(),
+                mouse::motion(*pointer_position, *to, *steps).collect(),
                 *pace,
             )?;
             *pointer_position = Some(*to);
@@ -788,7 +788,7 @@ fn execute_step(
                 &tape.name,
                 None,
                 None,
-                super::mouse_drag_events(*from, *to, *steps),
+                mouse::drag(*from, *to, *steps),
                 *pace,
             )?;
             *pointer_position = Some(*to);
@@ -1321,8 +1321,8 @@ fn motion_options(
     mut option: usize,
     command: &str,
 ) -> Result<(u16, Duration)> {
-    let mut steps = 10;
-    let mut pace = Duration::from_millis(8);
+    let mut steps = mouse::DEFAULT_STEPS;
+    let mut pace = Duration::from_millis(mouse::DEFAULT_PACE_MS);
     let mut saw_steps = false;
     let mut saw_pace = false;
     while option < tokens.len() {
@@ -1337,13 +1337,14 @@ fn motion_options(
                     &tokens[option + 1],
                     &format!("{} steps", command.to_ascii_lowercase()),
                 )?;
-                if !(1..=1000).contains(&steps) {
+                if !(1..=mouse::MAX_STEPS).contains(&steps) {
                     return line_error(
                         source,
                         line,
                         format!(
-                            "{} Steps must be between 1 and 1000",
-                            command.to_ascii_lowercase()
+                            "{} Steps must be between 1 and {}",
+                            command.to_ascii_lowercase(),
+                            mouse::MAX_STEPS
                         ),
                     );
                 }

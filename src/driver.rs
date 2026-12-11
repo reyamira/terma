@@ -97,6 +97,7 @@ enum Method {
     Launch(LaunchParams),
     Status,
     Send(SendParams),
+    Mouse(crate::mouse::Gesture),
     WaitForText(WaitForTextParams),
     WaitForIdle(WaitForIdleParams),
     WaitForExit(WaitForExitParams),
@@ -114,6 +115,8 @@ struct LaunchParams {
     command: Vec<String>,
     cwd: Option<PathBuf>,
     record: Option<PathBuf>,
+    #[serde(default)]
+    record_pointer: bool,
     cols: Option<u16>,
     rows: Option<u16>,
     cell_width: Option<u16>,
@@ -364,6 +367,9 @@ fn dispatch(sessions: &mut HashMap<String, ManagedSession>, request: Request) ->
             if sessions.contains_key(session_id) {
                 bail!("driver session {session_id:?} already exists");
             }
+            if params.record_pointer && params.record.is_none() {
+                bail!("recordPointer requires a recording path in record");
+            }
             let options = options(&params);
             sessions.insert(
                 session_id.to_owned(),
@@ -377,6 +383,13 @@ fn dispatch(sessions: &mut HashMap<String, ManagedSession>, request: Request) ->
             let input = input_bytes(params.input, params.pace_ms > 0)?;
             session(sessions, &request.session_id)?.call(move |session| {
                 session.send_all(&input, Duration::from_millis(params.pace_ms))?;
+                Ok(Value::Null)
+            })
+        }
+        Method::Mouse(gesture) => {
+            let (input, pace) = gesture.into_input()?;
+            session(sessions, &request.session_id)?.call(move |session| {
+                session.send_mouse_input_all(&input, pace)?;
                 Ok(Value::Null)
             })
         }
@@ -505,6 +518,7 @@ fn options(params: &LaunchParams) -> Options {
     };
     options.env.extend(params.env.clone());
     options.inherit_env = params.inherit_env;
+    options.pointer_recording = params.record_pointer;
     options
 }
 
@@ -611,6 +625,12 @@ mod tests {
             "\n",
             r#"{"id":2,"method":"waitForText","sessionId":"app","params":{"text":"ready","timeoutMs":2000}}"#,
             "\n",
+            r#"{"id":81,"method":"mouse","sessionId":"app","params":{"type":"click","x":20,"y":0}}"#,
+            "\n",
+            r#"{"id":82,"method":"mouse","sessionId":"app","params":{"type":"drag","fromX":0,"fromY":0,"toX":1,"toY":1,"steps":0}}"#,
+            "\n",
+            r#"{"id":83,"method":"mouse","sessionId":"app","params":{"type":"move","x":-1,"y":0}}"#,
+            "\n",
             r#"{"id":3,"method":"send","sessionId":"app","params":{"input":[{"type":"text","value":"hello"},{"type":"key","value":"enter"}]}}"#,
             "\n",
             r#"{"id":4,"method":"waitForText","sessionId":"app","params":{"text":"got:hello","timeoutMs":2000}}"#,
@@ -636,14 +656,23 @@ mod tests {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(messages[0]["protocolVersion"], PROTOCOL_VERSION);
-        assert_eq!(messages[5]["result"]["reason"], "idle");
-        assert!(messages[5]["result"]["shot"]["frame"]["cells"].is_array());
+        for (index, id, code) in [
+            (3, 81, "REQUEST_FAILED"),
+            (4, 82, "REQUEST_FAILED"),
+            (5, 83, "INVALID_REQUEST"),
+        ] {
+            assert_eq!(messages[index]["id"], id);
+            assert_eq!(messages[index]["error"]["code"], code);
+        }
+        assert_eq!(messages[6]["type"], "response");
+        assert_eq!(messages[8]["result"]["reason"], "idle");
+        assert!(messages[8]["result"]["shot"]["frame"]["cells"].is_array());
         assert_eq!(
-            messages[5]["result"]["shot"]["text"],
+            messages[8]["result"]["shot"]["text"],
             "readyhello\n\ngot:hello"
         );
-        assert!(messages[5]["result"]["shot"]["ansi"].is_array());
-        assert_eq!(messages[7]["result"], Value::Null);
+        assert!(messages[8]["result"]["shot"]["ansi"].is_array());
+        assert_eq!(messages[10]["result"], Value::Null);
     }
 
     #[cfg(unix)]
@@ -759,6 +788,36 @@ mod tests {
         let error = serde_json::from_str::<Value>(messages.lines().nth(1).unwrap()).unwrap();
 
         assert_eq!(error["id"], 41);
+    }
+
+    #[test]
+    fn pointer_recording_requires_a_recording_path() {
+        let requests = concat!(
+            r#"{"id":41,"method":"launch","sessionId":"app","params":{"command":[],"recordPointer":true}}"#,
+            "\n",
+            r#"{"id":42,"method":"shutdown"}"#,
+            "\n"
+        );
+        let mut output = Vec::new();
+        serve(
+            BufReader::new(Cursor::new(requests.as_bytes())),
+            &mut output,
+        )
+        .unwrap();
+        let messages = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(messages[1]["id"], 41);
+        assert_eq!(messages[1]["error"]["code"], "REQUEST_FAILED");
+        assert_eq!(
+            messages[1]["error"]["message"],
+            "recordPointer requires a recording path in record"
+        );
+        assert_eq!(messages[2]["id"], 42);
+        assert_eq!(messages[2]["type"], "response");
     }
 
     #[cfg(unix)]

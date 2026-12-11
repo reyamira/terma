@@ -46,10 +46,19 @@ named window, or one stable pane.
 | MCP task | Tools |
 | --- | --- |
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
-| Observe and drive | `get_screen`, `save_screen`, `send_input`, `interact`, `resize_session` |
+| Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
 | Arrange | `create_workspace_window`, `select_workspace_window`, `rename_workspace_window`, `move_workspace_window`, `set_workspace_tab_position`, `set_workspace_layout` |
 | Control panes | `focus_workspace_pane`, `move_workspace_pane`, `resize_workspace_pane`, `toggle_workspace_zoom` |
 | End processes | `close_workspace_pane`, `close_workspace_window`, `stop_session` |
+
+For example, call `mouse` with these arguments to right-click in a window without switching to it:
+
+```json
+{"name":"workspace","window":"editor","gesture":{"type":"click","x":12,"y":4,"button":"secondary"}}
+```
+
+Use `pane` instead of `window` for a stable pane ID. Omit both for the current target.
+`mouse` confirms delivery. Use `get_screen` to inspect the result.
 
 Then ask for terminal work in ordinary language:
 
@@ -409,6 +418,9 @@ await session.screen.waitForText("Ready")
 await session.keyboard.press("Enter")
 expect(await session.screen.text()).toMatchSnapshot()
 ```
+
+For mouse-aware applications, use `session.mouse.click(12, 4)`, `session.mouse.move(8, 3)`,
+or `session.mouse.drag(2, 1, 8, 3)`. These methods use zero-based cells, not pixels.
 
 See [docs/typescript-client.md](docs/typescript-client.md) for artifacts, recordings, Vitest matchers, and configuration.
 

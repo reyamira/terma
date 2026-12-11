@@ -80,6 +80,24 @@ struct SendRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+struct MouseRequest {
+    name: String,
+    #[serde(default)]
+    #[schemars(
+        description = "Optional stable workspace window name; cannot be combined with pane"
+    )]
+    window: Option<String>,
+    #[serde(default)]
+    #[schemars(description = "Optional workspace pane id; omit for the active pane")]
+    pane: Option<u32>,
+    #[schemars(
+        description = "Mouse gesture using zero-based, target-local terminal cell coordinates"
+    )]
+    gesture: crate::mouse::Gesture,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
 struct InteractRequest {
     name: String,
     #[serde(default)]
@@ -757,6 +775,19 @@ impl Terma {
     }
 
     #[tool(
+        description = "Send a click, unpressed move, or primary-button drag to a named terminal session"
+    )]
+    async fn mouse(&self, Parameters(request): Parameters<MouseRequest>) -> Result<String, String> {
+        blocking(move || {
+            let (input, pace) = request.gesture.into_input().map_err(format_error)?;
+            session::mouse_to_in(&request.name, request.window, request.pane, input, pace)
+                .map_err(format_error)?;
+            Ok(format!("sent input to {}", request.name))
+        })
+        .await
+    }
+
+    #[tool(
         description = "Send input, optionally wait for visible text, and return the resulting screen"
     )]
     async fn interact(
@@ -1087,6 +1118,7 @@ mod tests {
                 "list_panes",
                 "list_sessions",
                 "list_windows",
+                "mouse",
                 "move_workspace_pane",
                 "move_workspace_window",
                 "rename_workspace_window",
@@ -1106,6 +1138,62 @@ mod tests {
                 schema.get("type").and_then(|value| value.as_str()) == Some("object")
             })
         }));
+    }
+
+    #[tokio::test]
+    async fn rejects_conflicting_mouse_targets() {
+        let request = serde_json::from_value(serde_json::json!({
+            "name": "mouse-target-conflict",
+            "window": "tests",
+            "pane": 3,
+            "gesture": {"type": "move", "x": 0, "y": 0}
+        }))
+        .unwrap();
+        let error = Terma.mouse(Parameters(request)).await.unwrap_err();
+        assert_eq!(
+            error,
+            "window and pane cannot be combined; pane ids are already globally stable"
+        );
+    }
+
+    #[test]
+    fn publishes_targeted_mouse_gestures() {
+        let tools = Terma::tool_router().list_all();
+        let mouse = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == "mouse")
+            .unwrap();
+        let schema = serde_json::to_value(&mouse.input_schema).unwrap();
+        let properties = schema["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 4);
+        for field in ["gesture", "name", "pane", "window"] {
+            assert!(properties.contains_key(field), "missing mouse {field}");
+        }
+        let required = schema["required"].as_array().unwrap();
+        assert_eq!(required.len(), 2);
+        for field in ["gesture", "name"] {
+            assert!(required.iter().any(|value| value == field));
+        }
+
+        let gesture = &properties["gesture"];
+        let gesture = gesture
+            .get("$ref")
+            .and_then(|reference| reference.as_str())
+            .map(|reference| {
+                schema
+                    .pointer(reference.strip_prefix('#').unwrap())
+                    .unwrap()
+            })
+            .unwrap_or(gesture);
+        let variants = gesture["oneOf"].as_array().unwrap();
+        assert_eq!(variants.len(), 3);
+        for gesture_type in ["click", "move", "drag"] {
+            assert!(
+                variants
+                    .iter()
+                    .any(|variant| { variant["properties"]["type"]["const"] == gesture_type })
+            );
+        }
     }
 
     #[test]

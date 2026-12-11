@@ -130,6 +130,7 @@ export type LaunchOptions = {
   command: readonly [string, ...string[]]
   cwd?: string
   record?: string | true | "on-failure"
+  recordPointer?: boolean
   viewport?: Viewport
   host?: "opentui"
   color?: "auto" | "always" | "never"
@@ -367,6 +368,7 @@ export class Terma implements AsyncDisposable {
       command: [...options.command],
       cwd: options.cwd,
       record,
+      recordPointer: options.recordPointer,
       cols: options.viewport?.cols,
       rows: options.viewport?.rows,
       cellWidth: options.viewport?.cellWidth,
@@ -436,6 +438,7 @@ export class Terma implements AsyncDisposable {
 export class Session implements AsyncDisposable {
   readonly screen: Screen
   readonly keyboard: Keyboard
+  readonly mouse: Mouse
   readonly logs: Logs
   readonly transcript: Transcript
   private stopped = false
@@ -449,6 +452,7 @@ export class Session implements AsyncDisposable {
   ) {
     this.screen = new Screen(request, id)
     this.keyboard = new Keyboard(request, id)
+    this.mouse = new Mouse(request, id)
     this.logs = new Logs(request, id)
     this.transcript = new Transcript(request, id)
   }
@@ -644,6 +648,51 @@ export class Keyboard {
   private send(input: InputAtom[], paceMs = 0): Promise<void> {
     return this.request("send", { input, paceMs }, this.sessionId)
   }
+}
+
+export class Mouse {
+  constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
+
+  async click(x: number, y: number, options: { button?: "primary" | "secondary" } = {}): Promise<void> {
+    mouseInteger(x, "x")
+    mouseInteger(y, "y")
+    await this.request("mouse", { type: "click", x, y, button: options.button }, this.sessionId)
+  }
+
+  async move(x: number, y: number): Promise<void> {
+    mouseInteger(x, "x")
+    mouseInteger(y, "y")
+    await this.request("mouse", { type: "move", x, y }, this.sessionId)
+  }
+
+  async drag(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    options: { steps?: number; paceMs?: number } = {},
+  ): Promise<void> {
+    mouseInteger(fromX, "fromX")
+    mouseInteger(fromY, "fromY")
+    mouseInteger(toX, "toX")
+    mouseInteger(toY, "toY")
+    if (options.steps !== undefined) mouseInteger(options.steps, "steps")
+    if (options.paceMs !== undefined) mouseInteger(options.paceMs, "paceMs")
+    await this.request("mouse", {
+      type: "drag",
+      fromX,
+      fromY,
+      toX,
+      toY,
+      steps: options.steps,
+      paceMs: options.paceMs,
+    }, this.sessionId)
+  }
+}
+
+function mouseInteger(value: number, name: string): void {
+  // JSON replaces non-finite numbers with null and cannot preserve unsafe integers.
+  if (!Number.isSafeInteger(value)) throw new RangeError(`${name} must be a safe integer`)
 }
 
 export class Logs {

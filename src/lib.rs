@@ -12,6 +12,8 @@
 pub mod driver;
 pub mod frame;
 pub mod mcp;
+#[doc(hidden)]
+pub mod mouse;
 pub mod recording;
 pub mod render;
 mod runtime;

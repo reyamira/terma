@@ -21,11 +21,11 @@ coordinates are pane-local and exclude composed workspace chrome and borders. Li
 an additive structured daemon mutation: direct sessions validate their current dimensions, while
 workspaces resolve the current selected pane, stable pane ID, or named window's active pane and then
 validate it within the same single-threaded operation. PTY input and structured recording mutation
-occur only after that check. Older daemons return an actionable restart requirement. A click is one
-primary button press and release; a drag is a primary press, interpolated held-button motion, and release.
+occur only after that check. Older daemons return an actionable restart requirement. A click sends
+a primary or secondary press and release. A drag sends a primary press, interpolated held-button motion, and release.
 Ghostty encodes these requests using the target's active mouse tracking and encoding modes.
 The target must enable tracking. Drag motion needs button-event or any-event tracking; unpressed hover needs any-event tracking.
-Direct named sessions may explicitly enable structured pointer recording. That produces recording
+Direct named sessions and embedded driver sessions may explicitly enable structured pointer recording. That produces recording
 version 2 press, move, and release events and exposes the current pointer state to opt-in live SVG or
 PNG rendering. Bare pointer rendering fades after inactivity; persistent rendering retains the last
 position at full opacity while keeping click feedback transient. Neither mode renders before the first
@@ -56,6 +56,11 @@ timeline, including while detached.
 ### Driver
 
 A versioned JSON Lines stdin/stdout adapter over embedded sessions for external agent tooling and the TypeScript test client. A driver process can manage multiple isolated sessions without exposing terminal process details to its client. Its capture response includes the reason capture completed so test clients can distinguish settled screen state from deadline fallback, and can optionally include ANSI or rendered SVG failure evidence.
+
+The driver `mouse` method takes one gesture as its parameters. MCP places the same gesture in the
+`gesture` field alongside the target name and optional window or pane. Both support click, unpressed
+move, and drag. They limit total drag pacing to 30 seconds. The TypeScript client exposes these
+operations on `session.mouse`. Set `recordPointer` with a driver recording path for version 2.
 
 ### Recording
 

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 use crate::frame::{Attributes, Cell, Frame};
@@ -76,7 +77,9 @@ pub enum PointerPhase {
     Release,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum PointerButton {
     #[default]
