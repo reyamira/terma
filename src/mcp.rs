@@ -14,8 +14,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{render, session};
 
-#[derive(Debug, Clone)]
-pub struct Terma;
+mod events;
+
+use events::{
+    EventSubscriptions, NextEvent, NextRequest, SubscribeRequest, Subscribed, UnsubscribeRequest,
+};
+
+#[derive(Clone, Default)]
+pub struct Terma {
+    events: EventSubscriptions,
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SessionName {
@@ -448,6 +456,35 @@ struct ScreenArtifact {
 
 #[tool_router(server_handler)]
 impl Terma {
+    #[tool(
+        description = "Subscribe to live daemon events without terminal text, input, or snapshots. Returns ready with no replay; omit selectors for all panes, including hidden panes"
+    )]
+    async fn subscribe_events(
+        &self,
+        Parameters(request): Parameters<SubscribeRequest>,
+    ) -> Result<Json<Subscribed>, String> {
+        self.events.subscribe(request).await.map(Json)
+    }
+
+    #[tool(
+        description = "Wait for the next event on a subscription. Returns null on timeout without consuming an event. Only one wait per subscription is allowed; closed events and failures remove the subscription"
+    )]
+    async fn next_event(
+        &self,
+        Parameters(request): Parameters<NextRequest>,
+    ) -> Result<Json<NextEvent>, String> {
+        self.events.next(request).await.map(Json)
+    }
+
+    #[tool(description = "Drop an event subscription and cancel any pending next_event call")]
+    async fn unsubscribe_events(
+        &self,
+        Parameters(UnsubscribeRequest { subscription }): Parameters<UnsubscribeRequest>,
+    ) -> Result<String, String> {
+        self.events.unsubscribe(&subscription)?;
+        Ok(format!("unsubscribed {subscription}"))
+    }
+
     #[tool(description = "List running local Terma sessions")]
     async fn list_sessions(&self) -> Result<Json<SessionList>, String> {
         blocking(|| {
@@ -858,7 +895,7 @@ impl Terma {
 }
 
 pub async fn serve() -> anyhow::Result<()> {
-    Terma.serve(stdio()).await?.waiting().await?;
+    Terma::default().serve(stdio()).await?.waiting().await?;
     Ok(())
 }
 
@@ -1121,6 +1158,7 @@ mod tests {
                 "mouse",
                 "move_workspace_pane",
                 "move_workspace_window",
+                "next_event",
                 "rename_workspace_window",
                 "resize_session",
                 "resize_workspace_pane",
@@ -1130,7 +1168,9 @@ mod tests {
                 "set_workspace_layout",
                 "set_workspace_tab_position",
                 "stop_session",
+                "subscribe_events",
                 "toggle_workspace_zoom",
+                "unsubscribe_events",
             ]
         );
         assert!(tools.iter().all(|tool| {
@@ -1149,7 +1189,10 @@ mod tests {
             "gesture": {"type": "move", "x": 0, "y": 0}
         }))
         .unwrap();
-        let error = Terma.mouse(Parameters(request)).await.unwrap_err();
+        let error = Terma::default()
+            .mouse(Parameters(request))
+            .await
+            .unwrap_err();
         assert_eq!(
             error,
             "window and pane cannot be combined; pane ids are already globally stable"
@@ -1194,6 +1237,53 @@ mod tests {
                     .any(|variant| { variant["properties"]["type"]["const"] == gesture_type })
             );
         }
+    }
+
+    #[test]
+    fn publishes_event_subscription_schemas() {
+        let tools = Terma::tool_router().list_all();
+        let subscribe = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == "subscribe_events")
+            .unwrap();
+        let schema = serde_json::to_value(&subscribe.input_schema).unwrap();
+        let properties = schema["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), 3);
+        for field in ["name", "window", "pane"] {
+            assert!(properties.contains_key(field), "missing subscribe {field}");
+        }
+        assert_eq!(schema["required"], serde_json::json!(["name"]));
+        let schema = serde_json::to_value(subscribe.output_schema.as_ref().unwrap()).unwrap();
+        assert!(schema["properties"].get("subscription").is_some());
+        assert!(schema["properties"].get("event").is_some());
+        let event = &schema["$defs"]["Event"]["properties"];
+        for field in ["seq", "kind", "pane", "window", "cols", "rows"] {
+            assert!(event.get(field).is_some(), "missing event {field}");
+        }
+
+        let next = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == "next_event")
+            .unwrap();
+        let schema = serde_json::to_value(&next.input_schema).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["subscription"]));
+        assert_eq!(schema["properties"]["timeoutMs"]["default"], 5_000);
+        assert_eq!(schema["properties"]["timeoutMs"]["maximum"], 30_000);
+        let schema = serde_json::to_value(next.output_schema.as_ref().unwrap()).unwrap();
+        let variants = schema["properties"]["event"]["anyOf"].as_array().unwrap();
+        assert!(variants.iter().any(|variant| variant["type"] == "null"));
+        assert_eq!(
+            serde_json::to_value(NextEvent { event: None }).unwrap(),
+            serde_json::json!({"event": null})
+        );
+
+        let unsubscribe = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == "unsubscribe_events")
+            .unwrap();
+        let schema = serde_json::to_value(&unsubscribe.input_schema).unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["subscription"]));
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
     }
 
     #[test]

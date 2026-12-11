@@ -2,11 +2,13 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -45,7 +47,15 @@ impl NamedSession {
 
 impl Drop for NamedSession {
     fn drop(&mut self) {
-        let _ = self.command().args(["stop", self.name]).output();
+        if let Ok(child) = self
+            .command()
+            .args(["stop", self.name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = BoundedChild(child).wait_until(Instant::now() + Duration::from_secs(2));
+        }
         let _ = fs::remove_dir_all(&self.runtime);
     }
 }
@@ -55,6 +65,210 @@ fn assert_success(output: &Output) {
         output.status.success(),
         "command failed: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+struct BoundedChild(Child);
+
+impl BoundedChild {
+    fn wait_until(&mut self, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+        let pid = self.0.id();
+        let (finished, completion) = std::sync::mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let result = loop {
+                let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+                // Leave reaping to Child so its cached exit status stays authoritative.
+                let result = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        pid as libc::id_t,
+                        status.as_mut_ptr(),
+                        libc::WEXITED | libc::WNOWAIT,
+                    )
+                };
+                if result == 0 {
+                    break Ok(());
+                }
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    break Err(error);
+                }
+            };
+            let _ = finished.send(result);
+        });
+        match completion.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(result) => {
+                result?;
+                self.0.wait().map(Some)
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    }
+}
+
+impl Drop for BoundedChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn next_session_event(
+    output: &mut ChildStdout,
+    deadline: Instant,
+    sequence: &mut u64,
+) -> serde_json::Value {
+    let mut line = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "event stream exceeded its deadline");
+        let mut descriptor = libc::pollfd {
+            fd: output.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = (remaining.as_millis() + 1).min(i32::MAX as u128) as i32;
+        let ready = unsafe { libc::poll(&mut descriptor, 1, timeout) };
+        if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        assert!(
+            ready > 0,
+            "event stream did not produce a complete JSON line"
+        );
+        let mut byte = [0];
+        output
+            .read_exact(&mut byte)
+            .expect("event stream ended before closed");
+        if byte[0] == b'\n' {
+            break;
+        }
+        line.push(byte[0]);
+        assert!(line.len() < 4096, "unexpectedly large event");
+    }
+    let event: serde_json::Value = serde_json::from_slice(&line).expect("event must be JSON");
+    assert_eq!(event["seq"].as_u64(), Some(*sequence), "{event}");
+    *sequence += 1;
+    for key in event.as_object().expect("event must be an object").keys() {
+        assert!(
+            matches!(
+                key.as_str(),
+                "seq" | "kind" | "pane" | "window" | "cols" | "rows"
+            ),
+            "unexpected event data: {event}"
+        );
+    }
+    event
+}
+
+#[test]
+fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
+    let session = NamedSession::new("events", "events-test");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let control = |args: &[&str]| {
+        let mut child = BoundedChild(
+            session
+                .command()
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(
+            child
+                .wait_until(deadline)
+                .expect("wait for control")
+                .expect("control command exceeded its deadline")
+                .success(),
+            "control failed: {args:?}"
+        );
+    };
+    control(&[
+        "start",
+        session.name,
+        "--",
+        "/bin/sh",
+        "-c",
+        "stty -echo; printf READY; while IFS= read -r line; do printf 'OUTPUT:%s\\007\\n' \"$line\"; done",
+    ]);
+    control(&["wait", session.name, "READY", "--timeout", "1500"]);
+
+    let subscribe = |selector: &[&str]| {
+        let mut child = BoundedChild(
+            session
+                .command()
+                .args(["events", session.name])
+                .args(selector)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let output = child.0.stdout.take().unwrap();
+        (child, output)
+    };
+    let (mut subscriber, mut output) = subscribe(&["--pane", "0"]);
+    let mut sequence = 0;
+    assert_eq!(
+        next_session_event(&mut output, deadline, &mut sequence)["kind"],
+        "ready"
+    );
+
+    control(&["status", session.name, "--json"]);
+    control(&["resize", session.name, "--cols", "82", "--rows", "25"]);
+    control(&["send", session.name, "text:live-event", "enter"]);
+    let (mut saw_output, mut saw_bell, mut saw_resize) = (false, false, false);
+    while !(saw_output && saw_bell && saw_resize) {
+        let event = next_session_event(&mut output, deadline, &mut sequence);
+        match event["kind"].as_str().unwrap() {
+            "output" => {
+                assert_eq!(event["pane"], 0);
+                saw_output = true;
+            }
+            "bell" => {
+                assert_eq!(event["pane"], 0);
+                saw_bell = true;
+            }
+            "resize" => {
+                assert_eq!(event["cols"], 82);
+                assert_eq!(event["rows"], 25);
+                saw_resize = true;
+            }
+            kind => panic!("unexpected live event: {kind}"),
+        }
+    }
+
+    let (mut broken_subscriber, mut broken_output) = subscribe(&[]);
+    let mut broken_sequence = 0;
+    assert_eq!(
+        next_session_event(&mut broken_output, deadline, &mut broken_sequence)["kind"],
+        "ready"
+    );
+    drop(broken_output);
+    control(&["resize", session.name, "--cols", "83", "--rows", "26"]);
+    assert!(
+        broken_subscriber
+            .wait_until(deadline)
+            .unwrap()
+            .expect("broken-pipe subscriber did not exit")
+            .success()
+    );
+
+    control(&["stop", session.name]);
+    loop {
+        let event = next_session_event(&mut output, deadline, &mut sequence);
+        if event["kind"] == "closed" {
+            break;
+        }
+    }
+    assert!(
+        subscriber
+            .wait_until(deadline)
+            .unwrap()
+            .expect("closed subscriber did not exit")
+            .success()
     );
 }
 

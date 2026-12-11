@@ -16,6 +16,8 @@ use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod events;
+
 pub use crate::workspace::{ActivityKind, WorkspaceContext};
 pub use crate::workspace::{Direction as PaneDirection, PaneStatus, TabPosition, WindowStatus};
 
@@ -32,7 +34,8 @@ const SEMANTIC_PROTOCOL_VERSION: u8 = 6;
 const POINTER_PROTOCOL_VERSION: u8 = 7;
 const POINTER_BUTTON_PROTOCOL_VERSION: u8 = 8;
 const MOUSE_INPUT_PROTOCOL_VERSION: u8 = 10;
-const CURRENT_PROTOCOL_VERSION: u8 = MOUSE_INPUT_PROTOCOL_VERSION;
+const EVENTS_PROTOCOL_VERSION: u8 = 11;
+const CURRENT_PROTOCOL_VERSION: u8 = EVENTS_PROTOCOL_VERSION;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
 fn attachment_rejection(name: &str, error: &str) -> anyhow::Error {
@@ -1065,6 +1068,10 @@ impl Drop for Session {
 enum Request {
     Ping,
     Status,
+    Subscribe {
+        window: Option<String>,
+        pane: Option<u32>,
+    },
     Wait {
         text: String,
         timeout_ms: u64,
@@ -1231,6 +1238,7 @@ enum ProtocolCapability {
     Pointer,
     PointerButton,
     MouseInput,
+    Events,
 }
 
 impl ProtocolCapability {
@@ -1245,6 +1253,7 @@ impl ProtocolCapability {
             Self::Pointer => POINTER_PROTOCOL_VERSION,
             Self::PointerButton => POINTER_BUTTON_PROTOCOL_VERSION,
             Self::MouseInput => MOUSE_INPUT_PROTOCOL_VERSION,
+            Self::Events => EVENTS_PROTOCOL_VERSION,
         }
     }
 
@@ -1277,6 +1286,9 @@ impl ProtocolCapability {
             Self::MouseInput => {
                 "running session predates negotiated mouse input; restart it with the current terma"
             }
+            Self::Events => {
+                "running session predates event subscriptions; restart it with the current terma"
+            }
         }
     }
 
@@ -1297,6 +1309,7 @@ struct RequestRequirements {
 impl Request {
     fn requirements(&self) -> RequestRequirements {
         let capability = match self {
+            Self::Subscribe { .. } => ProtocolCapability::Events,
             Self::Layout { command, .. } | Self::WindowLayout { command, .. }
                 if !command.is_empty() =>
             {
@@ -2101,6 +2114,7 @@ mod implementation {
 
     use anyhow::{Context, Result, bail};
 
+    use super::events::{Hub, Source};
     use super::{
         ATTACHED_TERMINAL_ERROR, NamedSessionStatus, ProtocolCapability, PruneKind, Request,
         Response, SemanticSnapshotResult, Session, SessionState, TabPosition, UnavailableReason,
@@ -2895,15 +2909,22 @@ mod implementation {
                 tab_position,
             )?;
             let mut terminal = WorkspaceTerminal::detached();
+            let mut events = Hub::default();
             let mut active_until = Instant::now();
             let run_result = (|| {
                 'workspace: loop {
                     let running = terminal.tick(&mut workspace)?;
+                    events.publish(&workspace);
                     for _ in 0..MAX_CONTROL_REQUESTS_PER_TICK {
                         match listener.accept() {
                             Ok((stream, _)) => {
-                                let finished =
-                                    handle_workspace(stream, &mut workspace, &mut terminal)?;
+                                let finished = handle_workspace(
+                                    stream,
+                                    &mut workspace,
+                                    &mut terminal,
+                                    &mut events,
+                                )?;
+                                events.publish(&workspace);
                                 active_until = Instant::now() + DETACHED_WORKSPACE_ACTIVE;
                                 if finished {
                                     break 'workspace;
@@ -2925,6 +2946,7 @@ mod implementation {
                     };
                     wait_for_request(&listener, timeout)?;
                 }
+                events.close();
                 Ok(())
             })();
             let stop_result = workspace.try_stop();
@@ -3121,10 +3143,18 @@ mod implementation {
             }
         };
         let serve_started = Instant::now();
+        let mut events = Hub::default();
         loop {
             // Keep parsing and recording output even when no control request is in flight.
             let phase_started = Instant::now();
             session.consume_batch()?;
+            if events.has_subscribers() {
+                let exited = session.is_exited()?;
+                events.publish(session);
+                if exited {
+                    events.close();
+                }
+            }
             if phase_started.elapsed() > Duration::from_millis(50) {
                 log(format!(
                     "TIMING serve consume at={:.0}ms took={:.0}ms",
@@ -3135,13 +3165,15 @@ mod implementation {
             match listener.accept() {
                 Ok((stream, _)) => {
                     let handle_started = Instant::now();
-                    let stopped = handle(stream, session)?;
+                    let stopped = handle(stream, session, &mut events)?;
                     log(format!(
                         "TIMING serve handle at={:.0}ms took={:.0}ms",
                         serve_started.elapsed().as_secs_f64() * 1_000.0,
                         handle_started.elapsed().as_secs_f64() * 1_000.0,
                     ));
                     if stopped {
+                        events.publish(session);
+                        events.close();
                         return Ok(());
                     }
                 }
@@ -3153,8 +3185,8 @@ mod implementation {
         }
     }
 
-    fn handle(mut stream: UnixStream, session: &mut Session) -> Result<bool> {
-        handle_control(&mut stream, "session", |request| {
+    fn handle(stream: UnixStream, session: &mut Session, events: &mut Hub) -> Result<bool> {
+        handle_control(stream, "session", events, session, |session, request| {
             let stop = matches!(request, Request::Stop);
             let response = respond(session, request)
                 .unwrap_or_else(|error| Response::error(format!("{error:#}")));
@@ -3163,23 +3195,32 @@ mod implementation {
     }
 
     fn handle_workspace(
-        mut stream: UnixStream,
+        stream: UnixStream,
         workspace: &mut Workspace,
         terminal: &mut WorkspaceTerminal,
+        events: &mut Hub,
     ) -> Result<bool> {
-        handle_control(&mut stream, "workspace", |request| {
-            let stop = matches!(request, Request::Stop);
-            let response = respond_workspace(workspace, request, terminal)
-                .unwrap_or_else(|error| Response::error(format!("{error:#}")));
-            let finished = response.error.is_none() && (stop || workspace.is_empty());
-            (response, finished)
-        })
+        handle_control(
+            stream,
+            "workspace",
+            events,
+            workspace,
+            |workspace, request| {
+                let stop = matches!(request, Request::Stop);
+                let response = respond_workspace(workspace, request, terminal)
+                    .unwrap_or_else(|error| Response::error(format!("{error:#}")));
+                let finished = response.error.is_none() && (stop || workspace.is_empty());
+                (response, finished)
+            },
+        )
     }
 
-    fn handle_control(
-        stream: &mut UnixStream,
+    fn handle_control<S: Source>(
+        mut stream: UnixStream,
         subject: &str,
-        mut dispatch: impl FnMut(Request) -> (Response, bool),
+        events: &mut Hub,
+        source: &mut S,
+        dispatch: impl FnOnce(&mut S, Request) -> (Response, bool),
     ) -> Result<bool> {
         let timing = std::env::var_os("TERMA_SERVE_TIMING").map(PathBuf::from);
         let log = |line: String| {
@@ -3200,7 +3241,7 @@ mod implementation {
             .set_write_timeout(Some(CONTROL_TIMEOUT))
             .with_context(|| format!("set {subject} response timeout"))?;
         let mut bytes = Vec::new();
-        let response = match Read::by_ref(stream)
+        let response = match Read::by_ref(&mut stream)
             .take(MAX_REQUEST_BYTES + 1)
             .read_to_end(&mut bytes)
         {
@@ -3208,19 +3249,25 @@ mod implementation {
                 Response::error(format!("{subject} request exceeds 1 MiB"))
             }
             Ok(_) => match serde_json::from_slice::<Request>(&bytes) {
+                Ok(Request::Subscribe { window, pane }) => {
+                    if let Err(error) = events.subscribe(&stream, source, window, pane) {
+                        let _ = write_response(&mut stream, &Response::error(format!("{error:#}")));
+                    }
+                    return Ok(false);
+                }
                 Ok(request) => {
                     log(format!(
                         "TIMING control read={:.0}ms",
                         handle_started.elapsed().as_secs_f64() * 1_000.0
                     ));
                     let dispatch_started = Instant::now();
-                    let (response, finished) = dispatch(request);
+                    let (response, finished) = dispatch(source, request);
                     log(format!(
                         "TIMING control dispatch={:.0}ms",
                         dispatch_started.elapsed().as_secs_f64() * 1_000.0
                     ));
                     let write_started = Instant::now();
-                    let written = write_response(stream, &response).is_ok();
+                    let written = write_response(&mut stream, &response).is_ok();
                     log(format!(
                         "TIMING control write={:.0}ms",
                         write_started.elapsed().as_secs_f64() * 1_000.0
@@ -3231,7 +3278,7 @@ mod implementation {
             },
             Err(error) => Response::error(format!("failed to read {subject} request: {error}")),
         };
-        let _ = write_response(stream, &response);
+        let _ = write_response(&mut stream, &response);
         Ok(false)
     }
 
@@ -3245,6 +3292,7 @@ mod implementation {
         let mut response = Response::default();
         match request {
             Request::Ping => {}
+            Request::Subscribe { .. } => unreachable!("handled by the streaming transport"),
             Request::Status => response.status = Some(session.status()?),
             Request::Send {
                 input,
@@ -3392,6 +3440,7 @@ mod implementation {
         let mut response = Response::default();
         match request {
             Request::Ping => {}
+            Request::Subscribe { .. } => unreachable!("handled by the streaming transport"),
             Request::Status => response.status = Some(workspace.status()?),
             Request::Send {
                 input,
@@ -4319,9 +4368,23 @@ mod tests {
                 .to_string()
                 .contains("restart it with the current terma")
         );
+        let before_events = Response {
+            protocol_version: MOUSE_INPUT_PROTOCOL_VERSION,
+            ..Response::default()
+        };
+        ProtocolCapability::MouseInput
+            .require(&before_events)
+            .unwrap();
+        assert!(
+            ProtocolCapability::Events
+                .require(&before_events)
+                .unwrap_err()
+                .to_string()
+                .contains("restart it")
+        );
         assert_eq!(
             Response::default().protocol_version,
-            MOUSE_INPUT_PROTOCOL_VERSION
+            EVENTS_PROTOCOL_VERSION
         );
     }
 

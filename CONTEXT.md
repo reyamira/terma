@@ -32,6 +32,34 @@ position at full opacity while keeping click feedback transient. Neither mode re
 event. Secondary clicks add an optional button field to their version 2 structured events; primary
 events keep the earlier representation. Default direct and composed-workspace recordings remain version 1.
 
+### Event Subscription
+
+A daemon push stream reports activity without polling or exposing terminal text, input, or screen snapshots.
+The first event is `ready` with `seq: 0`; later sequence numbers are consecutive within each subscription.
+There is no replay. Event fields are `seq`, `kind`, and optional `pane`, `window`, `cols`, and `rows`.
+Kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+`output` combines PTY activity within a daemon loop.
+`layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
+`exit` means application exit; `removed` means a pane was lost.
+`closed` ends a subscription after session stop, direct application exit, or loss of its scoped target.
+
+Unscoped subscriptions include every pane, including hidden panes.
+A window selector matches an exact name, binds its stable identity, and follows renames.
+A pane selector follows its global stable ID across moves. Window and pane selectors are mutually exclusive.
+Direct sessions accept no selector or pane 0.
+Each daemon supports 64 independent subscribers. Slow subscribers disconnect rather than silently lose events.
+Unexpected EOF and other stream failures are errors.
+
+The CLI `terma events NAME [--window WINDOW | --pane ID]` emits JSON Lines only.
+It emits `ready` first and exits on `closed`. Ctrl+C unsubscribes without stopping the session.
+MCP `subscribe_events {name, window?, pane?}` returns `{subscription: string, event: Event}` with `ready`.
+`next_event {subscription, timeoutMs?}` returns `{event: Event | null}`; its timeout defaults to 5000 milliseconds, with a 30000 maximum.
+`null` means timeout, not stream closure. `unsubscribe_events {subscription}` ends the subscription.
+IDs belong to one MCP process, with one outstanding read per subscription.
+
+Subscribe before actions and wait for `ready`. Read screens as needed; activity does not prove a visible result.
+After disconnect, reconnect and refresh session, workspace, and screen state. Events do not recover missed state.
+
 ### Workspace
 
 A persistent daemon containing ordered named windows. Each window owns embedded sessions, called

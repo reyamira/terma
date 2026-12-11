@@ -55,6 +55,56 @@ let semantics = session.semantic_snapshot(Duration::from_secs(1))?;
 No connected provider returns `terma-semantic-snapshot-v1` with an empty `nodes` array. See
 [semantic-protocol.md](semantic-protocol.md) for the application-side wire contract.
 
+## Named Session Events
+
+`terma::session::events` provides asynchronous daemon push subscriptions, without polling or embedded-session changes.
+
+```rust
+use terma::session::events::{self, EventKind};
+
+let (mut subscription, ready) = events::subscribe("demo", None, None).await?;
+assert_eq!(ready.kind, EventKind::Ready);
+loop {
+    let event = subscription.next_event().await?;
+    if event.kind == EventKind::Closed {
+        break;
+    }
+}
+```
+
+`subscribe(name: &str, window: Option<String>, pane: Option<u32>)` returns `anyhow::Result<(Subscription, Event)>`.
+`Subscription` is `Send`. Its asynchronous `next_event(&mut self)` returns `anyhow::Result<Event>` and is cancellation-safe.
+Callers can use `tokio::time::timeout` without losing a partially received event. Drop the subscription to unsubscribe.
+
+Subscribe before actions and wait for the returned `ready` event before sending input through another client.
+`ready` has `seq: 0`, with consecutive sequence numbers afterward. Subscriptions do not replay earlier activity.
+`Event` implements `Debug`, `Serialize`, `Deserialize`, and `rmcp::schemars::JsonSchema`.
+Its fields are `seq: u64`, `kind: EventKind`, and optional `pane: u32`, `window: String`, `cols: u16`, and `rows: u16`.
+`EventKind` supports equality and serializes as lowercase:
+`ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+
+`output` reports PTY activity, combined within a daemon loop.
+`layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
+`exit` reports application exit; `removed` reports a lost pane.
+`closed` ends the stream after session stop, direct application exit, or loss of its scoped target.
+Unexpected EOF and other stream failures return errors.
+Events contain no terminal text, input, or screen snapshots. Read screens separately when needed.
+
+With both selectors absent, subscriptions include all panes, including hidden panes.
+An exact window name binds its stable identity and follows renames.
+A pane ID follows the pane across window moves. Window and pane selectors are mutually exclusive.
+Direct sessions permit no selector or pane 0.
+Each daemon supports 64 independent subscribers and disconnects slow subscribers instead of silently dropping events.
+After disconnect, reconnect and refresh session, workspace, and screen state.
+
+The CLI exposes this stream as `terma events NAME [--window WINDOW | --pane ID]`, with JSON Lines only.
+It emits `ready` first, exits on `closed`, and unsubscribes on Ctrl+C.
+MCP exposes `subscribe_events {name, window?, pane?}`, returning `{subscription: string, event: Event}` with `ready`.
+`next_event {subscription, timeoutMs?}` returns `{event: Event | null}`.
+Its timeout defaults to 5000 milliseconds and permits at most 30000; `null` means timeout without unsubscribing.
+`unsubscribe_events {subscription}` ends the subscription.
+MCP IDs belong to one server process, with one outstanding read per subscription.
+
 ## Versioned Structured Output
 
 - A `save --format json` capture is a `Frame` object with `version: 1`, described by `schemas/frame-v1.schema.json`.

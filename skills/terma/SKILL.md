@@ -133,6 +133,51 @@ transition needs quiet-output settling.
 `wait` defaults to a five-second maximum and returns as soon as its text appears. Do not pass
 `--timeout 5000`; omit it. Set `--timeout` only when intentionally choosing a different limit.
 
+## Subscribe To Activity
+
+Use daemon push events instead of polling when waiting for activity across a session or workspace.
+
+```bash
+terma events app
+terma events workspace --pane 1
+```
+
+`terma events NAME [--window WINDOW | --pane ID]` emits JSON Lines only.
+Wait for the first `ready` event before performing actions through another command or client.
+The command exits on `closed`. Press Ctrl+C to unsubscribe without stopping the session.
+Events contain no terminal text, input, or screen snapshots.
+Use `show` or MCP `get_screen` as needed to inspect state; activity alone does not prove a visible result.
+
+Each event has `seq`, `kind`, and optional `pane`, `window`, `cols`, and `rows`.
+Sequence numbers start at 0 for `ready` and continue consecutively within that subscription.
+Kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+`output` combines PTY activity within a daemon loop.
+`layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
+`exit` reports application exit; `removed` reports a lost pane.
+`closed` ends the subscription after session stop, direct application exit, or loss of its scoped target.
+
+Without selectors, events include all panes, including hidden panes.
+Use an exact window name to bind its stable identity and follow renames.
+Use a stable pane ID to follow a pane across window moves.
+Do not combine window and pane selectors. Direct sessions accept no selector or pane 0.
+
+For MCP, use these tools:
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `subscribe_events` | `{name, window?, pane?}` | `{subscription: string, event: Event}` with `ready` |
+| `next_event` | `{subscription, timeoutMs?}` | `{event: Event \| null}` |
+| `unsubscribe_events` | `{subscription}` | Ends the subscription |
+
+`next_event` defaults to a 5000-millisecond timeout and permits at most 30000 milliseconds.
+A `null` event means timeout; the subscription remains active.
+Keep subscription IDs within the MCP process that created them.
+Allow only one outstanding read per subscription. Unsubscribe when finished.
+
+Subscriptions provide no replay. Each daemon supports 64 independent subscribers.
+Slow subscribers disconnect instead of silently losing events; unexpected disconnects are errors.
+After disconnect, reconnect and refresh session, workspace, and screen state before further actions.
+
 ## Semantic UI tree
 
 The `show` command takes an option `--format semantic` which returns a semantic tree representing the

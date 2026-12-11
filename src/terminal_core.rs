@@ -36,6 +36,7 @@ pub(crate) struct TerminalCore {
     cells: CellIterator<'static>,
     responses: Rc<RefCell<Vec<u8>>>,
     bells: Rc<CounterCell<u64>>,
+    delivered_bells: CounterCell<u64>,
     cursor_style: CursorVisualStyle,
     cached_frame: Option<Frame>,
     revision: u64,
@@ -81,6 +82,7 @@ impl TerminalCore {
             cells: CellIterator::new().context("create Ghostty cell iterator")?,
             responses,
             bells,
+            delivered_bells: CounterCell::new(0),
             cursor_style: CursorVisualStyle::Block,
             cached_frame: None,
             revision: 0,
@@ -152,7 +154,12 @@ impl TerminalCore {
     }
 
     pub(crate) fn take_bells(&self) -> u64 {
-        self.bells.replace(0)
+        let total = self.bell_count();
+        total - self.delivered_bells.replace(total)
+    }
+
+    pub(crate) fn bell_count(&self) -> u64 {
+        self.bells.get()
     }
 
     pub(crate) fn cursor_style(&self) -> CursorVisualStyle {

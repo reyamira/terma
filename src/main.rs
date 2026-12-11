@@ -27,6 +27,7 @@ Examples:
   terma show demo
   terma show demo --format semantic
   terma save demo --format png --out captures/provider.png
+  terma events demo
   terma logs demo
   terma restart demo
   terma stop demo";
@@ -143,6 +144,22 @@ time; agent controls remain available independently.
 
 Example:
   terma attach workspace";
+
+const EVENTS_HELP: &str = "\
+Events subscribes to live daemon notifications and writes one JSON object per line.
+The first event is ready with sequence 0; later sequence numbers are consecutive.
+There is no replay, terminal text, input, or screen data. Output events report PTY activity.
+The stream ends after closed. A closed output pipe also exits successfully.
+
+Without a selector, events cover every pane, including hidden workspace panes.
+Use --window for an exact window name; the subscription follows that window after renaming.
+Use --pane for a stable pane ID; the subscription follows that pane across window moves.
+Direct sessions accept no selector or --pane 0.
+
+Examples:
+  terma events demo
+  terma events workspace --window editor
+  terma events workspace --pane 2";
 
 const SEND_HELP: &str = "\
 Send ordered input to a live session. Text uses `text:<value>`; named keys include `enter`,
@@ -276,6 +293,9 @@ enum Command {
     Attach(AttachArgs),
     /// Wait until a named session includes visible text.
     Wait(WaitArgs),
+    /// Stream live session notifications as JSON Lines.
+    #[command(after_help = EVENTS_HELP)]
+    Events(EventsArgs),
     /// Send ordered input to a named session.
     #[command(after_help = SEND_HELP)]
     Send(SendArgs),
@@ -594,6 +614,18 @@ struct WaitArgs {
     /// Maximum time to wait before returning an error.
     #[arg(long, default_value_t = 5000, value_name = "MS")]
     timeout: u64,
+}
+
+#[derive(Args)]
+struct EventsArgs {
+    /// Name of a running session.
+    name: String,
+    /// Follow one exact workspace window, including its hidden panes.
+    #[arg(long, conflicts_with = "pane", value_name = "WINDOW")]
+    window: Option<String>,
+    /// Follow one stable pane ID across window moves.
+    #[arg(long, value_name = "ID")]
+    pane: Option<u32>,
 }
 
 #[derive(Args)]
@@ -1151,6 +1183,7 @@ fn main() -> Result<()> {
                 Duration::from_millis(args.timeout),
             )?;
         }
+        Command::Events(args) => events(args)?,
         Command::Send(args) => send(args)?,
         Command::Click(args) => click(args)?,
         Command::Drag(args) => drag(args)?,
@@ -1532,6 +1565,36 @@ fn capture_timing(args: &SourceArgs, defaults: &shot_engine::Options) -> (Durati
         Duration::from_millis(args.settle_ms.unwrap_or(default_settle)),
         Duration::from_millis(args.deadline_ms.unwrap_or(default_deadline)),
     )
+}
+
+fn events(args: EventsArgs) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let (mut subscription, mut event) =
+                session::events::subscribe(&args.name, args.window, args.pane).await?;
+            let mut output = io::stdout().lock();
+            loop {
+                match write_session_event(&mut output, &event) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+                    Err(error) => return Err(error).context("write session event"),
+                }
+                if event.kind == session::events::EventKind::Closed {
+                    return Ok(());
+                }
+                event = subscription.next_event().await?;
+            }
+        })
+}
+
+fn write_session_event(output: &mut impl Write, event: &session::events::Event) -> io::Result<()> {
+    serde_json::to_writer(&mut *output, event).map_err(|error| {
+        io::Error::new(error.io_error_kind().unwrap_or(io::ErrorKind::Other), error)
+    })?;
+    output.write_all(b"\n")?;
+    output.flush()
 }
 
 fn send(args: SendArgs) -> Result<()> {

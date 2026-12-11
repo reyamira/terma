@@ -458,6 +458,32 @@ impl AppliedLayout {
     }
 }
 
+#[cfg(unix)]
+impl crate::session::events::Source for Workspace {
+    fn visit(
+        &self,
+        mut visit: impl FnMut(PaneId, &Session, Option<crate::session::events::Window<'_>>),
+    ) {
+        for (index, window) in self.windows.iter().enumerate() {
+            let info = crate::session::events::Window {
+                name: &window.name,
+                layout: crate::session::events::Layout {
+                    id: window.id,
+                    index,
+                    selected: window.id == self.active_window,
+                    active: window.active,
+                    zoomed: window.zoomed,
+                    generation: window.frame_generation,
+                    tabs: self.tab_position,
+                },
+            };
+            for pane in &window.panes {
+                visit(pane.id, &pane.session, Some(info));
+            }
+        }
+    }
+}
+
 impl Workspace {
     #[cfg(test)]
     pub(crate) fn start(

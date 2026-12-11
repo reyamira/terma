@@ -47,6 +47,7 @@ named window, or one stable pane.
 | --- | --- |
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
 | Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
+| Watch activity | `subscribe_events`, `next_event`, `unsubscribe_events` |
 | Arrange | `create_workspace_window`, `select_workspace_window`, `rename_workspace_window`, `move_workspace_window`, `set_workspace_tab_position`, `set_workspace_layout` |
 | Control panes | `focus_workspace_pane`, `move_workspace_pane`, `resize_workspace_pane`, `toggle_workspace_zoom` |
 | End processes | `close_workspace_pane`, `close_workspace_window`, `stop_session` |
@@ -162,6 +163,45 @@ terma logs demo --ansi > captures/demo-output.ansi
 ```
 
 Full-screen alternate-screen TUIs do not produce useful logs; read their visible screen with `show`.
+
+## Watch Session Activity
+
+```bash
+terma events demo
+terma events workspace --window editor
+```
+
+`terma events NAME [--window WINDOW | --pane ID]` emits JSON Lines only.
+The first event is `ready`; the command exits on `closed`. Ctrl+C unsubscribes without stopping the session.
+Subscribe before actions, wait for `ready`, then perform actions through another command or client.
+Events contain activity metadata, not terminal text, input, or screen snapshots. Read screens as needed.
+
+Events have `seq`, `kind`, and optional `pane`, `window`, `cols`, and `rows` fields.
+`ready` has sequence 0; subsequent events have consecutive sequence numbers for that subscription.
+Kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+`output` reports PTY activity and can combine activity within a daemon loop.
+`layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
+`exit` reports application exit; `removed` reports a lost pane.
+`closed` ends the subscription after session stop, direct application exit, or loss of its scoped target.
+
+With no selector, events cover all panes, including hidden panes.
+`--window` matches an exact name and binds the window's stable identity, including after renames.
+`--pane` follows a global stable pane ID across moves. The selectors are mutually exclusive.
+Direct sessions accept no selector or `--pane 0`.
+
+MCP uses the same events:
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `subscribe_events` | `{name, window?, pane?}` | `{subscription: string, event: Event}` with `ready` |
+| `next_event` | `{subscription, timeoutMs?}` | `{event: Event \| null}` |
+| `unsubscribe_events` | `{subscription}` | Ends the subscription |
+
+`timeoutMs` defaults to 5000 and permits at most 30000. A timeout returns `null` without ending the subscription.
+Subscription IDs belong to one MCP process. Allow only one outstanding read per subscription.
+Subscriptions receive new events only, without replay. Each daemon permits 64 independent subscribers.
+Slow subscribers disconnect instead of silently losing events; unexpected disconnects are errors.
+After a disconnect, reconnect and refresh session, workspace, and screen state before continuing.
 
 ## Script A Deterministic Demo
 
