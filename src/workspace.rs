@@ -461,10 +461,10 @@ impl AppliedLayout {
 #[cfg(unix)]
 impl crate::session::events::Source for Workspace {
     fn visit(
-        &self,
-        mut visit: impl FnMut(PaneId, &Session, Option<crate::session::events::Window<'_>>),
+        &mut self,
+        mut visit: impl FnMut(PaneId, &mut Session, Option<crate::session::events::Window<'_>>),
     ) {
-        for (index, window) in self.windows.iter().enumerate() {
+        for (index, window) in self.windows.iter_mut().enumerate() {
             let info = crate::session::events::Window {
                 name: &window.name,
                 layout: crate::session::events::Layout {
@@ -477,8 +477,8 @@ impl crate::session::events::Source for Workspace {
                     tabs: self.tab_position,
                 },
             };
-            for pane in &window.panes {
-                visit(pane.id, &pane.session, Some(info));
+            for pane in &mut window.panes {
+                visit(pane.id, &mut pane.session, Some(info));
             }
         }
     }

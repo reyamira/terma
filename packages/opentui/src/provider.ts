@@ -1,8 +1,24 @@
 import { createConnection, type Socket } from "node:net"
 
+const semanticChanges = [
+  "baseline",
+  "added",
+  "removed",
+  "focused",
+  "blurred",
+  "enabled",
+  "disabled",
+  "updated",
+  "completed",
+  "opened",
+] as const
+
+export type SemanticChange = (typeof semanticChanges)[number]
+
 export type Provider = {
   readonly enabled: boolean
   readonly ready: Promise<boolean>
+  notify(change: Exclude<SemanticChange, "baseline">): void
   close(): void
 }
 
@@ -11,10 +27,11 @@ export function provideSemanticSnapshot(options: {
   readonly snapshot: () => unknown | Promise<unknown>
   readonly socketPath?: string
   readonly onError?: (error: unknown) => void
+  readonly observe?: (notify: (...changes: SemanticChange[]) => void) => () => void
 }): Provider {
   if (!options.application.name) throw new TypeError("application.name is required")
   const socketPath = options.socketPath ?? process.env.TERMA_SEMANTIC_SOCKET
-  if (!socketPath) return { enabled: false, ready: Promise.resolve(false), close() {} }
+  if (!socketPath) return { enabled: false, ready: Promise.resolve(false), notify() {}, close() {} }
   const semanticSocketPath = socketPath
 
   let readySettled = false
@@ -23,6 +40,8 @@ export function provideSemanticSnapshot(options: {
   let socket: Socket | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectDelay = 25
+  let notify: (change: SemanticChange) => void = () => {}
+  let stopObservation = () => {}
   let resolveReady!: (value: boolean) => void
   const ready = new Promise<boolean>((resolve) => {
     resolveReady = resolve
@@ -37,9 +56,26 @@ export function provideSemanticSnapshot(options: {
   function connect() {
     let buffer = ""
     let protocolReady = false
+    let watching = false
+    let baselineEstablished = false
+    let baselinePending = false
+    let blocked = false
+    let flushTask: NodeJS.Immediate | undefined
+    let unobserve: (() => void) | undefined
+    const pending = new Set<SemanticChange>()
     const connection = createConnection(semanticSocketPath)
     socket = connection
     connection.setEncoding("utf8")
+    notify = (change) => {
+      if (!semanticChanges.includes(change)) throw new TypeError("Invalid semantic change")
+      if (change === "baseline") throw new TypeError("The provider sends baseline automatically")
+      report(change)
+    }
+    stopObservation = stopWatching
+    connection.on("drain", () => {
+      blocked = false
+      scheduleFlush()
+    })
     const handshakeTimer = setTimeout(
       () => fail(new Error("Terma semantic handshake timed out")),
       5_000,
@@ -51,7 +87,7 @@ export function provideSemanticSnapshot(options: {
         type: "hello",
         protocolVersion: 1,
         application: options.application,
-        capabilities: ["semantic.snapshot"],
+        capabilities: ["semantic.snapshot", "semantic.events"],
       }),
     )
     connection.on("data", (chunk) => {
@@ -70,6 +106,7 @@ export function provideSemanticSnapshot(options: {
     connection.once("error", fail)
     connection.once("close", () => {
       clearTimeout(handshakeTimer)
+      stopWatching()
       if (socket === connection) socket = undefined
       settleReady(false)
       if (!closed && connectedOnce) {
@@ -87,6 +124,15 @@ export function provideSemanticSnapshot(options: {
         reconnectDelay = 25
         clearTimeout(handshakeTimer)
         settleReady(true)
+        return
+      }
+      if (message.type === "semantic.watch" && protocolReady && typeof message.enabled === "boolean") {
+        if (!message.enabled) stopWatching()
+        else if (!watching) {
+          watching = true
+          if (options.observe) unobserve = options.observe(report)
+          else report("baseline")
+        }
         return
       }
       if (message.type !== "semantic.snapshot" || !protocolReady || !Number.isSafeInteger(message.id)) {
@@ -107,6 +153,46 @@ export function provideSemanticSnapshot(options: {
           }),
         )
     }
+    function report(...changes: SemanticChange[]) {
+      if (!watching || connection.destroyed) return
+      for (const change of changes) {
+        if (!semanticChanges.includes(change)) throw new TypeError("Invalid semantic change")
+        if (change === "baseline") {
+          if (!baselineEstablished) baselinePending = true
+          baselineEstablished = true
+        } else pending.add(change)
+      }
+      scheduleFlush()
+    }
+
+    function scheduleFlush() {
+      if (!watching || !baselineEstablished || blocked || flushTask || connection.destroyed) return
+      if (!baselinePending && pending.size === 0) return
+      flushTask = setImmediate(() => {
+        flushTask = undefined
+        if (baselinePending) {
+          baselinePending = false
+          blocked = !connection.write('{"type":"semantic.changed","changes":["baseline"]}\n')
+        }
+        if (!blocked && pending.size > 0) {
+          const changes = [...pending]
+          pending.clear()
+          blocked = !connection.write(`${JSON.stringify({ type: "semantic.changed", changes })}\n`)
+        }
+      })
+      flushTask.unref()
+    }
+
+    function stopWatching() {
+      watching = false
+      clearImmediate(flushTask)
+      flushTask = undefined
+      baselineEstablished = false
+      baselinePending = false
+      pending.clear()
+      unobserve?.()
+      unobserve = undefined
+    }
 
     function send(message: unknown) {
       if (!connection.destroyed) connection.write(`${JSON.stringify(message)}\n`)
@@ -114,6 +200,7 @@ export function provideSemanticSnapshot(options: {
 
     function fail(error: unknown) {
       clearTimeout(handshakeTimer)
+      stopWatching()
       if (!connectedOnce) settleReady(false)
       options.onError?.(error)
       connection.destroy()
@@ -123,9 +210,13 @@ export function provideSemanticSnapshot(options: {
   return {
     enabled: true,
     ready,
+    notify(change) {
+      notify(change)
+    },
     close() {
       closed = true
-      if (reconnectTimer) clearTimeout(reconnectTimer)
+      stopObservation()
+      clearTimeout(reconnectTimer)
       settleReady(false)
       socket?.destroy()
     },

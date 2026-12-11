@@ -1,5 +1,7 @@
 import type { CliRenderer, Renderable } from "@opentui/core"
-import { provideSemanticSnapshot, type Provider } from "./provider.js"
+import { provideSemanticSnapshot, type Provider, type SemanticChange } from "./provider.js"
+
+export type { Provider, SemanticChange } from "./provider.js"
 
 export type InteractableElement = {
   readonly id: string
@@ -84,13 +86,16 @@ export function semanticSnapshot(renderer: CliRenderer): SemanticSnapshot {
       let id = preferred
       for (let suffix = element.num; ids.has(id); suffix++) id = `${preferred}-${suffix}`
       ids.add(id)
+      const renderable = renderables.get(element.num)
       return {
         id,
         role: element.editor ? "textbox" : element.clickable ? "button" : "control",
-        label: label(renderer, renderables.get(element.num), element),
+        label: label(renderer, renderable, element),
         element: element.num,
         focused: element.focused || element.editor,
-        disabled: false,
+        disabled:
+          renderable !== undefined &&
+          (Reflect.get(renderable, "disabled") === true || Reflect.get(renderable, "enabled") === false),
       }
     }),
   }
@@ -131,14 +136,74 @@ export function provideTerma(
     readonly onError?: (error: unknown) => void
   },
 ): Provider {
-  return provideSemanticSnapshot({
+  const provider = provideSemanticSnapshot({
     ...options,
     snapshot: async () => {
       renderer.requestRender()
       await renderer.idle()
       return semanticSnapshot(renderer)
     },
+    observe(notify) {
+      let previous: SemanticSnapshot | undefined
+      let active = true
+      let scheduled = false
+      const afterRender = () => {
+        if (scheduled) return
+        scheduled = true
+        // Hit testing must see the completed native frame, not its pending hit grid.
+        queueMicrotask(() => {
+          scheduled = false
+          if (!active) return
+          const current = semanticSnapshot(renderer)
+          if (previous) notify(...snapshotChanges(previous, current))
+          else notify("baseline")
+          previous = current
+        })
+      }
+      renderer.addPostProcessFn(afterRender)
+      renderer.requestRender()
+      return () => {
+        active = false
+        renderer.removePostProcessFn(afterRender)
+      }
+    },
   })
+  const close = () => {
+    renderer.off("destroy", close)
+    provider.close()
+  }
+  renderer.once("destroy", close)
+  return { ...provider, close }
+}
+
+function snapshotChanges(previous: SemanticSnapshot, current: SemanticSnapshot): SemanticChange[] {
+  const before = new Map(previous.nodes.map((node) => [node.element, node]))
+  const after = new Map(current.nodes.map((node) => [node.element, node]))
+  const changes = new Set<SemanticChange>()
+  for (const node of previous.nodes) {
+    if (!after.has(node.element)) {
+      changes.add("removed")
+      if (node.focused) changes.add("blurred")
+    }
+  }
+  for (const node of current.nodes) {
+    const old = before.get(node.element)
+    if (!old) {
+      changes.add("added")
+      if (node.focused) changes.add("focused")
+      continue
+    }
+    if (node.focused !== old.focused) changes.add(node.focused ? "focused" : "blurred")
+    if (node.disabled !== old.disabled) changes.add(node.disabled ? "disabled" : "enabled")
+    if (node.id !== old.id || node.role !== old.role || node.label !== old.label) changes.add("updated")
+  }
+  if (
+    changes.size === 0 &&
+    previous.nodes.some((node, index) => node.element !== current.nodes[index]?.element)
+  ) {
+    changes.add("updated")
+  }
+  return [...changes]
 }
 
 function label(renderer: CliRenderer, renderable: Renderable | undefined, element: InteractableElement) {

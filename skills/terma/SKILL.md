@@ -140,9 +140,10 @@ Use daemon push events instead of polling when waiting for activity across a ses
 ```bash
 terma events app
 terma events workspace --pane 1
+terma events workspace --semantic --pane 1
 ```
 
-`terma events NAME [--window WINDOW | --pane ID]` emits JSON Lines only.
+`terma events NAME [--semantic] [--window WINDOW | --pane ID]` emits JSON Lines only.
 Wait for the first `ready` event before performing actions through another command or client.
 The command exits on `closed`. Press Ctrl+C to unsubscribe without stopping the session.
 Events contain no terminal text, input, or screen snapshots.
@@ -150,11 +151,19 @@ Use `show` or MCP `get_screen` as needed to inspect state; activity alone does n
 
 Each event has `seq`, `kind`, and optional `pane`, `window`, `cols`, and `rows`.
 Sequence numbers start at 0 for `ready` and continue consecutively within that subscription.
-Kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+Default kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
 `output` combines PTY activity within a daemon loop.
 `layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
 `exit` reports application exit; `removed` reports a lost pane.
 `closed` ends the subscription after session stop, direct application exit, or loss of its scoped target.
+
+Use `--semantic` for only `ready`, `semantic`, `exit`, `removed`, and `closed`, without PTY activity.
+Launch the target with `--host opentui`. UI change notifications require a provider advertising `semantic.events`.
+Each `semantic` event includes a nonempty `changes` array:
+`baseline`, `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, `updated`, `completed`, or `opened`.
+Changes contain no IDs, labels, arbitrary text, or snapshots. The daemon combines distinct changes between turns.
+The provider sends `baseline` when observation starts. Additional listeners join the live stream without replay.
+Use `show --format semantic` to read current structured state after a change.
 
 Without selectors, events include all panes, including hidden panes.
 Use an exact window name to bind its stable identity and follow renames.
@@ -165,7 +174,7 @@ For MCP, use these tools:
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `subscribe_events` | `{name, window?, pane?}` | `{subscription: string, event: Event}` with `ready` |
+| `subscribe_events` | `{name, window?, pane?, semantic?}` | `{subscription: string, event: Event}` with `ready` |
 | `next_event` | `{subscription, timeoutMs?}` | `{event: Event \| null}` |
 | `unsubscribe_events` | `{subscription}` | Ends the subscription |
 
@@ -173,6 +182,8 @@ For MCP, use these tools:
 A `null` event means timeout; the subscription remains active.
 Keep subscription IDs within the MCP process that created them.
 Allow only one outstanding read per subscription. Unsubscribe when finished.
+Set `semantic: true` for the semantic-only stream.
+MCP clients pull queued daemon push events through `next_event`; these are not unsolicited MCP notifications or tasks.
 
 Subscriptions provide no replay. Each daemon supports 64 independent subscribers.
 Slow subscribers disconnect instead of silently losing events; unexpected disconnects are errors.

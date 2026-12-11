@@ -34,7 +34,7 @@ mod implementation {
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::{ErrorKind, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+    use std::os::fd::{FromRawFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -48,11 +48,18 @@ mod implementation {
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
 
+    use crate::session::events::SemanticChange;
+
     const PROTOCOL_VERSION: u8 = 1;
     const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
     const MAX_SESSION_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
     const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
     const HANDSHAKE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+    const MAX_READ_BYTES_PER_PUMP: usize = 64 * 1024;
+    const MAX_MESSAGES_PER_PUMP: usize = 128;
+    const READY: &[u8] = b"{\"type\":\"ready\",\"protocolVersion\":1}\n";
+    const WATCH: &[u8] = b"{\"type\":\"semantic.watch\",\"enabled\":true}\n";
+    const UNWATCH: &[u8] = b"{\"type\":\"semantic.watch\",\"enabled\":false}\n";
     static NEXT_SOCKET_ID: AtomicU64 = AtomicU64::new(0);
 
     pub(crate) struct Host {
@@ -62,6 +69,8 @@ mod implementation {
         connection: Option<Connection>,
         failure: Option<String>,
         recoverable_failure: bool,
+        watching: bool,
+        changes: Vec<SemanticChange>,
     }
 
     struct PendingConnection {
@@ -73,10 +82,25 @@ mod implementation {
     struct Connection {
         stream: UnixStream,
         input: Vec<u8>,
+        input_start: usize,
+        scanned: usize,
+        input_before_request: bool,
+        discard_changes_through: usize,
         application: Application,
         capabilities: BTreeSet<String>,
         next_id: u64,
         pending_id: Option<u64>,
+        reply: Option<SnapshotPoll>,
+        eof: bool,
+        ready: bool,
+        watching: bool,
+        control: Option<ControlWrite>,
+    }
+
+    struct ControlWrite {
+        bytes: &'static [u8],
+        written: usize,
+        deadline: Instant,
     }
 
     #[derive(Deserialize)]
@@ -113,10 +137,66 @@ mod implementation {
     }
 
     #[derive(Deserialize)]
-    #[serde(tag = "type", rename_all = "lowercase")]
+    #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
     enum SnapshotReply {
-        Result { id: u64, value: Value },
-        Error { id: u64, error: SnapshotError },
+        Result {
+            id: u64,
+            value: Value,
+        },
+        Error {
+            id: u64,
+            error: SnapshotError,
+        },
+        #[serde(rename = "semantic.changed")]
+        Changed {
+            changes: ChangeList,
+        },
+    }
+
+    struct ChangeList {
+        values: [SemanticChange; 10],
+        len: usize,
+    }
+
+    impl<'de> Deserialize<'de> for ChangeList {
+        fn deserialize<D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Self, D::Error> {
+            struct Visitor;
+
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = ChangeList;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    formatter.write_str("one to ten semantic change names")
+                }
+
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut sequence: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let mut changes = ChangeList {
+                        values: [SemanticChange::Baseline; 10],
+                        len: 0,
+                    };
+                    while let Some(change) = sequence.next_element::<SemanticChange>()? {
+                        if changes.len == changes.values.len() {
+                            return Err(serde::de::Error::custom("too many semantic changes"));
+                        }
+                        changes.values[changes.len] = change;
+                        changes.len += 1;
+                    }
+                    if changes.len == 0 {
+                        return Err(serde::de::Error::custom(
+                            "semantic changes must not be empty",
+                        ));
+                    }
+                    Ok(changes)
+                }
+            }
+
+            deserializer.deserialize_seq(Visitor)
+        }
     }
 
     #[derive(Deserialize)]
@@ -173,6 +253,8 @@ mod implementation {
                     connection: None,
                     failure: None,
                     recoverable_failure: false,
+                    watching: false,
+                    changes: Vec::new(),
                 });
             }
             bail!("could not allocate a unique application semantic socket")
@@ -182,34 +264,41 @@ mod implementation {
             Some(&self.path)
         }
 
-        pub(crate) fn pump(&mut self) {
-            if let Some(connection) = &self.connection {
-                let mut byte = [0_u8; 1];
-                let read = unsafe {
-                    libc::recv(
-                        connection.stream.as_raw_fd(),
-                        byte.as_mut_ptr().cast(),
-                        byte.len(),
-                        libc::MSG_PEEK,
-                    )
-                };
-                if read == 0 {
-                    self.connection = None;
-                    self.failure = Some("application semantic provider disconnected".to_owned());
-                    self.recoverable_failure = true;
-                } else if read > 0 {
-                    return;
-                } else {
-                    let error = std::io::Error::last_os_error();
-                    if error.kind() == ErrorKind::WouldBlock {
-                        return;
-                    }
-                    self.connection = None;
-                    self.failure = Some(format!("inspect application semantic provider: {error}"));
-                    self.recoverable_failure = true;
+        pub(crate) fn set_watching(&mut self, enabled: bool) {
+            if self.watching == enabled {
+                return;
+            }
+            self.watching = enabled;
+            if !enabled {
+                self.changes.clear();
+                if let Some(connection) = &mut self.connection {
+                    connection.discard_changes_through = connection.input.len();
                 }
             }
-            loop {
+            self.pump();
+        }
+
+        pub(crate) fn take_changes(&mut self) -> Vec<SemanticChange> {
+            std::mem::take(&mut self.changes)
+        }
+
+        pub(crate) fn pump(&mut self) {
+            if let Some(connection) = &mut self.connection {
+                let result = flush_control(connection, self.watching).and_then(|()| {
+                    read_messages(connection, self.watching, &mut self.changes, None)
+                });
+                match result {
+                    Ok(_) if !connection.eof || connection.reply.is_some() => return,
+                    Ok(_) => {
+                        self.failure =
+                            Some("application semantic provider disconnected".to_owned());
+                    }
+                    Err(error) => self.failure = Some(format!("{error:#}")),
+                }
+                self.connection = None;
+                self.recoverable_failure = true;
+            }
+            for _ in 0..16 {
                 match self.listener.accept() {
                     Ok((stream, _)) => {
                         if let Err(error) = stream.set_nonblocking(true) {
@@ -252,6 +341,7 @@ mod implementation {
                 Ok(HandshakeRead::Hello(hello)) => {
                     if let Err(error) = self.finish_handshake(hello) {
                         self.pending = None;
+                        self.connection = None;
                         self.failure = Some(format!("{error:#}"));
                         self.recoverable_failure = false;
                     }
@@ -346,7 +436,9 @@ mod implementation {
         }
 
         fn is_ready(&self) -> bool {
-            self.connection.is_some()
+            self.connection
+                .as_ref()
+                .is_some_and(|connection| connection.ready)
         }
 
         fn failure(&self) -> Option<&str> {
@@ -382,9 +474,36 @@ mod implementation {
                 bail!("application semantic is already in progress");
             }
 
-            let id = connection.next_id;
-            connection.next_id = connection.next_id.wrapping_add(1);
-            let result = start_snapshot(connection, id, deadline);
+            // Consume idle traffic before assigning an id. A partial idle frame cannot
+            // become a reply merely because a request starts later.
+            let result = (|| {
+                loop {
+                    if Instant::now() >= deadline {
+                        bail!("application semantic snapshot timed out");
+                    }
+                    flush_control(connection, self.watching)?;
+                    let drained = read_messages(
+                        connection,
+                        self.watching,
+                        &mut self.changes,
+                        Some(deadline),
+                    )?;
+                    if connection.eof {
+                        bail!("application semantic provider disconnected");
+                    }
+                    if drained && connection.control.is_none() {
+                        break;
+                    }
+                    sleep_until(deadline, Duration::from_millis(1));
+                }
+                connection.input_before_request = connection
+                    .input
+                    .iter()
+                    .any(|byte| !byte.is_ascii_whitespace());
+                let id = connection.next_id;
+                connection.next_id = connection.next_id.wrapping_add(1);
+                start_snapshot(connection, id, deadline)
+            })();
             if let Err(error) = &result {
                 self.failure = Some(error.to_string());
                 self.recoverable_failure = true;
@@ -398,7 +517,7 @@ mod implementation {
                 .connection
                 .as_mut()
                 .context("application semantic provider disconnected")?;
-            let result = poll_snapshot(connection, id, deadline);
+            let result = poll_snapshot(connection, id, deadline, self.watching, &mut self.changes);
             if let Err(error) = &result {
                 self.failure = Some(error.to_string());
                 self.recoverable_failure = true;
@@ -431,22 +550,7 @@ mod implementation {
                 bail!("application semantic capabilities must not be empty");
             }
             let capabilities = hello.capabilities.into_iter().collect::<BTreeSet<_>>();
-            let mut pending = self.pending.take().expect("pending connection exists");
-            pending
-                .stream
-                .set_nonblocking(false)
-                .context("set application semantic connection blocking")?;
-            pending
-                .stream
-                .set_write_timeout(Some(HANDSHAKE_WRITE_TIMEOUT))
-                .context("set application semantic handshake timeout")?;
-            write_json_line(
-                &mut pending.stream,
-                &serde_json::json!({
-                    "type": "ready",
-                    "protocolVersion": PROTOCOL_VERSION
-                }),
-            )?;
+            let pending = self.pending.take().expect("pending connection exists");
             pending
                 .stream
                 .set_nonblocking(true)
@@ -454,13 +558,30 @@ mod implementation {
             self.connection = Some(Connection {
                 stream: pending.stream,
                 input: Vec::new(),
+                input_start: 0,
+                scanned: 0,
+                input_before_request: false,
+                discard_changes_through: 0,
                 application: hello.application,
                 capabilities,
                 next_id: 1,
                 pending_id: None,
+                reply: None,
+                eof: false,
+                ready: false,
+                watching: false,
+                control: Some(ControlWrite {
+                    bytes: READY,
+                    written: 0,
+                    deadline: Instant::now() + HANDSHAKE_WRITE_TIMEOUT,
+                }),
             });
             self.failure = None;
             self.recoverable_failure = false;
+            flush_control(
+                self.connection.as_mut().expect("connection exists"),
+                self.watching,
+            )?;
             Ok(())
         }
     }
@@ -476,7 +597,7 @@ mod implementation {
             bail!("application semantic handshake timed out");
         }
         let mut chunk = [0_u8; 4096];
-        loop {
+        for _ in 0..MAX_READ_BYTES_PER_PUMP / 4096 {
             match pending.stream.read(&mut chunk) {
                 Ok(0) => return Ok(HandshakeRead::Closed),
                 Ok(length) => {
@@ -501,7 +622,11 @@ mod implementation {
                 }
                 Err(error) => return Err(error).context("read application semantic hello"),
             }
+            if pending.accepted_at.elapsed() >= HANDSHAKE_TIMEOUT {
+                bail!("application semantic handshake timed out");
+            }
         }
+        Ok(HandshakeRead::Pending)
     }
 
     fn start_snapshot(connection: &mut Connection, id: u64, deadline: Instant) -> Result<u64> {
@@ -517,82 +642,216 @@ mod implementation {
         Ok(id)
     }
 
+    fn flush_control(connection: &mut Connection, desired: bool) -> Result<()> {
+        // At most ready plus one watch transition, with no blocking writes.
+        for _ in 0..4 {
+            if connection.control.is_none() {
+                if !connection.ready
+                    || !connection.capabilities.contains("semantic.events")
+                    || connection.watching == desired
+                {
+                    return Ok(());
+                }
+                connection.control = Some(ControlWrite {
+                    bytes: if desired { WATCH } else { UNWATCH },
+                    written: 0,
+                    deadline: Instant::now() + HANDSHAKE_WRITE_TIMEOUT,
+                });
+            }
+            let control = connection.control.as_mut().expect("control exists");
+            if Instant::now() >= control.deadline {
+                bail!("timed out writing application semantic control message");
+            }
+            match connection.stream.write(&control.bytes[control.written..]) {
+                Ok(0) => bail!("application disconnected while writing semantic control message"),
+                Ok(length) => control.written += length,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => {
+                    return Err(error).context("write application semantic control message");
+                }
+            }
+            if control.written == control.bytes.len() {
+                if !connection.ready {
+                    connection.ready = true;
+                } else {
+                    connection.watching = control.bytes == WATCH;
+                }
+                connection.control = None;
+            }
+        }
+        Ok(())
+    }
+
+    // Returns true only after reaching WouldBlock or EOF, not after exhausting
+    // the per-turn work budget. Retain partial frames and replies across pumps.
+    fn read_messages(
+        connection: &mut Connection,
+        watching: bool,
+        changes: &mut Vec<SemanticChange>,
+        deadline: Option<Instant>,
+    ) -> Result<bool> {
+        let mut read_bytes = 0;
+        let mut messages = 0;
+        let mut drained = false;
+        let mut chunk = [0_u8; 4096];
+        loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                bail!("application semantic snapshot timed out");
+            }
+            if messages == MAX_MESSAGES_PER_PUMP {
+                break;
+            }
+            if let Some(offset) = connection.input[connection.scanned..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+            {
+                let newline = connection.scanned + offset;
+                if newline + 1 - connection.input_start > MAX_MESSAGE_BYTES {
+                    bail!("application semantic message exceeds {MAX_MESSAGE_BYTES} bytes");
+                }
+                if connection.input[connection.input_start..newline]
+                    .iter()
+                    .all(u8::is_ascii_whitespace)
+                {
+                    connection.input_start = newline + 1;
+                    connection.scanned = newline + 1;
+                    connection.input_before_request = false;
+                    messages += 1;
+                    continue;
+                }
+                let message = serde_json::from_slice::<SnapshotReply>(
+                    &connection.input[connection.input_start..newline],
+                )
+                .context("parse application semantic message")?;
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    bail!("application semantic snapshot timed out");
+                }
+                match message {
+                    SnapshotReply::Changed { changes: incoming } => {
+                        if !connection.capabilities.contains("semantic.events") {
+                            bail!(
+                                "application sent semantic changes without negotiating semantic.events"
+                            );
+                        }
+                        if watching
+                            && connection.watching
+                            && connection.input_start >= connection.discard_changes_through
+                        {
+                            for &change in &incoming.values[..incoming.len] {
+                                if !changes.contains(&change) {
+                                    changes.push(change);
+                                }
+                            }
+                        }
+                    }
+                    reply => {
+                        let id = connection
+                            .pending_id
+                            .context("application sent an unsolicited semantic response")?;
+                        if connection.input_before_request || connection.reply.is_some() {
+                            bail!("application sent an unsolicited or duplicate semantic response");
+                        }
+                        connection.reply = Some(match reply {
+                            SnapshotReply::Result {
+                                id: response_id,
+                                value,
+                            } if response_id == id => SnapshotPoll::Result(value),
+                            SnapshotReply::Error {
+                                id: response_id,
+                                error,
+                            } if response_id == id => SnapshotPoll::Error {
+                                code: error.code,
+                                message: error.message,
+                            },
+                            SnapshotReply::Result {
+                                id: response_id, ..
+                            }
+                            | SnapshotReply::Error {
+                                id: response_id, ..
+                            } => {
+                                bail!(
+                                    "application semantic response id {response_id} does not match request id {id}"
+                                );
+                            }
+                            SnapshotReply::Changed { .. } => unreachable!(),
+                        });
+                    }
+                }
+                connection.input_before_request = false;
+                connection.input_start = newline + 1;
+                connection.scanned = newline + 1;
+                messages += 1;
+                continue;
+            }
+            connection.scanned = connection.input.len();
+            if connection.input.len() - connection.input_start >= MAX_MESSAGE_BYTES {
+                bail!("application semantic message exceeds {MAX_MESSAGE_BYTES} bytes");
+            }
+            if read_bytes >= MAX_READ_BYTES_PER_PUMP || connection.eof {
+                drained = connection.eof;
+                break;
+            }
+            let available = chunk.len().min(MAX_READ_BYTES_PER_PUMP - read_bytes);
+            match connection.stream.read(&mut chunk[..available]) {
+                Ok(0) => {
+                    connection.eof = true;
+                    if connection.input[connection.input_start..]
+                        .iter()
+                        .any(|byte| !byte.is_ascii_whitespace())
+                    {
+                        bail!("application disconnected during a semantic message");
+                    }
+                    connection.input_start = connection.input.len();
+                    connection.scanned = connection.input.len();
+                }
+                Ok(length) => {
+                    connection.input.extend_from_slice(&chunk[..length]);
+                    if !watching {
+                        connection.discard_changes_through = connection.input.len();
+                    }
+                    read_bytes += length;
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    drained = true;
+                    break;
+                }
+                Err(error) => return Err(error).context("read application semantic message"),
+            }
+        }
+        if connection.input_start != 0 {
+            connection.input.drain(..connection.input_start);
+            connection.scanned -= connection.input_start;
+            connection.discard_changes_through = connection
+                .discard_changes_through
+                .saturating_sub(connection.input_start);
+            connection.input_start = 0;
+        }
+        Ok(drained)
+    }
+
     fn poll_snapshot(
         connection: &mut Connection,
         id: u64,
         deadline: Instant,
+        watching: bool,
+        changes: &mut Vec<SemanticChange>,
     ) -> Result<SnapshotPoll> {
         if connection.pending_id != Some(id) {
             bail!("application semantic snapshot {id} is not in progress");
         }
-        let mut chunk = [0_u8; 4096];
-        loop {
-            if Instant::now() >= deadline {
-                bail!("application semantic snapshot {id} timed out");
-            }
-            match connection.stream.read(&mut chunk) {
-                Ok(0) => bail!("application disconnected while answering semantic {id}"),
-                Ok(length) => {
-                    connection.input.extend_from_slice(&chunk[..length]);
-                    if connection.input.len() > MAX_MESSAGE_BYTES {
-                        bail!("application semantic response exceeds {MAX_MESSAGE_BYTES} bytes");
-                    }
-                    if connection.input.contains(&b'\n') {
-                        break;
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                Err(error) => return Err(error).context("read application semantic response"),
-            }
+        flush_control(connection, watching)?;
+        read_messages(connection, watching, changes, Some(deadline))?;
+        if let Some(reply) = connection.reply.take() {
+            connection.pending_id = None;
+            return Ok(reply);
         }
-        let Some(newline) = connection.input.iter().position(|byte| *byte == b'\n') else {
-            return Ok(SnapshotPoll::Pending);
-        };
-        if Instant::now() >= deadline {
-            bail!("application semantic snapshot {id} timed out");
+        if connection.eof {
+            bail!("application disconnected while answering semantic {id}");
         }
-        if connection.input[newline + 1..]
-            .iter()
-            .any(|byte| !byte.is_ascii_whitespace())
-        {
-            bail!("application sent more than one semantic response");
-        }
-        if newline + 1 > MAX_MESSAGE_BYTES {
-            bail!("application semantic response exceeds {MAX_MESSAGE_BYTES} bytes");
-        }
-        let reply: SnapshotReply = serde_json::from_slice(&connection.input[..newline])
-            .context("parse application semantic response")?;
-        if Instant::now() >= deadline {
-            bail!("application semantic snapshot {id} timed out");
-        }
-        connection.input.clear();
-        connection.pending_id = None;
-        let result = match reply {
-            SnapshotReply::Result {
-                id: response_id,
-                value,
-            } if response_id == id => SnapshotPoll::Result(value),
-            SnapshotReply::Error {
-                id: response_id,
-                error,
-            } if response_id == id => SnapshotPoll::Error {
-                code: error.code,
-                message: error.message,
-            },
-            SnapshotReply::Result {
-                id: response_id, ..
-            }
-            | SnapshotReply::Error {
-                id: response_id, ..
-            } => {
-                bail!(
-                    "application semantic response id {response_id} does not match request id {id}"
-                )
-            }
-        };
-        Ok(result)
+        Ok(SnapshotPoll::Pending)
     }
 
+    #[cfg(test)]
     fn write_json_line(writer: &mut impl Write, message: &impl Serialize) -> Result<()> {
         serde_json::to_writer(&mut *writer, message)
             .context("write application semantic message")?;
@@ -1168,6 +1427,429 @@ mod implementation {
             })
         }
 
+        #[test]
+        fn semantic_watch_transitions_reconnect_and_clear_stale_changes() {
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+            host.set_watching(true);
+            peer.get_mut()
+                .write_all(b"{\"type\":\"semantic.changed\",\"changes\":[\"baseline\",\"added\"")
+                .unwrap();
+            host.pump();
+            assert!(host.take_changes().is_empty());
+            peer.get_mut()
+                .write_all(
+                    b"]}\n{\"type\":\"semantic.changed\",\"changes\":[\"added\",\"focused\"]}\n",
+                )
+                .unwrap();
+            host.pump();
+            assert_eq!(
+                host.take_changes(),
+                vec![
+                    SemanticChange::Baseline,
+                    SemanticChange::Added,
+                    SemanticChange::Focused
+                ]
+            );
+            assert!(host.take_changes().is_empty());
+
+            write_json_line(
+                peer.get_mut(),
+                &serde_json::json!({"type":"semantic.changed","changes":["updated"]}),
+            )
+            .unwrap();
+            host.pump();
+            host.set_watching(false);
+            expect_watch(&mut peer, false);
+            assert!(host.take_changes().is_empty());
+            peer.get_mut()
+                .write_all(b"{\"type\":\"semantic.changed\",\"changes\":[\"removed\"")
+                .unwrap();
+            host.pump();
+            host.set_watching(true);
+            expect_watch(&mut peer, true);
+            peer.get_mut().write_all(b"]}\n").unwrap();
+            host.pump();
+            assert!(host.take_changes().is_empty());
+
+            drop(peer);
+            host.pump();
+            assert!(!host.is_ready());
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+            write_json_line(
+                peer.get_mut(),
+                &serde_json::json!({"type":"semantic.changed","changes":["baseline"]}),
+            )
+            .unwrap();
+            host.pump();
+            assert_eq!(host.take_changes(), vec![SemanticChange::Baseline]);
+        }
+
+        #[test]
+        fn watch_toggles_preserve_a_split_pending_snapshot_reply() {
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let id = host.start_snapshot(deadline).unwrap();
+            assert_eq!(read_provider_message(&mut peer)["id"], id);
+            peer.get_mut()
+                .write_all(
+                    format!(
+                        "{{\"type\":\"semantic.changed\",\"changes\":[\"added\"]}}\n\
+                         {{\"type\":\"result\",\"id\":{id},\"value\":"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            host.pump();
+            host.set_watching(false);
+            expect_watch(&mut peer, false);
+            peer.get_mut()
+                .write_all(
+                    b"{\"ok\":true}}\n{\"type\":\"semantic.changed\",\"changes\":[\"completed\"",
+                )
+                .unwrap();
+            host.pump();
+            let SnapshotPoll::Result(value) = host.poll_snapshot(id, deadline).unwrap() else {
+                panic!("snapshot reply was lost");
+            };
+            assert_eq!(value, serde_json::json!({"ok":true}));
+            assert!(host.take_changes().is_empty());
+            host.set_watching(true);
+            expect_watch(&mut peer, true);
+            peer.get_mut()
+                .write_all(b"]}\n{\"type\":\"semantic.changed\",\"changes\":[\"opened\"]}\n")
+                .unwrap();
+            host.pump();
+            assert_eq!(host.take_changes(), vec![SemanticChange::Opened]);
+        }
+
+        #[test]
+        fn snapshot_routes_coalesced_changes_before_and_after_its_reply() {
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let id = host.start_snapshot(deadline).unwrap();
+            assert_eq!(read_provider_message(&mut peer)["id"], id);
+            peer.get_mut()
+                .write_all(
+                    format!(
+                        "{{\"type\":\"semantic.changed\",\"changes\":[\"added\"]}}\n\
+                         {{\"type\":\"result\",\"id\":{id},\"value\":{{\"ok\":true}}}}\n\
+                         {{\"type\":\"semantic.changed\",\"changes\":[\"focused\",\"added\"]}}\n"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            assert!(matches!(
+                host.poll_snapshot(id, deadline).unwrap(),
+                SnapshotPoll::Result(_)
+            ));
+            assert_eq!(
+                host.take_changes(),
+                vec![SemanticChange::Added, SemanticChange::Focused]
+            );
+        }
+
+        #[test]
+        fn semantic_notifications_require_negotiation_and_bounded_change_names() {
+            let invalid = [
+                serde_json::json!({"type":"semantic.changed","changes":[]}),
+                serde_json::json!({"type":"semantic.changed","changes":["Updated"]}),
+                serde_json::json!({"type":"semantic.changed","changes":["private label"]}),
+                serde_json::json!({"type":"semantic.changed","changes":vec!["added"; 11]}),
+                serde_json::json!({"type":"semantic.changed","changes":"added"}),
+                serde_json::json!({"type":"semantic.changed","changes":["added"],"id":1}),
+                serde_json::json!({"type":"semantic.changed","changes":["added"],"label":"secret"}),
+            ];
+            for message in invalid {
+                let mut host = Host::bind().unwrap();
+                host.set_watching(true);
+                let mut peer = events_peer(&mut host, true);
+                expect_watch(&mut peer, true);
+                write_json_line(peer.get_mut(), &message).unwrap();
+                host.pump();
+                assert!(!host.is_ready(), "accepted {message}");
+                assert!(host.take_changes().is_empty());
+            }
+
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, false);
+            write_json_line(
+                peer.get_mut(),
+                &serde_json::json!({"type":"semantic.changed","changes":["added"]}),
+            )
+            .unwrap();
+            host.pump();
+            assert!(!host.is_ready());
+            assert!(host.failure().unwrap().contains("without negotiating"));
+            assert!(host.take_changes().is_empty());
+        }
+
+        #[test]
+        fn semantic_watch_keeps_snapshot_only_providers_compatible() {
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, false);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let id = host.start_snapshot(deadline).unwrap();
+            let request = read_provider_message(&mut peer);
+            assert_eq!(request["type"], "semantic.snapshot");
+            write_json_line(
+                peer.get_mut(),
+                &serde_json::json!({"type":"result","id":id,"value":{"legacy":true}}),
+            )
+            .unwrap();
+            let SnapshotPoll::Result(value) = host.poll_snapshot(id, deadline).unwrap() else {
+                panic!("legacy snapshot reply was lost");
+            };
+            assert_eq!(value["legacy"], true);
+            host.set_watching(false);
+            peer.get_mut().set_nonblocking(true).unwrap();
+            assert_eq!(
+                peer.read_line(&mut String::new()).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+        }
+
+        #[test]
+        fn idle_and_partial_unsolicited_replies_cannot_answer_a_new_request() {
+            for partial in [false, true] {
+                let mut host = Host::bind().unwrap();
+                let mut peer = events_peer(&mut host, false);
+                let bytes = if partial {
+                    b"{\"type\":\"result\",\"id\":1,".as_slice()
+                } else {
+                    b"{\"type\":\"result\",\"id\":1,\"value\":{}}\n".as_slice()
+                };
+                peer.get_mut().write_all(bytes).unwrap();
+                host.pump();
+                if partial {
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    let id = host.start_snapshot(deadline).unwrap();
+                    assert_eq!(read_provider_message(&mut peer)["id"], id);
+                    peer.get_mut().write_all(b"\"value\":{}}\n").unwrap();
+                    let error = host.poll_snapshot(id, deadline).err().unwrap();
+                    assert!(error.to_string().contains("unsolicited"));
+                } else {
+                    assert!(!host.is_ready());
+                    assert!(host.failure().unwrap().contains("unsolicited"));
+                }
+            }
+        }
+
+        #[test]
+        fn duplicate_and_wrong_id_replies_are_rejected() {
+            for duplicate in [false, true] {
+                let mut host = Host::bind().unwrap();
+                let mut peer = events_peer(&mut host, false);
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let id = host.start_snapshot(deadline).unwrap();
+                read_provider_message(&mut peer);
+                let reply = serde_json::json!({
+                    "type":"result","id":if duplicate { id } else { id + 1 },"value":{}
+                });
+                write_json_line(peer.get_mut(), &reply).unwrap();
+                if duplicate {
+                    write_json_line(peer.get_mut(), &reply).unwrap();
+                }
+                let error = host.poll_snapshot(id, deadline).err().unwrap();
+                assert!(error.to_string().contains(if duplicate {
+                    "duplicate"
+                } else {
+                    "does not match"
+                }));
+            }
+
+            let mut host = Host::bind().unwrap();
+            let mut peer = events_peer(&mut host, false);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let id = host.start_snapshot(deadline).unwrap();
+            read_provider_message(&mut peer);
+            let reply = serde_json::json!({"type":"result","id":id,"value":{}});
+            write_json_line(peer.get_mut(), &reply).unwrap();
+            assert!(matches!(
+                host.poll_snapshot(id, deadline).unwrap(),
+                SnapshotPoll::Result(_)
+            ));
+            write_json_line(peer.get_mut(), &reply).unwrap();
+            assert!(
+                host.start_snapshot(deadline)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unsolicited")
+            );
+        }
+
+        #[test]
+        fn notification_floods_yield_between_bounded_batches() {
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+            let notification = b"{\"type\":\"semantic.changed\",\"changes\":[\"updated\"]}\n";
+            peer.get_mut().write_all(&notification.repeat(512)).unwrap();
+            let drained = read_messages(
+                host.connection.as_mut().unwrap(),
+                true,
+                &mut host.changes,
+                None,
+            )
+            .unwrap();
+            assert!(!drained, "one daemon turn consumed the entire flood");
+            for _ in 0..8 {
+                host.pump();
+            }
+            assert_eq!(host.take_changes(), vec![SemanticChange::Updated]);
+            assert!(host.is_ready());
+        }
+
+        #[test]
+        fn blocked_watch_writes_do_not_block_and_expire_in_isolation() {
+            let mut host = Host::bind().unwrap();
+            let _peer = events_peer(&mut host, true);
+            let connection = host.connection.as_mut().unwrap();
+            let filler = [b' '; 1];
+            loop {
+                match connection.stream.write(&filler) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            let started = Instant::now();
+            host.set_watching(true);
+            assert!(started.elapsed() < Duration::from_millis(100));
+            let control = host.connection.as_mut().unwrap().control.as_mut().unwrap();
+            control.deadline = Instant::now() - Duration::from_millis(1);
+            host.pump();
+            assert!(!host.is_ready());
+            assert!(host.failure().unwrap().contains("timed out writing"));
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+        }
+
+        #[test]
+        fn idle_split_notifications_do_not_preempt_a_later_snapshot() {
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+            peer.get_mut()
+                .write_all(b"{\"type\":\"semantic.changed\",\"changes\":[\"enabled\"")
+                .unwrap();
+            host.pump();
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let id = host.start_snapshot(deadline).unwrap();
+            assert_eq!(read_provider_message(&mut peer)["id"], id);
+            peer.get_mut()
+                .write_all(
+                    format!("]}}\n{{\"type\":\"result\",\"id\":{id},\"value\":null}}\n \n\t")
+                        .as_bytes(),
+                )
+                .unwrap();
+            drop(peer);
+            assert!(matches!(
+                host.poll_snapshot(id, deadline).unwrap(),
+                SnapshotPoll::Result(Value::Null)
+            ));
+            assert_eq!(host.take_changes(), vec![SemanticChange::Enabled]);
+        }
+
+        #[test]
+        fn oversized_partial_messages_are_rejected_across_daemon_turns() {
+            let mut host = Host::bind().unwrap();
+            let peer = events_peer(&mut host, false);
+            let application = thread::spawn(move || {
+                let mut peer = peer.into_inner();
+                let chunk = [b'x'; 4096];
+                for _ in 0..=MAX_MESSAGE_BYTES / chunk.len() {
+                    if peer.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            });
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while host.is_ready() {
+                host.pump();
+                assert!(
+                    Instant::now() < deadline,
+                    "oversized message was not rejected"
+                );
+                thread::yield_now();
+            }
+            assert!(host.failure().unwrap().contains("exceeds"));
+            application.join().unwrap();
+        }
+
+        #[test]
+        fn notification_traffic_cannot_extend_a_snapshot_deadline() {
+            let mut host = Host::bind().unwrap();
+            host.set_watching(true);
+            let mut peer = events_peer(&mut host, true);
+            expect_watch(&mut peer, true);
+            let id = host
+                .start_snapshot(Instant::now() + Duration::from_secs(1))
+                .unwrap();
+            read_provider_message(&mut peer);
+            peer.get_mut()
+                .write_all(
+                    &b"{\"type\":\"semantic.changed\",\"changes\":[\"updated\"]}\n".repeat(256),
+                )
+                .unwrap();
+            let error = host.poll_snapshot(id, Instant::now()).err().unwrap();
+            assert!(error.to_string().contains("timed out"));
+            assert!(!host.is_ready());
+        }
+
+        fn events_peer(host: &mut Host, events: bool) -> BufReader<UnixStream> {
+            let mut peer = UnixStream::connect(host.path().unwrap()).unwrap();
+            peer.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            write_json_line(
+                &mut peer,
+                &serde_json::json!({
+                    "type":"hello",
+                    "protocolVersion":1,
+                    "application":{"name":"events-fixture"},
+                    "capabilities":if events {
+                        vec!["semantic.snapshot", "semantic.events"]
+                    } else {
+                        vec!["semantic.snapshot"]
+                    }
+                }),
+            )
+            .unwrap();
+            host.pump();
+            let mut peer = BufReader::new(peer);
+            assert_eq!(
+                read_provider_message(&mut peer),
+                serde_json::json!({"type":"ready","protocolVersion":1})
+            );
+            peer
+        }
+
+        fn read_provider_message(peer: &mut BufReader<UnixStream>) -> Value {
+            let mut line = String::new();
+            peer.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        fn expect_watch(peer: &mut BufReader<UnixStream>, enabled: bool) {
+            assert_eq!(
+                read_provider_message(peer),
+                serde_json::json!({"type":"semantic.watch","enabled":enabled})
+            );
+        }
+
         fn wait_until_ready(socket: &mut Host) {
             let deadline = Instant::now() + Duration::from_secs(2);
             while !socket.is_ready() {
@@ -1199,6 +1881,12 @@ impl Host {
     }
 
     pub(crate) fn pump(&mut self) {}
+
+    pub(crate) fn set_watching(&mut self, _: bool) {}
+
+    pub(crate) fn take_changes(&mut self) -> Vec<crate::session::events::SemanticChange> {
+        Vec::new()
+    }
 
     pub(crate) fn snapshot(
         &mut self,

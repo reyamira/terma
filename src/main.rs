@@ -156,8 +156,13 @@ Use --window for an exact window name; the subscription follows that window afte
 Use --pane for a stable pane ID; the subscription follows that pane across window moves.
 Direct sessions accept no selector or --pane 0.
 
+Use --semantic for provider changes and target lifecycle events instead of PTY activity.
+Start the target with --host opentui. The application must advertise semantic.events.
+The provider sends baseline when observation starts. Changes omit labels, node IDs and snapshots.
+
 Examples:
   terma events demo
+  terma events demo --semantic
   terma events workspace --window editor
   terma events workspace --pane 2";
 
@@ -626,6 +631,9 @@ struct EventsArgs {
     /// Follow one stable pane ID across window moves.
     #[arg(long, value_name = "ID")]
     pane: Option<u32>,
+    /// Report application semantic changes instead of terminal activity.
+    #[arg(long)]
+    semantic: bool,
 }
 
 #[derive(Args)]
@@ -1572,8 +1580,11 @@ fn events(args: EventsArgs) -> Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let (mut subscription, mut event) =
-                session::events::subscribe(&args.name, args.window, args.pane).await?;
+            let (mut subscription, mut event) = if args.semantic {
+                session::events::subscribe_semantic(&args.name, args.window, args.pane).await?
+            } else {
+                session::events::subscribe(&args.name, args.window, args.pane).await?
+            };
             let mut output = io::stdout().lock();
             loop {
                 match write_session_event(&mut output, &event) {

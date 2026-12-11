@@ -35,7 +35,8 @@ const POINTER_PROTOCOL_VERSION: u8 = 7;
 const POINTER_BUTTON_PROTOCOL_VERSION: u8 = 8;
 const MOUSE_INPUT_PROTOCOL_VERSION: u8 = 10;
 const EVENTS_PROTOCOL_VERSION: u8 = 11;
-const CURRENT_PROTOCOL_VERSION: u8 = EVENTS_PROTOCOL_VERSION;
+const SEMANTIC_EVENTS_PROTOCOL_VERSION: u8 = 12;
+const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_EVENTS_PROTOCOL_VERSION;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
 fn attachment_rejection(name: &str, error: &str) -> anyhow::Error {
@@ -543,9 +544,19 @@ impl Session {
 
     /// Wait until visible terminal text contains `text`.
     pub fn wait_for_text(&mut self, text: &str, timeout: Duration) -> Result<()> {
+        self.wait_for_text_with(text, timeout, |_| {})
+    }
+
+    fn wait_for_text_with(
+        &mut self,
+        text: &str,
+        timeout: Duration,
+        mut observe: impl FnMut(&mut Self),
+    ) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
             self.consume_batch()?;
+            observe(self);
             if self.terminal.text()?.contains(text) {
                 return Ok(());
             }
@@ -1072,6 +1083,10 @@ enum Request {
         window: Option<String>,
         pane: Option<u32>,
     },
+    SubscribeSemantic {
+        window: Option<String>,
+        pane: Option<u32>,
+    },
     Wait {
         text: String,
         timeout_ms: u64,
@@ -1239,6 +1254,7 @@ enum ProtocolCapability {
     PointerButton,
     MouseInput,
     Events,
+    SemanticEvents,
 }
 
 impl ProtocolCapability {
@@ -1254,6 +1270,7 @@ impl ProtocolCapability {
             Self::PointerButton => POINTER_BUTTON_PROTOCOL_VERSION,
             Self::MouseInput => MOUSE_INPUT_PROTOCOL_VERSION,
             Self::Events => EVENTS_PROTOCOL_VERSION,
+            Self::SemanticEvents => SEMANTIC_EVENTS_PROTOCOL_VERSION,
         }
     }
 
@@ -1289,6 +1306,9 @@ impl ProtocolCapability {
             Self::Events => {
                 "running session predates event subscriptions; restart it with the current terma"
             }
+            Self::SemanticEvents => {
+                "running session predates semantic event subscriptions; restart it with the current terma"
+            }
         }
     }
 
@@ -1310,6 +1330,7 @@ impl Request {
     fn requirements(&self) -> RequestRequirements {
         let capability = match self {
             Self::Subscribe { .. } => ProtocolCapability::Events,
+            Self::SubscribeSemantic { .. } => ProtocolCapability::SemanticEvents,
             Self::Layout { command, .. } | Self::WindowLayout { command, .. }
                 if !command.is_empty() =>
             {
@@ -2914,7 +2935,7 @@ mod implementation {
             let run_result = (|| {
                 'workspace: loop {
                     let running = terminal.tick(&mut workspace)?;
-                    events.publish(&workspace);
+                    events.publish(&mut workspace);
                     for _ in 0..MAX_CONTROL_REQUESTS_PER_TICK {
                         match listener.accept() {
                             Ok((stream, _)) => {
@@ -2924,7 +2945,7 @@ mod implementation {
                                     &mut terminal,
                                     &mut events,
                                 )?;
-                                events.publish(&workspace);
+                                events.publish(&mut workspace);
                                 active_until = Instant::now() + DETACHED_WORKSPACE_ACTIVE;
                                 if finished {
                                     break 'workspace;
@@ -3186,12 +3207,18 @@ mod implementation {
     }
 
     fn handle(stream: UnixStream, session: &mut Session, events: &mut Hub) -> Result<bool> {
-        handle_control(stream, "session", events, session, |session, request| {
-            let stop = matches!(request, Request::Stop);
-            let response = respond(session, request)
-                .unwrap_or_else(|error| Response::error(format!("{error:#}")));
-            (response, stop)
-        })
+        handle_control(
+            stream,
+            "session",
+            events,
+            session,
+            |session, request, events| {
+                let stop = matches!(request, Request::Stop);
+                let response = respond(session, request, events)
+                    .unwrap_or_else(|error| Response::error(format!("{error:#}")));
+                (response, stop)
+            },
+        )
     }
 
     fn handle_workspace(
@@ -3205,9 +3232,9 @@ mod implementation {
             "workspace",
             events,
             workspace,
-            |workspace, request| {
+            |workspace, request, events| {
                 let stop = matches!(request, Request::Stop);
-                let response = respond_workspace(workspace, request, terminal)
+                let response = respond_workspace(workspace, request, terminal, events)
                     .unwrap_or_else(|error| Response::error(format!("{error:#}")));
                 let finished = response.error.is_none() && (stop || workspace.is_empty());
                 (response, finished)
@@ -3220,7 +3247,7 @@ mod implementation {
         subject: &str,
         events: &mut Hub,
         source: &mut S,
-        dispatch: impl FnOnce(&mut S, Request) -> (Response, bool),
+        dispatch: impl FnOnce(&mut S, Request, &mut Hub) -> (Response, bool),
     ) -> Result<bool> {
         let timing = std::env::var_os("TERMA_SERVE_TIMING").map(PathBuf::from);
         let log = |line: String| {
@@ -3248,34 +3275,40 @@ mod implementation {
             Ok(_) if bytes.len() as u64 > MAX_REQUEST_BYTES => {
                 Response::error(format!("{subject} request exceeds 1 MiB"))
             }
-            Ok(_) => match serde_json::from_slice::<Request>(&bytes) {
-                Ok(Request::Subscribe { window, pane }) => {
-                    if let Err(error) = events.subscribe(&stream, source, window, pane) {
-                        let _ = write_response(&mut stream, &Response::error(format!("{error:#}")));
+            Ok(_) => {
+                let result = match serde_json::from_slice::<Request>(&bytes) {
+                    Ok(Request::Subscribe { window, pane }) => {
+                        events.subscribe(&stream, source, window, pane, false)
                     }
-                    return Ok(false);
+                    Ok(Request::SubscribeSemantic { window, pane }) => {
+                        events.subscribe(&stream, source, window, pane, true)
+                    }
+                    Ok(request) => {
+                        log(format!(
+                            "TIMING control read={:.0}ms",
+                            handle_started.elapsed().as_secs_f64() * 1_000.0
+                        ));
+                        let dispatch_started = Instant::now();
+                        let (response, finished) = dispatch(source, request, events);
+                        log(format!(
+                            "TIMING control dispatch={:.0}ms",
+                            dispatch_started.elapsed().as_secs_f64() * 1_000.0
+                        ));
+                        let write_started = Instant::now();
+                        let written = write_response(&mut stream, &response).is_ok();
+                        log(format!(
+                            "TIMING control write={:.0}ms",
+                            write_started.elapsed().as_secs_f64() * 1_000.0
+                        ));
+                        return Ok(written && finished);
+                    }
+                    Err(error) => Err(anyhow::anyhow!("invalid {subject} request: {error}")),
+                };
+                match result {
+                    Ok(()) => return Ok(false),
+                    Err(error) => Response::error(format!("{error:#}")),
                 }
-                Ok(request) => {
-                    log(format!(
-                        "TIMING control read={:.0}ms",
-                        handle_started.elapsed().as_secs_f64() * 1_000.0
-                    ));
-                    let dispatch_started = Instant::now();
-                    let (response, finished) = dispatch(source, request);
-                    log(format!(
-                        "TIMING control dispatch={:.0}ms",
-                        dispatch_started.elapsed().as_secs_f64() * 1_000.0
-                    ));
-                    let write_started = Instant::now();
-                    let written = write_response(&mut stream, &response).is_ok();
-                    log(format!(
-                        "TIMING control write={:.0}ms",
-                        write_started.elapsed().as_secs_f64() * 1_000.0
-                    ));
-                    return Ok(written && finished);
-                }
-                Err(error) => Response::error(format!("invalid {subject} request: {error}")),
-            },
+            }
             Err(error) => Response::error(format!("failed to read {subject} request: {error}")),
         };
         let _ = write_response(&mut stream, &response);
@@ -3288,11 +3321,13 @@ mod implementation {
         writer.flush().context("flush session response")
     }
 
-    fn respond(session: &mut Session, request: Request) -> Result<Response> {
+    fn respond(session: &mut Session, request: Request, events: &mut Hub) -> Result<Response> {
         let mut response = Response::default();
         match request {
             Request::Ping => {}
-            Request::Subscribe { .. } => unreachable!("handled by the streaming transport"),
+            Request::Subscribe { .. } | Request::SubscribeSemantic { .. } => {
+                unreachable!("handled by the streaming transport")
+            }
             Request::Status => response.status = Some(session.status()?),
             Request::Send {
                 input,
@@ -3332,7 +3367,13 @@ mod implementation {
                 if pane.is_some_and(|pane| pane != 0) {
                     bail!("single sessions only contain pane 0");
                 }
-                session.wait_for_text(&text, Duration::from_millis(timeout_ms))?;
+                session.wait_for_text_with(
+                    &text,
+                    Duration::from_millis(timeout_ms),
+                    |session| {
+                        events.publish(session);
+                    },
+                )?;
             }
             Request::Show {
                 settle_ms,
@@ -3436,11 +3477,20 @@ mod implementation {
         workspace: &mut Workspace,
         request: Request,
         terminal: &mut WorkspaceTerminal,
+        events: &mut Hub,
     ) -> Result<Response> {
         let mut response = Response::default();
+        // A wait, capture or paced send can own the daemon loop for many ticks.
+        let tick = |workspace: &mut Workspace| {
+            let running = terminal.tick(workspace)?;
+            events.publish(workspace);
+            Ok(running)
+        };
         match request {
             Request::Ping => {}
-            Request::Subscribe { .. } => unreachable!("handled by the streaming transport"),
+            Request::Subscribe { .. } | Request::SubscribeSemantic { .. } => {
+                unreachable!("handled by the streaming transport")
+            }
             Request::Status => response.status = Some(workspace.status()?),
             Request::Send {
                 input,
@@ -3449,9 +3499,7 @@ mod implementation {
             } => {
                 let duration = pace_ms.saturating_mul(input.len().saturating_sub(1) as u64);
                 require_control_duration("paced input", duration)?;
-                workspace.send_all(pane, &input, Duration::from_millis(pace_ms), |workspace| {
-                    terminal.tick(workspace)
-                })?;
+                workspace.send_all(pane, &input, Duration::from_millis(pace_ms), tick)?;
             }
             Request::Mouse { .. } => {
                 bail!(
@@ -3473,12 +3521,7 @@ mod implementation {
                 pane,
             } => {
                 require_control_duration("wait timeout", timeout_ms)?;
-                workspace.wait_for_text(
-                    pane,
-                    &text,
-                    Duration::from_millis(timeout_ms),
-                    |workspace| terminal.tick(workspace),
-                )?;
+                workspace.wait_for_text(pane, &text, Duration::from_millis(timeout_ms), tick)?;
             }
             Request::Show {
                 settle_ms,
@@ -3490,7 +3533,7 @@ mod implementation {
                     pane,
                     Duration::from_millis(settle_ms),
                     Duration::from_millis(deadline_ms),
-                    |workspace| terminal.tick(workspace),
+                    tick,
                 )?);
                 response.status = Some(workspace.status()?);
             }
@@ -3570,7 +3613,7 @@ mod implementation {
                     &name,
                     Duration::from_millis(settle_ms),
                     Duration::from_millis(deadline_ms),
-                    |workspace| terminal.tick(workspace),
+                    tick,
                 )?);
                 response.status = Some(workspace.status()?);
             }
@@ -3581,12 +3624,7 @@ mod implementation {
             } => {
                 let duration = pace_ms.saturating_mul(input.len().saturating_sub(1) as u64);
                 require_control_duration("paced input", duration)?;
-                workspace.send_all_in(
-                    &name,
-                    &input,
-                    Duration::from_millis(pace_ms),
-                    |workspace| terminal.tick(workspace),
-                )?;
+                workspace.send_all_in(&name, &input, Duration::from_millis(pace_ms), tick)?;
             }
             Request::MouseInputWindow {
                 name,
@@ -3607,7 +3645,7 @@ mod implementation {
                     &name,
                     &text,
                     Duration::from_millis(timeout_ms),
-                    |workspace| terminal.tick(workspace),
+                    tick,
                 )?;
             }
             Request::LogsWindow { name, ansi } => {
@@ -3846,6 +3884,7 @@ mod implementation {
                     pane: None,
                 },
                 &mut terminal,
+                &mut Hub::default(),
             )
             .unwrap();
 
@@ -3878,6 +3917,7 @@ mod implementation {
             let command = ["sh".to_owned(), "-c".to_owned(), "cat".to_owned()];
             let mut session = Session::start(&command, None, Some(&record), &options).unwrap();
 
+            let mut events = Hub::default();
             let before = respond(
                 &mut session,
                 Request::Show {
@@ -3885,6 +3925,7 @@ mod implementation {
                     deadline_ms: 0,
                     pane: None,
                 },
+                &mut events,
             )
             .unwrap();
             assert_eq!(before.captured.unwrap().frame.cols, 200);
@@ -3896,6 +3937,7 @@ mod implementation {
                     cell_width: None,
                     cell_height: None,
                 },
+                &mut events,
             )
             .unwrap();
 
@@ -3906,6 +3948,7 @@ mod implementation {
                     pace_ms: 0,
                     pane: None,
                 },
+                &mut events,
             )
             .err()
             .expect("post-resize mouse input must fail");
@@ -3948,6 +3991,7 @@ mod implementation {
             workspace.select_window("main").unwrap();
             let mut terminal = WorkspaceTerminal::detached();
 
+            let mut events = Hub::default();
             for request in [
                 Request::Show {
                     settle_ms: 0,
@@ -3965,7 +4009,8 @@ mod implementation {
                     deadline_ms: 0,
                 },
             ] {
-                let response = respond_workspace(&mut workspace, request, &mut terminal).unwrap();
+                let response =
+                    respond_workspace(&mut workspace, request, &mut terminal, &mut events).unwrap();
                 assert_eq!(response.captured.unwrap().frame.cols, 200);
             }
             workspace.resize(1, 3, 9, 18).unwrap();
@@ -3987,7 +4032,7 @@ mod implementation {
                     pace_ms: 0,
                 },
             ] {
-                let error = respond_workspace(&mut workspace, request, &mut terminal)
+                let error = respond_workspace(&mut workspace, request, &mut terminal, &mut events)
                     .err()
                     .expect("post-resize workspace mouse input must fail");
                 assert!(
@@ -4382,9 +4427,23 @@ mod tests {
                 .to_string()
                 .contains("restart it")
         );
+        let before_semantic_events = Response {
+            protocol_version: EVENTS_PROTOCOL_VERSION,
+            ..Response::default()
+        };
+        ProtocolCapability::Events
+            .require(&before_semantic_events)
+            .unwrap();
+        assert!(
+            ProtocolCapability::SemanticEvents
+                .require(&before_semantic_events)
+                .unwrap_err()
+                .to_string()
+                .contains("restart it")
+        );
         assert_eq!(
             Response::default().protocol_version,
-            EVENTS_PROTOCOL_VERSION
+            SEMANTIC_EVENTS_PROTOCOL_VERSION
         );
     }
 

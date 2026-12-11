@@ -24,6 +24,11 @@ pub(super) struct SubscribeRequest {
         description = "Global stable pane id; follows moves. Omit both selectors for all panes, including hidden panes"
     )]
     pub pane: Option<u32>,
+    #[serde(default)]
+    #[schemars(
+        description = "Receive semantic provider changes and lifecycle events instead of PTY activity. Requires --host opentui and a semantic.events provider."
+    )]
+    pub semantic: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -87,9 +92,12 @@ impl EventSubscriptions {
         let permit = self.capacity.clone().try_acquire_owned().map_err(|_| {
             format!("at most {MAX_SUBSCRIPTIONS} event subscriptions are allowed per MCP server")
         })?;
-        let (subscription, event) = events::subscribe(&request.name, request.window, request.pane)
-            .await
-            .map_err(super::format_error)?;
+        let (subscription, event) = if request.semantic {
+            events::subscribe_semantic(&request.name, request.window, request.pane).await
+        } else {
+            events::subscribe(&request.name, request.window, request.pane).await
+        }
+        .map_err(super::format_error)?;
         let mut registry = self.registry.lock().expect("event registry poisoned");
         registry.next_id += 1;
         let id = format!("events-{}", registry.next_id);

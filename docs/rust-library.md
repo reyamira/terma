@@ -73,6 +73,7 @@ loop {
 ```
 
 `subscribe(name: &str, window: Option<String>, pane: Option<u32>)` returns `anyhow::Result<(Subscription, Event)>`.
+`subscribe_semantic(name: &str, window: Option<String>, pane: Option<u32>)` returns the same type and selects semantic-only events.
 `Subscription` is `Send`. Its asynchronous `next_event(&mut self)` returns `anyhow::Result<Event>` and is cancellation-safe.
 Callers can use `tokio::time::timeout` without losing a partially received event. Drop the subscription to unsubscribe.
 
@@ -80,8 +81,9 @@ Subscribe before actions and wait for the returned `ready` event before sending 
 `ready` has `seq: 0`, with consecutive sequence numbers afterward. Subscriptions do not replay earlier activity.
 `Event` implements `Debug`, `Serialize`, `Deserialize`, and `rmcp::schemars::JsonSchema`.
 Its fields are `seq: u64`, `kind: EventKind`, and optional `pane: u32`, `window: String`, `cols: u16`, and `rows: u16`.
+Semantic events also contain `changes: Vec<SemanticChange>`.
 `EventKind` supports equality and serializes as lowercase:
-`ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+`ready`, `output`, `bell`, `resize`, `layout`, `semantic`, `exit`, `removed`, and `closed`.
 
 `output` reports PTY activity, combined within a daemon loop.
 `layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
@@ -90,6 +92,15 @@ Its fields are `seq: u64`, `kind: EventKind`, and optional `pane: u32`, `window:
 Unexpected EOF and other stream failures return errors.
 Events contain no terminal text, input, or screen snapshots. Read screens separately when needed.
 
+`subscribe_semantic` receives only `ready`, `semantic`, `exit`, `removed`, and `closed`, without PTY activity.
+Semantic subscriptions require the OpenTUI host profile. Only cooperating providers send UI changes. Default `subscribe` behavior stays unchanged.
+`SemanticChange` implements `Copy`, `Debug`, `Deserialize`, `Serialize`, `Eq`, and `Ord`.
+Its variants are `Baseline`, `Added`, `Removed`, `Focused`, `Blurred`, `Enabled`, `Disabled`, `Updated`, `Completed`, and `Opened`.
+They serialize as lowercase strings. Each semantic event contains a nonempty array of distinct changes.
+Changes contain no IDs, labels, arbitrary text, or snapshots. The daemon combines distinct changes between turns.
+The provider sends `baseline` when observation starts, not at application startup.
+Read a semantic snapshot separately for current structured state.
+
 With both selectors absent, subscriptions include all panes, including hidden panes.
 An exact window name binds its stable identity and follows renames.
 A pane ID follows the pane across window moves. Window and pane selectors are mutually exclusive.
@@ -97,13 +108,15 @@ Direct sessions permit no selector or pane 0.
 Each daemon supports 64 independent subscribers and disconnects slow subscribers instead of silently dropping events.
 After disconnect, reconnect and refresh session, workspace, and screen state.
 
-The CLI exposes this stream as `terma events NAME [--window WINDOW | --pane ID]`, with JSON Lines only.
+The CLI exposes these streams as `terma events NAME [--semantic] [--window WINDOW | --pane ID]`, with JSON Lines only.
 It emits `ready` first, exits on `closed`, and unsubscribes on Ctrl+C.
-MCP exposes `subscribe_events {name, window?, pane?}`, returning `{subscription: string, event: Event}` with `ready`.
+MCP exposes `subscribe_events {name, window?, pane?, semantic?}`, returning `{subscription: string, event: Event}` with `ready`.
 `next_event {subscription, timeoutMs?}` returns `{event: Event | null}`.
 Its timeout defaults to 5000 milliseconds and permits at most 30000; `null` means timeout without unsubscribing.
 `unsubscribe_events {subscription}` ends the subscription.
 MCP IDs belong to one server process, with one outstanding read per subscription.
+Set `semantic: true` for semantic-only events.
+MCP clients pull queued daemon push events through `next_event`; these are not unsolicited MCP notifications or tasks.
 
 ## Versioned Structured Output
 

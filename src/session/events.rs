@@ -16,11 +16,30 @@ pub enum EventKind {
     Ready,
     Output,
     Bell,
+    Semantic,
     Resize,
     Layout,
     Exit,
     Removed,
     Closed,
+}
+
+/// Provider-reported changes. Never includes application text, node IDs, or labels.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SemanticChange {
+    Baseline,
+    Added,
+    Removed,
+    Focused,
+    Blurred,
+    Enabled,
+    Disabled,
+    Updated,
+    Completed,
+    Opened,
 }
 
 /// Changes are coalesced per daemon turn. Sequence numbers are local to one subscription.
@@ -36,6 +55,8 @@ pub struct Event {
     pub cols: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<SemanticChange>,
 }
 
 /// Drop the subscription to stop receiving notifications without stopping the session.
@@ -66,12 +87,25 @@ impl Subscription {
 
 /// Subscribe to all panes, a named window (following renames), or a stable pane ID.
 /// The ready event is the boundary for future changes, not a replay of past activity.
-#[cfg(unix)]
 pub async fn subscribe(
     name: &str,
     window: Option<String>,
     pane: Option<u32>,
 ) -> Result<(Subscription, Event)> {
+    connect(name, super::Request::Subscribe { window, pane }).await
+}
+
+/// Watch provider changes and target lifecycle events, without subscribing to PTY activity.
+pub async fn subscribe_semantic(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+) -> Result<(Subscription, Event)> {
+    connect(name, super::Request::SubscribeSemantic { window, pane }).await
+}
+
+#[cfg(unix)]
+async fn connect(name: &str, request: super::Request) -> Result<(Subscription, Event)> {
     use anyhow::{Context, ensure};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -80,7 +114,6 @@ pub async fn subscribe(
     let mut stream = tokio::net::UnixStream::connect(&path)
         .await
         .with_context(|| format!("connect to session at {}; is it running?", path.display()))?;
-    let request = super::Request::Subscribe { window, pane };
     stream.write_all(&serde_json::to_vec(&request)?).await?;
     stream.shutdown().await?;
     let mut lines = BufReader::new(stream).lines();
@@ -93,7 +126,9 @@ pub async fn subscribe(
         Ok(event) => event,
         Err(error) => {
             if let Ok(response) = serde_json::from_str::<super::Response>(&first) {
-                super::ProtocolCapability::Events.require(&response)?;
+                if let Some(capability) = request.requirements().capability {
+                    capability.require(&response)?;
+                }
                 if let Some(message) = response.error {
                     bail!(message);
                 }
@@ -109,10 +144,6 @@ pub async fn subscribe(
 }
 
 #[cfg(not(unix))]
-pub async fn subscribe(
-    _: &str,
-    _: Option<String>,
-    _: Option<u32>,
-) -> Result<(Subscription, Event)> {
+async fn connect(_: &str, _: super::Request) -> Result<(Subscription, Event)> {
     bail!("named session events require macOS or Linux")
 }

@@ -36,8 +36,8 @@ events keep the earlier representation. Default direct and composed-workspace re
 
 A daemon push stream reports activity without polling or exposing terminal text, input, or screen snapshots.
 The first event is `ready` with `seq: 0`; later sequence numbers are consecutive within each subscription.
-There is no replay. Event fields are `seq`, `kind`, and optional `pane`, `window`, `cols`, and `rows`.
-Kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+There is no replay. Event fields are `seq`, `kind`, and optional `pane`, `window`, `cols`, `rows`, and `changes`.
+Default kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
 `output` combines PTY activity within a daemon loop.
 `layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
 `exit` means application exit; `removed` means a pane was lost.
@@ -50,12 +50,20 @@ Direct sessions accept no selector or pane 0.
 Each daemon supports 64 independent subscribers. Slow subscribers disconnect rather than silently lose events.
 Unexpected EOF and other stream failures are errors.
 
-The CLI `terma events NAME [--window WINDOW | --pane ID]` emits JSON Lines only.
+The CLI `terma events NAME [--semantic] [--window WINDOW | --pane ID]` emits JSON Lines only.
 It emits `ready` first and exits on `closed`. Ctrl+C unsubscribes without stopping the session.
-MCP `subscribe_events {name, window?, pane?}` returns `{subscription: string, event: Event}` with `ready`.
+MCP `subscribe_events {name, window?, pane?, semantic?}` returns `{subscription: string, event: Event}` with `ready`.
 `next_event {subscription, timeoutMs?}` returns `{event: Event | null}`; its timeout defaults to 5000 milliseconds, with a 30000 maximum.
 `null` means timeout, not stream closure. `unsubscribe_events {subscription}` ends the subscription.
 IDs belong to one MCP process, with one outstanding read per subscription.
+MCP clients pull queued daemon push events with `next_event`; these are not unsolicited MCP notifications or tasks.
+
+`--semantic`, MCP `semantic: true`, and Rust `session::events::subscribe_semantic` select a separate semantic-only stream.
+It includes only `ready`, `semantic`, `exit`, `removed`, and `closed`, without PTY activity.
+Semantic subscriptions require `--host opentui`; only cooperating providers send UI changes. Default subscriptions stay unchanged.
+Each `semantic` event includes a nonempty `changes` array of distinct lowercase values:
+`baseline`, `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, `updated`, `completed`, and `opened`.
+Changes contain no IDs, labels, arbitrary text, or snapshots. The daemon combines distinct changes between turns.
 
 Subscribe before actions and wait for `ready`. Read screens as needed; activity does not prove a visible result.
 After disconnect, reconnect and refresh session, workspace, and screen state. Events do not recover missed state.
@@ -137,4 +145,12 @@ Raw terminal output bytes containing text and terminal control sequences. Files 
 
 ### Semantic Snapshot
 
-Optional application-provided structured UI state read with `show --format semantic`. For applications launched with the OpenTUI host profile, Terma advertises a private `TERMA_SEMANTIC_SOCKET`; a cooperating application may expose one `semantic.snapshot` capability over it. No provider produces an empty snapshot. Semantic state describes interactable application elements and complements, but does not replace, visible terminal evidence from `show`. The OpenTUI adapter package derives snapshots consistently from a live renderer.
+Optional application-provided structured UI state read with `show --format semantic`.
+For OpenTUI host launches, Terma provides a private `TERMA_SEMANTIC_SOCKET`.
+A cooperating application advertises `semantic.snapshot` and optionally `semantic.events` in the version 1 hello.
+Without a provider, snapshot reads return an empty snapshot.
+Semantic state complements, but does not replace, visible terminal evidence from `show`.
+The OpenTUI adapter derives snapshots and semantic changes from a live renderer.
+After hello/ready, Terma enables `semantic.watch` only while semantic listeners exist and restores it after provider reconnect.
+The provider establishes its baseline and sends `baseline` when observation starts, not at application startup.
+It then sends changes only when semantic state changes and stops observation when the last listener leaves.

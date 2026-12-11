@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Event, EventKind};
+use super::{Event, EventKind, SemanticChange};
 use crate::session::{Session, TabPosition, TerminalTarget, terminal_target};
 use crate::workspace::{PaneId, WindowId};
 
@@ -31,11 +31,11 @@ pub(crate) struct Window<'a> {
 }
 
 pub(crate) trait Source {
-    fn visit(&self, visit: impl FnMut(PaneId, &Session, Option<Window<'_>>));
+    fn visit(&mut self, visit: impl FnMut(PaneId, &mut Session, Option<Window<'_>>));
 }
 
 impl Source for Session {
-    fn visit(&self, mut visit: impl FnMut(PaneId, &Session, Option<Window<'_>>)) {
+    fn visit(&mut self, mut visit: impl FnMut(PaneId, &mut Session, Option<Window<'_>>)) {
         visit(0, self, None);
     }
 }
@@ -46,6 +46,7 @@ struct Pane {
     size: (u16, u16, u16, u16),
     output: Option<Instant>,
     bells: u64,
+    semantic_host: bool,
     exited: bool,
     seen: bool,
 }
@@ -76,6 +77,7 @@ impl Scope {
 struct Subscriber {
     stream: UnixStream,
     scope: Scope,
+    semantic: bool,
     seq: u64,
 }
 
@@ -102,6 +104,7 @@ impl Event {
             window: None,
             cols: None,
             rows: None,
+            changes: Vec::new(),
         }
     }
 }
@@ -112,19 +115,22 @@ pub(crate) struct Hub {
     subscribers: Vec<Subscriber>,
     buffer: Vec<u8>,
     last_probe: Option<Instant>,
+    watching: bool,
 }
 
 impl Hub {
     pub(crate) fn has_subscribers(&self) -> bool {
-        !self.subscribers.is_empty()
+        // A final pass must switch off providers if a nonblocking event write failed.
+        !self.subscribers.is_empty() || self.watching
     }
 
     pub(crate) fn subscribe(
         &mut self,
         stream: &UnixStream,
-        source: &impl Source,
+        source: &mut impl Source,
         window: Option<String>,
         pane: Option<u32>,
+        semantic: bool,
     ) -> Result<()> {
         let target = terminal_target(window, pane)?;
         if self.subscribers.len() == MAX_SUBSCRIBERS {
@@ -154,11 +160,20 @@ impl Hub {
                 Scope::Pane(id)
             }
         };
+        if semantic {
+            ensure!(
+                self.panes
+                    .iter()
+                    .any(|(&id, pane)| pane.semantic_host && scope.matches(id, pane)),
+                "semantic events require a session or workspace launched with --host opentui"
+            );
+        }
         let stream = stream.try_clone()?;
         stream.set_nonblocking(true)?;
         let mut client = Subscriber {
             stream,
             scope,
+            semantic,
             seq: 0,
         };
         if client.send(&mut Event::boundary(EventKind::Ready), &mut self.buffer) {
@@ -175,7 +190,7 @@ impl Hub {
         self.last_probe = Some(Instant::now());
     }
 
-    pub(crate) fn publish(&mut self, source: &impl Source) {
+    pub(crate) fn publish(&mut self, source: &mut impl Source) {
         if !self.has_subscribers() {
             return;
         }
@@ -199,7 +214,8 @@ impl Hub {
         });
     }
 
-    fn observe(&mut self, source: &impl Source) {
+    fn observe(&mut self, source: &mut impl Source) {
+        self.watching = false;
         let clients = &mut self.subscribers;
         let buffer = &mut self.buffer;
         source.visit(|id, session, window| {
@@ -210,7 +226,10 @@ impl Hub {
             let bells = session.terminal.bell_count();
             let exited = session.exit_observed();
             let pane = self.panes.entry(id).or_insert_with(|| {
-                let pane = Pane { window: name.map(str::to_owned), layout, size, output, bells, exited: false, seen: false };
+                let pane = Pane {
+                    window: name.map(str::to_owned), layout, size, output, bells,
+                    semantic_host: session.launch.opentui_host, exited: false, seen: false,
+                };
                 notify(clients, buffer, id, &pane, EventKind::Layout);
                 pane
             });
@@ -219,7 +238,7 @@ impl Hub {
                 if pane.window_id() != layout.map(|l| l.id) {
                     // The old window's listeners need to forget this pane. Pane subscribers
                     // follow its stable ID and receive only the new location.
-                    deliver(clients, buffer, id, pane, EventKind::Removed, |scope| {
+                    deliver(clients, buffer, id, pane, EventKind::Removed, Vec::new(), |scope| {
                         matches!(scope, Scope::Window(old) if Some(old) == pane.window_id())
                     });
                 }
@@ -241,6 +260,17 @@ impl Hub {
                 pane.bells = bells;
                 notify(clients, buffer, id, pane, EventKind::Bell);
             }
+            if let Some(host) = &mut session.semantic {
+                let interested = clients.iter().any(|s| s.semantic && s.scope.matches(id, pane));
+                self.watching |= interested;
+                host.set_watching(interested);
+                if interested {
+                    let changes = host.take_changes();
+                    if !changes.is_empty() {
+                        deliver(clients, buffer, id, pane, EventKind::Semantic, changes, |scope| scope.matches(id, pane));
+                    }
+                }
+            }
             if !pane.exited && exited {
                 pane.exited = true;
                 notify(clients, buffer, id, pane, EventKind::Exit);
@@ -261,6 +291,7 @@ impl Hub {
             client.send(&mut Event::boundary(EventKind::Closed), &mut self.buffer);
         }
         self.panes.clear();
+        self.watching = false;
     }
 }
 
@@ -271,7 +302,7 @@ fn notify(
     pane: &Pane,
     kind: EventKind,
 ) {
-    deliver(clients, buffer, id, pane, kind, |scope| {
+    deliver(clients, buffer, id, pane, kind, Vec::new(), |scope| {
         scope.matches(id, pane)
     });
 }
@@ -282,11 +313,19 @@ fn deliver(
     id: PaneId,
     pane: &Pane,
     kind: EventKind,
+    changes: Vec<SemanticChange>,
     matches: impl Fn(Scope) -> bool,
 ) {
     let mut event = None;
+    let mut changes = changes;
     clients.retain_mut(|client| {
-        !matches(client.scope)
+        let subscribed = match kind {
+            EventKind::Semantic => client.semantic,
+            EventKind::Exit | EventKind::Removed => true,
+            _ => !client.semantic,
+        };
+        !subscribed
+            || !matches(client.scope)
             || client.send(
                 event.get_or_insert_with(|| Event {
                     seq: 0,
@@ -295,6 +334,7 @@ fn deliver(
                     window: pane.window.clone(),
                     cols: Some(pane.size.0),
                     rows: Some(pane.size.1),
+                    changes: std::mem::take(&mut changes),
                 }),
                 buffer,
             )
@@ -305,6 +345,66 @@ fn deliver(
 mod tests {
     use super::*;
     use std::io::{ErrorKind, Read};
+
+    #[test]
+    fn semantic_and_activity_listeners_share_lifecycle_but_not_payloads() {
+        let (activity, plain_reader) = UnixStream::pair().unwrap();
+        let (semantic, ui_reader) = UnixStream::pair().unwrap();
+        let mut clients = vec![
+            Subscriber {
+                stream: activity,
+                scope: Scope::All,
+                semantic: false,
+                seq: 1,
+            },
+            Subscriber {
+                stream: semantic,
+                scope: Scope::Pane(3),
+                semantic: true,
+                seq: 1,
+            },
+        ];
+        let pane = Pane {
+            window: None,
+            layout: None,
+            size: (80, 24, 9, 18),
+            output: None,
+            bells: 0,
+            semantic_host: true,
+            exited: false,
+            seen: true,
+        };
+        let mut buffer = Vec::new();
+        notify(&mut clients, &mut buffer, 3, &pane, EventKind::Output);
+        deliver(
+            &mut clients,
+            &mut buffer,
+            3,
+            &pane,
+            EventKind::Semantic,
+            vec![SemanticChange::Opened],
+            |scope| scope.matches(3, &pane),
+        );
+        notify(&mut clients, &mut buffer, 3, &pane, EventKind::Exit);
+        drop(clients);
+
+        for (reader, kind) in [
+            (plain_reader, EventKind::Output),
+            (ui_reader, EventKind::Semantic),
+        ] {
+            let mut events = serde_json::Deserializer::from_reader(reader).into_iter::<Event>();
+            let first = events.next().unwrap().unwrap();
+            assert_eq!((first.seq, first.kind), (1, kind));
+            if kind == EventKind::Semantic {
+                assert_eq!(first.changes, [SemanticChange::Opened]);
+            } else {
+                assert!(first.changes.is_empty());
+            }
+            let last = events.next().unwrap().unwrap();
+            assert_eq!((last.seq, last.kind), (2, EventKind::Exit));
+            assert!(events.next().is_none());
+        }
+    }
 
     #[test]
     fn a_full_subscriber_cannot_stall_or_discard_another_subscribers_events() {
@@ -321,6 +421,7 @@ mod tests {
             .map(|stream| Subscriber {
                 stream,
                 scope: Scope::All,
+                semantic: false,
                 seq: 1,
             })
             .into_iter()
@@ -331,6 +432,7 @@ mod tests {
             size: (80, 24, 9, 18),
             output: None,
             bells: 1,
+            semantic_host: false,
             exited: false,
             seen: true,
         };

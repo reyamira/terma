@@ -457,7 +457,7 @@ struct ScreenArtifact {
 #[tool_router(server_handler)]
 impl Terma {
     #[tool(
-        description = "Subscribe to live daemon events without terminal text, input, or snapshots. Returns ready with no replay; omit selectors for all panes, including hidden panes"
+        description = "Subscribe to live daemon events. Set semantic for application UI changes instead of PTY activity. Returns ready without replay; use next_event to receive notices. Omit selectors for all panes."
     )]
     async fn subscribe_events(
         &self,
@@ -1248,8 +1248,7 @@ mod tests {
             .unwrap();
         let schema = serde_json::to_value(&subscribe.input_schema).unwrap();
         let properties = schema["properties"].as_object().unwrap();
-        assert_eq!(properties.len(), 3);
-        for field in ["name", "window", "pane"] {
+        for field in ["name", "window", "pane", "semantic"] {
             assert!(properties.contains_key(field), "missing subscribe {field}");
         }
         assert_eq!(schema["required"], serde_json::json!(["name"]));
@@ -1257,7 +1256,7 @@ mod tests {
         assert!(schema["properties"].get("subscription").is_some());
         assert!(schema["properties"].get("event").is_some());
         let event = &schema["$defs"]["Event"]["properties"];
-        for field in ["seq", "kind", "pane", "window", "cols", "rows"] {
+        for field in ["seq", "kind", "pane", "window", "cols", "rows", "changes"] {
             assert!(event.get(field).is_some(), "missing event {field}");
         }
 

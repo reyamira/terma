@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
-import { createServer } from "node:net"
+import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BoxRenderable } from "@opentui/core"
+import { BoxRenderable, TextRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { elements, provideTerma, semanticSnapshot } from "./index"
 import { provideSemanticSnapshot } from "./provider"
@@ -189,7 +189,7 @@ test("provides semantic snapshots over the discovered Terma socket", async () =>
       for (const line of lines) {
         const message = JSON.parse(line)
         if (message.type === "hello") {
-          expect(message.capabilities).toEqual(["semantic.snapshot"])
+          expect(message.capabilities).toEqual(["semantic.snapshot", "semantic.events"])
           socket.write(`${JSON.stringify({ type: "ready", protocolVersion: 1 })}\n`)
           socket.write(`${JSON.stringify({ type: "semantic.snapshot", id: 1 })}\n`)
         }
@@ -346,5 +346,221 @@ test("keeps retrying when the first reconnect attempt fails", async () => {
   } finally {
     provider.close()
     await rm(directory, { recursive: true, force: true })
+  }
+})
+
+type ProviderMessage = {
+  type: string
+  changes?: string[]
+  [key: string]: unknown
+}
+
+async function semanticHost() {
+  const directory = await mkdtemp(join(tmpdir(), "terma-opentui-events-"))
+  const socketPath = join(directory, "semantic.sock")
+  const sockets = new Set<Socket>()
+  const messages: ProviderMessage[] = []
+  const waiting = new Map<string, (message: ProviderMessage) => void>()
+  let current: Socket | undefined
+  let requestId = 0
+  const server = createServer((socket) => {
+    current = socket
+    sockets.add(socket)
+    socket.once("close", () => sockets.delete(socket))
+    socket.setEncoding("utf8")
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line) as ProviderMessage
+        if (message.type === "hello") {
+          socket.write('{"type":"ready","protocolVersion":1}\n')
+        }
+        const resolve = waiting.get(message.type)
+        if (resolve) {
+          waiting.delete(message.type)
+          resolve(message)
+        } else messages.push(message)
+      }
+    })
+  })
+  const listening = Promise.withResolvers<void>()
+  server.once("error", listening.reject)
+  server.listen(socketPath, listening.resolve)
+  await listening.promise
+  function send(message: unknown) {
+    if (!current) throw new Error("Provider is not connected")
+    current.write(`${JSON.stringify(message)}\n`)
+  }
+  function next(type: string): Promise<ProviderMessage> {
+    const index = messages.findIndex((message) => message.type === type)
+    if (index >= 0) return Promise.resolve(messages.splice(index, 1)[0]!)
+    const { promise, resolve } = Promise.withResolvers<ProviderMessage>()
+    waiting.set(type, resolve)
+    return promise
+  }
+  return {
+    socketPath,
+    next,
+    send,
+    async watch(enabled: boolean) {
+      send({ type: "semantic.watch", enabled })
+      send({ type: "semantic.snapshot", id: ++requestId })
+      await next("result")
+    },
+    disconnect() {
+      current?.destroy()
+    },
+    async close() {
+      for (const socket of sockets) socket.destroy()
+      const closed = Promise.withResolvers<void>()
+      server.close((error) => (error ? closed.reject(error) : closed.resolve()))
+      await closed.promise
+      await rm(directory, { recursive: true, force: true })
+    },
+  }
+}
+
+test("reports only semantic changes from rendered state and explicit application signals", async () => {
+  const setup = await createTestRenderer({ width: 30, height: 8 })
+  const button = new BoxRenderable(setup.renderer, {
+    id: "private-control-id",
+    width: 20,
+    height: 2,
+    focusable: true,
+  })
+  const text = new TextRenderable(setup.renderer, { content: "Private account label" })
+  button.add(text)
+  setup.renderer.root.add(button)
+  await setup.renderOnce()
+  const host = await semanticHost()
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+  })
+  const changed = (changes: string[]) => ({
+    type: "semantic.changed",
+    changes,
+  })
+
+  try {
+    expect(await provider.ready).toBe(true)
+    expect((await host.next("hello")).capabilities).toEqual(["semantic.snapshot", "semantic.events"])
+    provider.notify("completed")
+    await host.watch(true)
+    expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
+
+    await setup.renderOnce()
+    await setup.renderOnce()
+    provider.notify("opened")
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened"]))
+
+    text.content = "Another private label"
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"]))
+
+    button.focus()
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["focused"]))
+    button.blur()
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["blurred"]))
+
+    Reflect.set(button, "disabled", true)
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["disabled"]))
+    Reflect.set(button, "disabled", false)
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["enabled"]))
+
+    const added = new BoxRenderable(setup.renderer, {
+      id: "another-private-id",
+      width: 10,
+      height: 1,
+      focusable: true,
+    })
+    setup.renderer.root.add(added)
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["added"]))
+    added.visible = false
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["removed"]))
+
+    for (let index = 0; index < 10_000; index++) {
+      provider.notify("completed")
+      provider.notify("opened")
+    }
+    expect(await host.next("semantic.changed")).toEqual(changed(["completed", "opened"]))
+    expect(() => provider.notify("private text" as "completed")).toThrow(TypeError)
+    expect(() => provider.notify("baseline" as "completed")).toThrow(TypeError)
+
+    await host.watch(false)
+    text.content = "Unobserved label"
+    await setup.renderOnce()
+    provider.notify("completed")
+    await host.watch(true)
+    expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
+    await host.watch(true)
+    provider.notify("opened")
+    expect(await host.next("semantic.changed")).toEqual(changed(["opened"]))
+
+    host.disconnect()
+    await host.next("hello")
+    text.content = "Label after reconnect"
+    await setup.renderOnce()
+    provider.notify("completed")
+    await host.watch(true)
+    expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
+    setup.renderer.destroy()
+  } finally {
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("removes render observation while unwatched, disconnected, and closed", async () => {
+  const host = await semanticHost()
+  let active = false
+  let observations = 0
+  const provider = provideSemanticSnapshot({
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    snapshot: () => ({ format: "terma-semantic-snapshot-v1", nodes: [] }),
+    observe(notify) {
+      active = true
+      observations++
+      notify("baseline")
+      return () => {
+        active = false
+      }
+    },
+  })
+  try {
+    await provider.ready
+    await host.next("hello")
+    expect(active).toBe(false)
+    await host.watch(true)
+    expect(active).toBe(true)
+    expect((await host.next("semantic.changed")).changes).toEqual(["baseline"])
+    await host.watch(true)
+    expect(observations).toBe(1)
+    await host.watch(false)
+    expect(active).toBe(false)
+    await host.watch(true)
+    expect((await host.next("semantic.changed")).changes).toEqual(["baseline"])
+    host.disconnect()
+    await host.next("hello")
+    expect(active).toBe(false)
+    await host.watch(true)
+    expect((await host.next("semantic.changed")).changes).toEqual(["baseline"])
+    provider.close()
+    expect(active).toBe(false)
+    expect(observations).toBe(3)
+  } finally {
+    provider.close()
+    await host.close()
   }
 })

@@ -169,20 +169,34 @@ Full-screen alternate-screen TUIs do not produce useful logs; read their visible
 ```bash
 terma events demo
 terma events workspace --window editor
+terma events workspace --semantic --pane 1
 ```
 
-`terma events NAME [--window WINDOW | --pane ID]` emits JSON Lines only.
+`terma events NAME [--semantic] [--window WINDOW | --pane ID]` emits JSON Lines only.
 The first event is `ready`; the command exits on `closed`. Ctrl+C unsubscribes without stopping the session.
 Subscribe before actions, wait for `ready`, then perform actions through another command or client.
 Events contain activity metadata, not terminal text, input, or screen snapshots. Read screens as needed.
 
 Events have `seq`, `kind`, and optional `pane`, `window`, `cols`, and `rows` fields.
 `ready` has sequence 0; subsequent events have consecutive sequence numbers for that subscription.
-Kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
+Default kinds are `ready`, `output`, `bell`, `resize`, `layout`, `exit`, `removed`, and `closed`.
 `output` reports PTY activity and can combine activity within a daemon loop.
 `layout` covers creation, rename, selection, movement, zoom, layout, and tab changes.
 `exit` reports application exit; `removed` reports a lost pane.
 `closed` ends the subscription after session stop, direct application exit, or loss of its scoped target.
+
+`--semantic` selects `ready`, `semantic`, `exit`, `removed`, and `closed` only, without PTY activity.
+Launch the session or workspace with `--host opentui`. Only providers advertising `semantic.events` can report UI changes.
+Each `semantic` event adds a nonempty `changes` array:
+
+```json
+{"seq":1,"kind":"semantic","pane":0,"cols":80,"rows":24,"changes":["added"]}
+```
+
+Change values are `baseline`, `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, `updated`, `completed`, and `opened`.
+They contain no IDs, labels, arbitrary text, or snapshots. The daemon combines distinct changes between turns.
+The provider sends `baseline` when its first listener starts watching, not for every subscriber.
+Read `show --format semantic` for current structured state. Default subscriptions stay unchanged.
 
 With no selector, events cover all panes, including hidden panes.
 `--window` matches an exact name and binds the window's stable identity, including after renames.
@@ -193,10 +207,12 @@ MCP uses the same events:
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `subscribe_events` | `{name, window?, pane?}` | `{subscription: string, event: Event}` with `ready` |
+| `subscribe_events` | `{name, window?, pane?, semantic?}` | `{subscription: string, event: Event}` with `ready` |
 | `next_event` | `{subscription, timeoutMs?}` | `{event: Event \| null}` |
 | `unsubscribe_events` | `{subscription}` | Ends the subscription |
 
+Set `semantic: true` for the semantic-only stream. MCP clients pull queued daemon push events through `next_event`.
+These are tool calls, not unsolicited MCP notifications or MCP tasks.
 `timeoutMs` defaults to 5000 and permits at most 30000. A timeout returns `null` without ending the subscription.
 Subscription IDs belong to one MCP process. Allow only one outstanding read per subscription.
 Subscriptions receive new events only, without replay. Each daemon permits 64 independent subscribers.
@@ -304,8 +320,8 @@ const semanticProvider = provideTerma(renderer, {
 renderer.once("destroy", () => semanticProvider.close())
 ```
 
-See [docs/semantic-protocol.md](docs/semantic-protocol.md) for the versioned handshake, snapshot
-messages, limits, timeout behavior, and output contract.
+See [docs/semantic-protocol.md](docs/semantic-protocol.md) for the version 1 handshake, snapshots,
+opt-in semantic events, limits, and timeout behavior.
 
 ## Enter A Shared Workspace
 

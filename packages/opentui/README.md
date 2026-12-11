@@ -1,6 +1,6 @@
 # @terma/opentui
 
-Expose a consistent semantic snapshot from any OpenTUI application controlled by Terma.
+Expose semantic snapshots and live semantic changes from an OpenTUI application controlled by Terma.
 
 ```bash
 bun add @terma/opentui @opentui/core
@@ -14,8 +14,6 @@ import { provideTerma } from "@terma/opentui"
 const terma = provideTerma(renderer, {
   application: { name: "my-tui", version: "1.0.0" },
 })
-
-renderer.once("destroy", () => terma.close())
 ```
 
 Outside Terma the integration is a no-op.
@@ -24,6 +22,7 @@ Launch the application with Terma's OpenTUI host profile, then inspect the seman
 ```bash
 terma start app --host opentui -- my-tui
 terma show app --format semantic
+terma events app --semantic
 ```
 
 The package walks the live OpenTUI render tree and consistently discovers visible focused editors,
@@ -32,6 +31,38 @@ numeric element handles without requiring every application to maintain its own 
 
 `elements(renderer)` and `semanticSnapshot(renderer)` are also exported for tests and custom
 integrations.
+
+## Semantic events
+
+`provideTerma` observes rendered semantic state only while Terma requests semantic events.
+It uses OpenTUI's `addPostProcessFn` hook and reads the completed frame in a microtask.
+It does not poll or take background snapshots when no semantic subscriber exists.
+
+Each watch starts with one `baseline` event.
+Later events report `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, or `updated` changes.
+Label and role changes produce `updated`.
+Boolean `disabled` or `enabled` properties provide disabled state when a renderable exposes them.
+OpenTUI controls without these properties remain enabled.
+
+Send an application-specific signal when an operation completes or opens a view:
+
+```ts
+terma.notify("completed")
+terma.notify("opened")
+```
+
+`notify` accepts any `SemanticChange` except `baseline`, which the provider sends automatically.
+It has no effect while observation is off.
+The package exports the `Provider` and `SemanticChange` types.
+
+Notifications contain only fixed change names, never element IDs, labels, or snapshots.
+The provider combines repeated changes within one event-loop turn and waits for socket drain under backpressure.
+It removes render hooks when watching stops, the socket disconnects, or the provider closes.
+A reconnect needs a new watch and starts a new baseline.
+Renderer destruction closes the provider automatically.
+Call `terma.close()` to stop the integration earlier.
+
+Snapshot-only hosts still work without enabling semantic events.
 
 This package is released with Terma's fixed-version package group. See the repository's
 `docs/releasing.md` process rather than publishing this directory directly.
