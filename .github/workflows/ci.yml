@@ -30,5 +30,8 @@ jobs:
       - run: bun run --cwd packages/opentui typecheck
       - run: bun run --cwd packages/opentui test
       - run: bun run --cwd packages/opentui release:check
-      - run: bun run validate:npm "$PWD/target/release/terma"
+      - name: Validate packed consumers with npm 11
+        run: npm exec --yes --package=npm@11 -- bun run validate:npm "$PWD/target/release/terma"
+      - name: Validate packed consumers with npm 12
+        run: npm exec --yes --package=npm@12 -- bun run validate:npm "$PWD/target/release/terma"
       - run: cargo package

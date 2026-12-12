@@ -44,7 +44,7 @@ cargo package --list
 cargo package
 ```
 
-Source builds require Rust 1.93 or newer and Zig 0.15.2. JavaScript tools use Bun 1.4.5 and Node 26.4 or newer with npm 11.
+Source builds require Rust 1.93 or newer and Zig 0.15.2. JavaScript tools use Bun 1.4.5 and Node 26.4 or newer with npm 11 or 12.
 Install the current source with `cargo install --path . --locked`. See the [installation guide](docs/install.md) for package setup and Homebrew paths.
 
 ## Releases

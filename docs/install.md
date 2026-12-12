@@ -42,7 +42,7 @@ Running sessions keep their original daemon. If a command reports a missing capa
 
 ## JavaScript integrations
 
-Use the same Terma source revision for the executable and the JavaScript packages. Build the packages once with Bun 1.4.5 and Node.js 26.4 or later with npm 11.
+Use the same Terma source revision for the executable and the JavaScript packages. Build the packages once with Bun 1.4.5 and Node.js 26.4 or later with npm 11 or 12.
 
 From the Terma source directory:
 

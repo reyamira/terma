@@ -58,9 +58,12 @@ export async function packNativePackage(target, binary, output) {
 export function pack(directory, output, ignoreScripts = false) {
   const flags = ["pack", "--json", "--pack-destination", output]
   if (ignoreScripts) flags.push("--ignore-scripts")
-  const stdout = run("npm", flags, directory)
-  const [{ filename }] = JSON.parse(stdout)
-  return join(output, filename)
+  // npm 11 returns an array; npm 12 keys the same entries by package name.
+  const packages = Object.values(JSON.parse(run("npm", flags, directory)))
+  if (packages.length !== 1 || !packages[0]?.filename) {
+    throw new Error(`expected npm pack to return one tarball filename for ${directory}`)
+  }
+  return join(output, packages[0].filename)
 }
 
 export function run(command, args, cwd) {
