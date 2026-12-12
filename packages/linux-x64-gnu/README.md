@@ -1,3 +1,3 @@
 # @terma/linux-x64-gnu
 
-Native Linux x64 GNU `terma` binary installed automatically by `@terma/test`.
+Native GNU/Linux x64 `terma` binary for `@terma/test`. For local development, [build Terma from source](../../docs/typescript-client.md) and set `TERMA_BINARY`.

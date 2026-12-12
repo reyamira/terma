@@ -415,7 +415,7 @@ Default activity subscriptions stay unchanged.
 MCP tools pull queued daemon events through `next_event` and remain available to clients without native Events support.
 For supporting clients, `terma mcp` also exposes the MCP Events beta extension over stdio.
 Discover with `server/discover` using protocol version `2026-07-28` and the `io.modelcontextprotocol/events` client extension.
-Send both values in request `_meta` on every request; see the [README example](../README.md#native-mcp-events).
+Send both values in request `_meta` on every request; see the [native MCP example](mcp.md#native-mcp-events).
 `events/list` advertises `terma.session` with `delivery: ["push"]`.
 For semantic activity, open `events/stream` with
 `{name: "terma.session", arguments: {name: "app", semantic: true}, cursor: null}`.

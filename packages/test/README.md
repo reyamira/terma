@@ -2,13 +2,16 @@
 
 Typed terminal application control and testing client for `terma driver`, with stable screen snapshots, keyboard interaction, readable logs, recordings, and opt-in failure evidence.
 
-Install the package alongside Vitest:
+Use the [local build instructions](../../docs/typescript-client.md) from the Terma checkout.
+After building, run these commands in your test project. Replace `/path/to/terma` with your checkout path.
 
 ```bash
-bun add -d @terma/test vitest
+bun add -d /path/to/terma/packages/test vitest
+export TERMA_BINARY="$(command -v terma)"
+"$TERMA_BINARY" --version
 ```
 
-The matching native `terma` binary is installed automatically on macOS or GNU/Linux on arm64 or x64:
+Create a test client with the local binary:
 
 ```ts
 import { Terma } from "@terma/test"
@@ -16,7 +19,8 @@ import { Terma } from "@terma/test"
 await using terminal = await Terma.make()
 ```
 
-For custom builds, the runtime resolves `binaryPath` first, then `TERMA_BINARY`, then the installed native package.
+The client checks `binaryPath` first, then `TERMA_BINARY`, then a matching installed native package.
+Bun may warn about missing optional `@terma` platform packages. With `TERMA_BINARY` set, you do not need them.
 
 Visible screen text and frames are stable snapshot surfaces:
 

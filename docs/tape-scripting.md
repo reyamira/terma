@@ -4,6 +4,11 @@
 from a `.terma` recording: the tape describes intended actions, while a recording stores the timed
 terminal events that actually occurred. Video export remains a separate command after playback.
 
+From the repository root, try `terma play examples/theme.tape` with Python 3.
+The [picker tape](../examples/theme.tape) checks the highlighted option and the first color, then stops its session.
+It does not record. Review unfamiliar tapes as executable code before running them.
+For recording and export, see [the video example](sessions.md#record-and-export-video).
+
 ## Execution Contract
 
 `play` reads at most 1 MiB of UTF-8, parses and validates every non-comment line, checks the working

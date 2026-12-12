@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a reproducible problem with Terma.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Treat this report and its attachments as public.
+        Terminal captures can expose commands, typed input, tokens, private paths, hostnames, and application content.
+        `.terma` and older `.termctrl` recordings can contain input and output absent from the final screen.
+        Use synthetic data when possible. Review logs, screenshots, ANSI dumps, JSON frames, recordings, and video before sharing.
+        Do not attach credentials or private runtime files. Ask for a secure reporting route before sharing sensitive security details.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Terma version or commit, installation method, OS and architecture, target application and version, and interface used.
+      placeholder: |
+        Terma version or commit:
+        Installation method (local build, package, other):
+        OS and architecture:
+        Target application and version:
+        Interface (CLI, MCP, TypeScript client, OpenTUI provider):
+        Relevant runtime versions:
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Give exact commands or client calls and the smallest example that shows the problem. Replace private values with synthetic data.
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What should happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: What happened instead? Include the exact error and whether the problem is consistent or intermittent.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Additional evidence
+      description: Optional sanitized output, a synthetic example, or a reviewed capture. Do not upload raw terminal recordings without reviewing all input and output.

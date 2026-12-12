@@ -339,7 +339,7 @@ These tools pull queued daemon events and remain available to clients without na
 `terma mcp` also exposes the MCP Events beta extension over stdio for supporting clients.
 Discover through `server/discover` with protocol version `2026-07-28` and the `io.modelcontextprotocol/events` client extension.
 Send the protocol version and client capabilities in `_meta` on every request; see the
-[complete README example](../README.md#native-mcp-events).
+[complete MCP example](mcp.md#native-mcp-events).
 `events/list` advertises `terma.session` with `delivery: ["push"]`.
 `events/stream` takes `{name: "terma.session", arguments: {name, window?, pane?, semantic?, changes?, control?}, cursor: null, heartbeatMs?}`.
 `notifications/events/active` replaces `ready`; `notifications/events/event` carries the unchanged Rust `Event` as `params.data`.

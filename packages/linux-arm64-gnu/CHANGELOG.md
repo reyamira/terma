@@ -1,4 +1,6 @@
-# @kitlangton/terminal-control-linux-arm64-gnu
+# @terma/linux-arm64-gnu
+
+History through 0.6.0 comes from `@kitlangton/terminal-control-linux-arm64-gnu`.
 
 ## 0.6.0
 

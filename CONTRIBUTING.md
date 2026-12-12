@@ -1,0 +1,73 @@
+# Contributing
+
+Use this guide to find the code for a change. [AGENTS.md](AGENTS.md) contains repository rules, toolchain versions, and full checks.
+
+## Code map
+
+An agent request enters through MCP, the CLI, or the TypeScript client. These paths share terminal and session behavior, but not their transports.
+
+| Area | Source and tests |
+| --- | --- |
+| CLI commands and help | [src/main.rs](src/main.rs); process-level coverage in [tests/cli.rs](tests/cli.rs). |
+| MCP requests for existing named sessions | [src/mcp.rs](src/mcp.rs), with [events](src/mcp/events.rs), [tasks](src/mcp/tasks.rs), and [video](src/mcp/video.rs) helpers; inline tests and [tests/cli.rs](tests/cli.rs). |
+| TypeScript requests for isolated sessions | [packages/test/src/index.ts](packages/test/src/index.ts) starts `terma driver`; [src/driver.rs](src/driver.rs) dispatches JSON Lines requests to embedded sessions. Tests live [beside the client](packages/test/src/index.test.ts) and inside the driver. [vitest.ts](packages/test/src/vitest.ts) adds the Vitest adapter. |
+| PTY lifecycle and named-session control | [src/session.rs](src/session.rs) owns embedded sessions and the named-session socket protocol; [src/workspace.rs](src/workspace.rs) owns windows, panes, layout, attachment, and composed recording. Both contain tests. |
+| Waiting, assertions, and events | [src/session/conditions.rs](src/session/conditions.rs), its [helpers](src/session/conditions), and [src/session/events.rs](src/session/events.rs); inline tests cover these contracts. |
+| Application-provided semantics | [src/semantic.rs](src/semantic.rs) handles the application socket. [OpenTUI index.ts](packages/opentui/src/index.ts) maps controls, and [provider.ts](packages/opentui/src/provider.ts) handles the provider connection. See inline Rust tests and [OpenTUI tests](packages/opentui/src/index.test.ts). |
+| Terminal output and artifacts | [src/terminal_core.rs](src/terminal_core.rs) wraps Ghostty; [src/frame.rs](src/frame.rs) defines structured screens. [shot.rs](src/shot.rs), [render.rs](src/render.rs), and [recording.rs](src/recording.rs) capture, render, and replay them. Tests are inline; wire formats live in [schemas](schemas). |
+| Tape scripts | [src/tape.rs](src/tape.rs), called by the CLI; inline tests and [tests/cli.rs](tests/cli.rs). |
+| Website | [site/index.html](site/index.html), [site/style.css](site/style.css), [site/site.js](site/site.js), and [site/assets](site/assets). |
+
+## Boundaries to preserve
+
+- Keep Ghostty terminal ownership on one thread. Its terminal objects are not `Send` or `Sync`.
+- Keep MCP and driver adapters separate: MCP controls named sessions; the driver manages isolated embedded sessions.
+- Keep named-session protocol changes additive. Follow the compatibility and capability rules in [AGENTS.md](AGENTS.md).
+- Treat application semantics as optional provider data, not inferred screen text. See the [semantic protocol](docs/semantic-protocol.md).
+- Keep public commands, client types, protocol docs, and agent guidance aligned. Use [AGENTS.md](AGENTS.md) for the affected documentation list.
+
+## Focused checks
+
+Run `zig version` before the first Rust build. The pinned Ghostty core requires **0.15.2**, not the latest Zig release.
+If another version appears, put the directory containing Zig 0.15.2 first on `PATH` in your build shell.
+
+Run commands from the repository root. Select the affected module or test while working:
+
+```bash
+cargo test --lib driver::tests::
+cargo test --lib session::conditions::
+cargo test --lib semantic::
+cargo test --test cli mcp_
+bun run --cwd packages/test test
+bun run --cwd packages/opentui test
+```
+
+The TypeScript client test command builds the local Rust binary first. Both TypeScript packages also provide a `typecheck` script.
+Use the full checks in [AGENTS.md](AGENTS.md) before finishing code changes; this list does not replace them.
+
+## Issues and pull requests
+
+For bugs, include the version or commit, installation method, OS, target application, exact reproduction steps, and expected and actual results.
+Use a small example with synthetic terminal data where possible. The [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml) prompts for these details.
+
+Keep pull requests focused. Explain the behavior change and list checks actually run, their results, and any limits.
+The [PR template](.github/pull_request_template.md) provides a short outline.
+Follow [docs/releasing.md](docs/releasing.md) for Changesets, package preparation, and publication; a contribution does not authorize publication.
+
+## Terminal data and privacy
+
+Treat reports and attachments as public. Terminal data can contain commands, typed input, tokens, private paths, hostnames, and application content.
+Recordings (`.terma` and older `.termctrl` files) can retain both input and output, including content absent from the final screen.
+Review screenshots, logs, ANSI dumps, JSON frames, recordings, and video before sharing. Prefer a clean synthetic reproduction over editing a sensitive recording.
+Do not post credentials or private runtime files. For sensitive security details, ask for a secure reporting route without disclosing those details publicly.
+
+## Website preview
+
+The website uses static files and needs no package build. From the repository root:
+
+```bash
+python3 -m http.server 8080 --bind 127.0.0.1 --directory site
+```
+
+Open <http://127.0.0.1:8080>. Check changed layout, demo controls, copy buttons, links, and narrow-screen behavior as applicable.
+Stop the server when finished. A local preview does not deploy the site.

@@ -3,7 +3,12 @@
 /packages/*/node_modules
 /packages/*/bin/terma
 /packages/*/dist
-/.terma-artifacts
+.terma-artifacts/
+*.terma
+*.termctrl
+.env
+.env.*
+!.env.example
 /npm-artifacts
 /captures
 /docs/screenshots/*.ansi

@@ -13,7 +13,10 @@ bun run build:npm
 
 Add this checkout's `packages/test` directory as a local dependency in the consumer and install Vitest there.
 Set `TERMA_BINARY` to the absolute path of the installed `terma` executable.
-Native package manifests cover macOS and GNU/Linux on arm64 and x64; do not assume registry binaries are available.
+The optional native packages cover macOS and GNU/Linux on arm64 and x64.
+Bun can report `404` warnings for those `@terma` packages during local setup.
+If the install succeeds, the client uses `TERMA_BINARY` instead. Check the binary with `"$TERMA_BINARY" --version`.
+See the [client setup example](../packages/test/README.md) for the local dependency command.
 
 ## Launch And Interact
 

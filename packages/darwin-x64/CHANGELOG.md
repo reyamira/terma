@@ -1,4 +1,6 @@
-# @kitlangton/terminal-control-darwin-x64
+# @terma/darwin-x64
+
+History through 0.6.0 comes from `@kitlangton/terminal-control-darwin-x64`.
 
 ## 0.6.0
 

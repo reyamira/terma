@@ -1,4 +1,6 @@
-# @kitlangton/terminal-control-opentui
+# @terma/opentui
+
+History through 0.6.0 comes from `@kitlangton/terminal-control-opentui`.
 
 ## 0.6.0
 

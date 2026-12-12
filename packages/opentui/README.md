@@ -3,8 +3,11 @@
 Expose semantic snapshots and live semantic changes from an OpenTUI application controlled by Terma.
 Use OpenTUI 0.4.x from 0.4.1 or 0.9.x from 0.9.17. OpenTUI 0.9.17 requires Bun 1.3.14 or newer, or Node 26.4 or newer.
 
+Follow the [local build instructions](../../docs/releasing.md#local-toolchain) in the Terma checkout.
+In your OpenTUI project, replace `/path/to/terma` with your checkout path:
+
 ```bash
-bun add @terma/opentui @opentui/core
+bun add /path/to/terma/packages/opentui
 ```
 
 Pass the application's live `CliRenderer` during startup:
@@ -184,5 +187,4 @@ Call `terma.close()` to stop the integration earlier.
 
 Snapshot-only hosts still work without enabling semantic events.
 
-This package is released with Terma's fixed-version package group. See the repository's
-`docs/releasing.md` process rather than publishing this directory directly.
+This package belongs to Terma's fixed-version package group. See [release preparation](../../docs/releasing.md) before packaging it.
