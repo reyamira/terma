@@ -43,7 +43,8 @@ const SEMANTIC_ACTIONS_PROTOCOL_VERSION: u8 = 14;
 const SEMANTIC_CONDITIONS_PROTOCOL_VERSION: u8 = 15;
 const SEMANTIC_SELECTORS_PROTOCOL_VERSION: u8 = 16;
 const SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION: u8 = 17;
-const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION;
+const SEMANTIC_FILTERED_ACTIONS_PROTOCOL_VERSION: u8 = 18;
+const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_FILTERED_ACTIONS_PROTOCOL_VERSION;
 pub(crate) const MAX_SEMANTIC_ELEMENT: u64 = 9_007_199_254_740_991;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
@@ -1448,6 +1449,7 @@ enum ProtocolCapability {
     SemanticConditions,
     SemanticSelectors,
     SemanticIndexedActions,
+    SemanticFilteredActions,
 }
 
 impl ProtocolCapability {
@@ -1469,6 +1471,7 @@ impl ProtocolCapability {
             Self::SemanticConditions => SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
             Self::SemanticSelectors => SEMANTIC_SELECTORS_PROTOCOL_VERSION,
             Self::SemanticIndexedActions => SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+            Self::SemanticFilteredActions => SEMANTIC_FILTERED_ACTIONS_PROTOCOL_VERSION,
         }
     }
 
@@ -1522,11 +1525,16 @@ impl ProtocolCapability {
             Self::SemanticIndexedActions => {
                 "running session predates indexed semantic actions; restart it with the current terma"
             }
+            Self::SemanticFilteredActions => {
+                "running session predates filtered semantic actions; restart it with the current terma"
+            }
         }
     }
 
     fn semantic_selector_action(selector: &conditions::SemanticSelector) -> Self {
-        if selector.is_indexed() {
+        if selector.requires_filters() {
+            Self::SemanticFilteredActions
+        } else if selector.is_indexed() {
             Self::SemanticIndexedActions
         } else {
             Self::SemanticSelectors
@@ -5163,9 +5171,23 @@ mod tests {
                 .to_string()
                 .contains("restart it with the current terma")
         );
+        let before_filtered_actions = Response {
+            protocol_version: SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+            ..Response::default()
+        };
+        ProtocolCapability::SemanticIndexedActions
+            .require(&before_filtered_actions)
+            .unwrap();
+        assert!(
+            ProtocolCapability::SemanticFilteredActions
+                .require(&before_filtered_actions)
+                .unwrap_err()
+                .to_string()
+                .contains("restart it with the current terma")
+        );
         assert_eq!(
             Response::default().protocol_version,
-            SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION
+            SEMANTIC_FILTERED_ACTIONS_PROTOCOL_VERSION
         );
     }
 
@@ -5237,6 +5259,15 @@ mod tests {
                 false,
             ),
             (
+                Request::SemanticProbe {
+                    deadline_unix_ms: 1,
+                    pane: None,
+                    window: None,
+                },
+                Some(ProtocolCapability::SemanticConditions),
+                false,
+            ),
+            (
                 Request::SemanticAction {
                     action: SemanticAction::Activate,
                     control: "submit".to_owned(),
@@ -5294,6 +5325,40 @@ mod tests {
                     window: None,
                 },
                 Some(ProtocolCapability::SemanticIndexedActions),
+                false,
+            ),
+            (
+                Request::SemanticSelectorAction {
+                    action: SemanticAction::Activate,
+                    selector: serde_json::from_value(serde_json::json!({
+                        "role": "button",
+                        "index": 0,
+                        "hasNot": {"role": "alert"}
+                    }))
+                    .unwrap(),
+                    element: None,
+                    deadline_unix_ms: 1,
+                    pane: None,
+                    window: None,
+                },
+                Some(ProtocolCapability::SemanticFilteredActions),
+                false,
+            ),
+            (
+                Request::SemanticSelectorAction {
+                    action: SemanticAction::Activate,
+                    selector: serde_json::from_value(serde_json::json!({
+                        "role": "button",
+                        "index": 0,
+                        "within": [{"role": "row", "last": true}]
+                    }))
+                    .unwrap(),
+                    element: None,
+                    deadline_unix_ms: 1,
+                    pane: None,
+                    window: None,
+                },
+                Some(ProtocolCapability::SemanticFilteredActions),
                 false,
             ),
             (
@@ -5577,6 +5642,66 @@ mod tests {
                 serde_json::json!({
                     "role": "button",
                     "within": [{"role": "table"}, {"role": "row", "index": 1}]
+                }),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({
+                    "role": "row",
+                    "has": {"name": "Personal Account"}
+                }),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({
+                    "role": "row",
+                    "hasNot": {"role": "alert"}
+                }),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({"role": "button", "last": true}),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({"name": "Edit", "last": true}),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({
+                    "role": "button",
+                    "index": 0,
+                    "within": [
+                        {"role": "table"},
+                        {"role": "row", "has": {"name": "Personal Account"}}
+                    ]
+                }),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({
+                    "role": "button",
+                    "within": [{"role": "row", "hasNot": {"role": "alert"}}]
+                }),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({
+                    "role": "button",
+                    "within": [{"role": "table"}, {"role": "row", "last": true}]
+                }),
+            ),
+            (
+                SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
+                serde_json::json!({
+                    "role": "button",
+                    "within": [{
+                        "name": "Accounts",
+                        "has": {
+                            "role": "row",
+                            "hasNot": {"role": "alert", "last": true}
+                        }
+                    }]
                 }),
             ),
         ];

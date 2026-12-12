@@ -131,7 +131,7 @@ async function validateNodeConsumer(directory, client, tools) {
     },
   }, null, 2))
   await writeFile(join(directory, "client.test.ts"), `import { describe, expect, test } from "vitest"
-import { Terma, type Session, type SemanticCountMatch, type SemanticItem, type SemanticLocator, type SemanticMatch, type SemanticSelector } from "@terma/test"
+import { Terma, type Session, type SemanticCountMatch, type SemanticFilterOptions, type SemanticItem, type SemanticLocator, type SemanticMatch, type SemanticRelative, type SemanticSelector } from "@terma/test"
 import { extendTermaMatchers } from "@terma/test/vitest"
 extendTermaMatchers(expect)
 
@@ -142,6 +142,39 @@ async function typedDiscovery(session: Session) {
   const scoped = session.getByRole("dialog", { name: "Profile" }).getByLabel("Save Changes")
   const idScoped = session.locator("profile").getByRole("button", { name: "Save Changes" })
   const indexed = session.getByRole("row").nth(1).getByLabel("Delete").nth(0)
+  const filters: SemanticFilterOptions = {
+    name: "Personal Account",
+    has: session.getByLabel("Owner"),
+    hasNot: session.getByRole("alert"),
+  }
+  const filtered = session.getByRole("row").filter(filters).first().getByRole("button", { name: "Edit" })
+  const last = session.getByRole("row").filter({ has: session.getByRole("cell").last() }).last()
+  const relative: SemanticRelative = {
+    role: "cell", has: { control: "owner" }, hasNot: { name: "Locked" },
+    within: [{ role: "group", last: true, has: { name: "Accounts" } }],
+  }
+  const filteredSelector: SemanticSelector = {
+    role: "row", has: relative, hasNot: { role: "alert" }, last: true,
+    within: [{ role: "table", has: { name: "Accounts" }, hasNot: { control: "busy" }, last: true }],
+  }
+  await filtered.click()
+  await expect(last).toHaveCount(1)
+  await expect(session).toHaveSemanticState(filteredSelector, "available")
+  await session.semantic.waitForCount(filteredSelector, 1)
+  // @ts-expect-error Filters take locators, not raw relative selectors.
+  byRole.filter({ has: { role: "cell" } })
+  // @ts-expect-error Filter names are strings.
+  byRole.filter({ name: 1 })
+  // @ts-expect-error Unknown filter clauses are not accepted.
+  byRole.filter({ role: "row" })
+  // @ts-expect-error Last has no numeric argument.
+  byRole.last(1)
+  // @ts-expect-error A last position cannot include an index.
+  const conflictingPosition: SemanticSelector = { role: "row", index: 0, last: true }
+  // @ts-expect-error Exact-ID relatives cannot include filters.
+  const filteredControl: SemanticRelative = { control: "owner", has: { name: "Child" } }
+  // @ts-expect-error Exact-ID scopes cannot use last.
+  const lastControlScope: SemanticSelector = { role: "row", within: [{ control: "table", last: true }] }
   const count: number = await indexed.count({ deadlineMs: 100 })
   const members: SemanticLocator<string>[] = await byRole.all({ deadlineMs: 100 })
   const items: SemanticItem[] = await session.semantic.all({ role: "button", index: 1, within: [{ role: "row", index: 0 }] })
@@ -220,6 +253,7 @@ async function typedDiscovery(session: Session) {
     directIdString, directNoControl, emptySelector, invalidScope,
     count, members, items, directCount, memberControl, indexedControl, indexOnly,
     waitedCount, assertedCount, directWaitedCount, directAssertedCount, pane, observedCount, countElement,
+    filters, filtered, last, relative, filteredSelector, conflictingPosition, filteredControl, lastControlScope,
   ]
 }
 

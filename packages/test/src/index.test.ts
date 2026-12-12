@@ -331,6 +331,9 @@ const collectionApplication = `
     node("row-a", "row", 1, { label: "A" }),
     deleteA,
     node("row-b", "row", 2, { label: "B" }),
+    node("account-a", "text", 8, { label: "Personal Account", parent: "row-a" }),
+    node("alert-b", "alert", 9, { label: "Blocked", parent: "row-b" }),
+    node("account-a-copy", "text", 10, { label: "Personal Account", parent: "row-a" }),
     node("reorder", "control", 5),
     node("replace-b", "control", 6),
     node("remove-b", "control", 7),
@@ -536,6 +539,174 @@ describe("semantic controls", () => {
     expect(await rawIndexedRow.getByLabel("Delete").all()).toEqual([])
     expect(await firstRowDelete.assert("enabled")).toMatchObject({ control: "delete-a", element: 3 })
     expect(await deletes.count()).toBe(1)
+  })
+
+  test("filters candidates by exact name and strict relative descendants with AND semantics", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const rows = session.getByRole("row")
+    const personal = session.getByLabel("Personal Account")
+    const alerts = session.getByRole("alert")
+    expect((await rows.filter({ has: session.getByLabel("Delete") }).all()).map((item) => item.control))
+      .toEqual(["row-a", "row-b"])
+    expect((await rows.filter({ has: session.locator("delete-b") }).all()).map((item) => item.control))
+      .toEqual(["row-b"])
+    expect((await rows.filter({ hasNot: alerts }).all()).map((item) => item.control)).toEqual(["row-a"])
+    const account = rows.filter({ has: personal }).filter({ name: "A", hasNot: alerts })
+    expect(await account.assert("available")).toMatchObject({ control: "row-a" })
+    expect(await account.last().getByLabel("Delete").assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await rows.filter({ name: "B", has: personal }).count()).toBe(0)
+    expect(await rows.filter({ has: personal, hasNot: personal }).count()).toBe(0)
+    expect(await rows.filter({ has: session.getByRole("row") }).count()).toBe(0)
+    expect(await rows.filter({ has: session.locator("row-a") }).count()).toBe(0)
+    expect(await rows.filter({ has: session.locator("reorder") }).count()).toBe(0)
+    expect(await session.getByRole("button").filter({ has: rows }).count()).toBe(0)
+    for (const name of ["a", " A ", "Personal Account"]) {
+      expect(await rows.filter({ name }).count()).toBe(0)
+    }
+    expect(await session.getByRole("button").filter({ name: "Delete" }).count()).toBe(2)
+  })
+
+  test("resolves nested relative scopes inside each candidate and preserves filtered descendant scopes", async () => {
+    await using session = await launchSemantic()
+    const saves = session.getByLabel("Save Changes")
+    const actions = session.getByRole("group").filter({ has: saves })
+    const relativeSave = actions.last().getByRole("button")
+    const profile = session.getByRole("dialog").filter({ has: relativeSave })
+    expect(await profile.assert("available")).toMatchObject({ control: "profile" })
+    expect(await session.getByRole("dialog").filter({
+      has: session.getByRole("group").getByLabel("Save Changes"),
+    }).count()).toBe(1)
+    expect(await session.getByRole("dialog").filter({
+      hasNot: session.getByRole("group").getByLabel("Save Changes"),
+    }).assert("available")).toMatchObject({ control: "archive" })
+    const save = profile.getByRole("group").filter({ name: "Actions", has: saves })
+      .first().getByRole("button", { name: "Save Changes" })
+    expect(await save.assertCount(1)).toEqual({ pane: 0, count: 1 })
+    expect(await save.focus()).toMatchObject({ action: "focus", control: "submit" })
+    expect(await save.assert("focused")).toMatchObject({ control: "submit" })
+    expect(await session.semantic.count({
+      role: "dialog",
+      has: { role: "button", within: [{ role: "group", has: { name: "Save Changes" }, last: true }] },
+    })).toBe(1)
+    expect(await session.semantic.count({
+      role: "button",
+      within: [{ role: "dialog", has: { control: "submit" }, hasNot: { role: "alert" }, last: true }],
+    })).toBe(1)
+  })
+
+  test("re-resolves first and last after collection reordering and removal without filtering state", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const deletes = session.getByLabel("Delete")
+    const first = deletes.first()
+    const last = deletes.last()
+    const rows = session.getByRole("row").filter({ has: deletes })
+    const firstRowDelete = rows.first().getByLabel("Delete")
+    const lastRowDelete = rows.last().getByLabel("Delete")
+    expect(await first.assert("disabled")).toMatchObject({ control: "delete-b" })
+    expect(await last.assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await firstRowDelete.assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await lastRowDelete.assert("disabled")).toMatchObject({ control: "delete-b" })
+    await expect(first.focus()).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    const original = await last.assert("available")
+    await session.locator("reorder").click()
+    expect(await first.assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await last.assert("disabled")).toMatchObject({ control: "delete-b" })
+    expect(await firstRowDelete.assert("disabled")).toMatchObject({ control: "delete-b" })
+    expect(await lastRowDelete.assert("enabled")).toMatchObject({ control: "delete-a" })
+    await expect(last.focus(original)).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    await session.locator("remove-b").click()
+    expect(await first.assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await last.assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await firstRowDelete.assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await lastRowDelete.assert("enabled")).toMatchObject({ control: "delete-a" })
+    expect(await session.getByLabel("Missing").last().count()).toBe(0)
+    expect(await session.getByLabel("Missing").last().waitFor("absent")).toEqual({ pane: 0, state: "absent" })
+    expect(await session.semantic.count({ role: "row", index: 0, last: false })).toBe(1)
+  })
+
+  test("shares filtered count and state waits with actions that change the same snapshot", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const blockedRows = session.getByRole("row").filter({ has: session.getByRole("alert") })
+    const blockedDelete = blockedRows.last().getByRole("button", { name: "Delete" })
+    expect(await blockedRows.assertCount(1)).toEqual({ pane: 0, count: 1 })
+    const enabled = blockedDelete.waitFor("enabled", { timeoutMs: 2_000 })
+    const removed = blockedRows.waitForCount(0, { timeoutMs: 2_000 })
+    const absent = blockedDelete.waitFor("absent", { timeoutMs: 2_000 })
+    await session.locator("replace-b").click()
+    const current = await enabled
+    expect(current).toMatchObject({ control: "delete-b", element: 104 })
+    const disabled = blockedDelete.waitFor("disabled", { timeoutMs: 2_000 })
+    expect(await blockedDelete.click(current)).toEqual({
+      action: "activate", control: "delete-b", element: 104,
+    })
+    expect(await disabled).toMatchObject({ control: "delete-b", element: 104 })
+    await session.locator("remove-b").click()
+    expect(await removed).toEqual({ pane: 0, count: 0 })
+    expect(await absent).toEqual({ pane: 0, state: "absent" })
+    expect(await session.getByRole("row").filter({ hasNot: session.getByRole("alert") }).count()).toBe(1)
+  })
+
+  test("rejects empty filters, foreign or malformed relative locators, and conflicting clauses", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    await using other = await launchSemantic(terminal, collectionApplication, "row-a")
+    const rows = session.getByRole("row")
+    const personal = session.getByLabel("Personal Account")
+    const alert = session.getByRole("alert")
+    for (const options of [
+      undefined, null, false, [], {}, { unknown: true },
+      { name: "" }, { name: null }, { name: "é".repeat(129) },
+      { has: undefined }, { has: null }, { has: "account-a" }, { has: { name: "Personal Account" } },
+      { hasNot: undefined }, { hasNot: null }, { hasNot: {} },
+      { has: other.getByLabel("Personal Account") }, { hasNot: other.getByRole("alert") },
+      { name: "A", unknown: true }, { has: personal, hasNot: other.getByRole("alert") },
+    ]) {
+      expect(() => rows.filter(options as never)).toThrow(TypeError)
+    }
+    for (const construct of [
+      () => rows.filter({ name: "A" }).filter({ name: "B" }),
+      () => session.getByLabel("A").filter({ name: "B" }),
+      () => rows.filter({ has: personal }).filter({ has: alert }),
+      () => rows.filter({ has: personal }).filter({ has: personal }),
+      () => rows.filter({ hasNot: alert }).filter({ hasNot: personal }),
+      () => rows.filter({ hasNot: alert }).filter({ hasNot: alert }),
+      () => session.locator("row-a").filter({ name: "A" }),
+      () => rows.first().filter({ name: "A" }),
+      () => rows.last().filter({ has: personal }),
+      () => rows.nth(0).filter({ hasNot: alert }),
+    ]) {
+      expect(construct).toThrow(TypeError)
+    }
+    expect(await rows.filter({ name: "A" }).filter({ has: personal }).filter({ hasNot: alert }).count()).toBe(1)
+  })
+
+  test("rejects repeated positions and malformed raw descendant filters without broadening targets", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const rows = session.getByRole("row")
+    for (const positioned of [rows.first(), rows.last(), rows.nth(0), session.locator("row-a")]) {
+      expect(() => positioned.first()).toThrow(TypeError)
+      expect(() => positioned.last()).toThrow(TypeError)
+      expect(() => positioned.nth(0)).toThrow(TypeError)
+    }
+    for (const selector of [
+      { role: "row", index: 0, last: true },
+      { role: "row", last: null },
+      { role: "row", last: 1 },
+      { role: "row", has: null },
+      { role: "row", hasNot: {} },
+      { role: "row", has: { name: "" } },
+      { role: "row", has: { control: "delete-a", last: true } },
+      { role: "row", hasNot: { control: "delete-a", has: { role: "button" } } },
+      { role: "row", has: { role: "button", unknown: true } },
+      { role: "row", has: { role: "button", within: [{ control: "row-a", index: 0 }] } },
+      { role: "button", within: [{ role: "row", index: 0, last: true }] },
+      { role: "button", within: [{ control: "row-a", hasNot: { role: "alert" } }] },
+    ]) {
+      expect(() => new SemanticLocator(session, selector as never)).toThrow(TypeError)
+      await expect(session.semantic.count(selector as never)).rejects.toBeInstanceOf(TypeError)
+      await expect(session.semantic.activate(selector as never)).rejects.toBeInstanceOf(TypeError)
+    }
+    expect(await rows.filter({ has: session.locator("delete-a") }).first().assert("available"))
+      .toMatchObject({ control: "row-a" })
   })
 
   test("rejects malformed indexes and read deadlines before transferring a request", async () => {

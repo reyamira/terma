@@ -95,21 +95,28 @@ No action falls back to keyboard or mouse input.
 Each requires `sessionId`.
 The new parameter objects are strict: unknown fields and malformed shapes return `INVALID_REQUEST`.
 `control` is an exact node ID of 1–256 UTF-8 bytes.
-`selector` is a direct object: `{role?: string, name?: string, index?: number, within?: Scope[]}`.
+`selector` is a direct object: `{role?: string, name?: string, index?: number, last?: boolean, has?: SemanticRelative, hasNot?: SemanticRelative, within?: SemanticScope[]}`.
 At least one of `role` or `name` is required.
-Each scope is `{role?: string, name?: string, index?: number}` with role or name, or `{control: string}` alone.
-`index` must be a non-null integer from 0 through 4294967295; exact-ID targets and scopes cannot have an index.
-`within` permits at most eight scopes, outermost first.
-Roles, names, and scope IDs each contain 1–256 UTF-8 bytes.
-Role and name match exact, case-sensitive node `role` and `label` values; both fields mean AND.
-The label includes any provider fallback.
-Each unindexed scope must uniquely resolve before searching its strict descendants.
+Role/name scopes accept the same fields except `within`; exact-ID scopes use `{control: string}` alone.
+`SemanticRelative` is a full selector or `{control: string}` alone; exact IDs accept no modifiers.
+`index` is an integer from 0 through 4294967295.
+`last: true` selects the final match and cannot accompany `index`; false is equivalent to omission.
+Each selector permits at most eight `within` scopes, outermost first.
+The full input permits 32 selector steps, including roots, scopes, and relative controls.
+Each branch permits eight nested `has`/`hasNot` edges.
+Roles, names, and IDs each contain 1–256 UTF-8 bytes; nulls and unknown fields are rejected.
+Role and name match exact, case-sensitive node `role` and `label` values, including label fallbacks.
+All supplied constraints use AND.
+Each unpositioned scope must uniquely resolve before searching its strict descendants.
 The target must be a strict descendant of the final scope.
 Omitted or empty `within` searches all nodes; a missing scope means no matching descendant.
-Indexing is explicit opt-in, zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
-Role/name and strict-descendant filters run before indexing; state and element checks run after it.
-Missing scopes and out-of-range indexes mean no match; ambiguous unindexed scopes remain errors.
-Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent`.
+`has` requires one or more matching strict descendants; `hasNot` requires none.
+Relative selectors run inside each candidate in the same snapshot and session, excluding self, siblings, and ancestors.
+Inner `within` scopes must resolve uniquely inside each candidate unless explicitly positioned.
+Positions use provider snapshot `nodes` array order, not tree traversal or visual order.
+Role/name and descendant filters run before positions; state and element checks run after positions.
+Missing scopes and out-of-range positions mean no match; ambiguous unpositioned scopes remain errors.
+Unpositioned actions and state conditions reject multiple targets before state or element filtering, including `absent`.
 No implicit first-match selection occurs.
 See [the semantic protocol](semantic-protocol.md#role-and-accessible-name-discovery) for snapshot parent links and provider metadata.
 `action` is `"focus"` or `"activate"`.
@@ -140,6 +147,7 @@ Selector requests use the same methods and protocol version:
 {"type":"response","id":13,"result":{"action":"activate","control":"save","element":43}}
 {"id":14,"method":"waitSemantic","sessionId":"app","params":{"state":"absent","selector":{"role":"dialog","name":"Profile"}}}
 {"type":"response","id":14,"result":{"state":"absent","pane":0}}
+{"id":19,"method":"semanticAction","sessionId":"app","params":{"action":"activate","selector":{"role":"button","name":"Edit","within":[{"role":"row","has":{"name":"Personal Account"},"hasNot":{"role":"alert"},"index":0}]}}}
 ```
 
 Reject both targets, neither target, unknown fields, and malformed selector shapes with `INVALID_REQUEST`.
@@ -164,8 +172,9 @@ Selector actions resolve a fresh provider snapshot, then dispatch once using its
 An explicit element guard must also match.
 This guards identity, not atomic name or role equality if the same element changes after the snapshot.
 Driver requests use embedded sessions, not named-session daemons.
-Named selector actions without indexes require daemon v16; any target or scope index requires v17.
+Plain named selector actions, including name constraints, require daemon v16; any target or scope index requires v17.
 Named reads, including indexed waits and assertions, require daemon v15.
+Named operations using `last`, `has`, or `hasNot` on any selector or scope require daemon v18.
 Exact-ID action compatibility stays unchanged. The application socket remains version 1.
 
 `waitSemantic` checks initially, subscribes, and checks again before waiting.
@@ -199,15 +208,15 @@ It requires launch `host: "opentui"` and `semantic.snapshot`; a missing provider
 Replies are `{pane: number, count: number, items?: Array<{control: string, element: number, disabled: boolean, focused: boolean}>}`.
 Driver queries always use pane 0 and never include labels.
 `countOnly: true` omits `items`; otherwise `items` is present, including `[]` for no matches.
-Unindexed final selectors can return many items in snapshot array order; exact-ID and indexed targets yield zero or one.
-Missing scopes and out-of-range indexes produce empty results; ambiguous unindexed scopes remain errors.
+Unpositioned final selectors can return many items in snapshot array order; exact-ID and positioned targets yield zero or one.
+Missing scopes and out-of-range positions produce empty results; ambiguous unpositioned scopes remain errors.
 No state or element filtering alters membership. Reads add no app socket messages or capabilities.
 
 ### Exact-Count Checks
 
 `waitSemanticCount` and `assertSemanticCount` accept exactly one query target and required `count`, an integer from 0 through 4294967295.
 They reject state, element, count-only, and other unknown fields.
-Every matching node counts, including disabled controls; unindexed final selectors may match many nodes.
+Every matching node counts, including disabled controls; unpositioned final selectors may match many nodes.
 Intermediate scopes must still resolve uniquely.
 Success returns only `{pane: 0, count: number}`, without items or labels.
 

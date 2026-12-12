@@ -25,7 +25,7 @@ pub use collection::{
 };
 pub(crate) use embedded::{EmbeddedWaits, SemanticMismatch, assert_embedded};
 use selector::Node;
-pub use selector::{SemanticQuery, SemanticScope, SemanticSelector};
+pub use selector::{SemanticQuery, SemanticRelative, SemanticScope, SemanticSelector};
 
 /// A state of the current control, not the name of an event that may have happened earlier.
 #[derive(

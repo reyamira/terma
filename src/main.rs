@@ -156,10 +156,13 @@ Start the application with --host opentui. Use an exact node ID, --role ROLE, --
 or --selector JSON. Role and label match exactly and are case-sensitive. Combine role and label
 to require both. Add --within ID to search strict descendants of one exact semantic ancestor.
 Use --selector JSON for up to eight scopes, ordered outermost first.
-Add --index N with --role or --label to select a zero-based match in provider snapshot array order.
-JSON selectors and role/name scopes can include index. ID scopes cannot.
-Matching and strict-descendant filtering happen before indexing. State and element checks happen after indexing.
-Unindexed controls and intermediate scopes must match once. No match is not an actionable control.
+Choose --first, --last, or --index N with --role or --label.
+Positions use provider snapshot array order. --first means --index 0.
+Add --has JSON or --has-not JSON to require or exclude matching strict descendants in the same snapshot.
+Each relative JSON object is a role/name selector or an exact {\"control\":\"ID\"} object.
+JSON role/name selectors and scopes support index, last, has and hasNot. ID scopes cannot have modifiers.
+Role/name and descendant filters run before position selection. State and element checks run after it.
+Unpositioned controls and intermediate scopes must match once. No match is not an actionable control.
 Pass --element from a snapshot to reject a replacement control. Focus changes application focus,
 not workspace selection. Activation calls an application handler. Neither action sends input.
 Success prints a JSON receipt with action, control and element. After a timeout or disconnect,
@@ -169,6 +172,7 @@ Examples:
   terma act demo focus editor
   terma act demo activate submit --element 42
   terma act demo activate --role button --label 'Save Changes' --within profile
+  terma act demo activate --role row --has '{\"name\":\"Personal Account\"}' --has-not '{\"role\":\"alert\"}' --last
   terma act workspace focus search --window docs";
 
 const SEMANTIC_CONDITION_HELP: &str = "\
@@ -177,10 +181,13 @@ or --selector JSON. IDs, roles and names must contain 1 to 256 UTF-8 bytes.
 Role and label match exactly and are case-sensitive. Combine role and label to require both.
 Add --within ID only with --role or --label. It restricts matching to strict descendants.
 Use --selector JSON for up to eight scopes, ordered outermost first.
-Add --index N with --role or --label to select a zero-based match in provider snapshot array order.
-JSON selectors and role/name scopes can include index. ID scopes cannot.
-Matching and strict-descendant filtering happen before indexing. State and element checks happen after indexing.
-Unindexed controls and intermediate scopes must match once. Missing scopes or out-of-range indexes have no matches.
+Choose --first, --last, or --index N with --role or --label.
+Positions use provider snapshot array order. --first means --index 0.
+Add --has JSON or --has-not JSON to require or exclude matching strict descendants in the same snapshot.
+Each relative JSON object is a role/name selector or an exact {\"control\":\"ID\"} object.
+JSON role/name selectors and scopes support index, last, has and hasNot. ID scopes cannot have modifiers.
+Role/name and descendant filters run before position selection. State and element checks run after it.
+Unpositioned controls and intermediate scopes must match once. Missing scopes or out-of-range positions have no matches.
 
 States: present, absent, enabled, disabled, focused, unfocused. Present includes disabled controls.
 Enabled, disabled, focused and unfocused require the control to be present.
@@ -748,7 +755,7 @@ struct WaitArgs {
 #[command(group(clap::ArgGroup::new("semantic_discovery").args(["role", "label"]).multiple(true)))]
 struct SemanticQueryArgs {
     /// Exact semantic node ID (1 to 256 UTF-8 bytes).
-    #[arg(value_name = "ID", required_unless_present_any = ["role", "label", "selector"], conflicts_with_all = ["role", "label", "within", "selector", "index"])]
+    #[arg(value_name = "ID", required_unless_present_any = ["role", "label", "selector"], conflicts_with_all = ["role", "label", "within", "selector", "index", "first", "last", "has", "has_not"])]
     control: Option<String>,
     /// Exact case-sensitive semantic role.
     #[arg(long, value_name = "ROLE", conflicts_with = "selector")]
@@ -769,11 +776,23 @@ struct SemanticQueryArgs {
         long,
         value_name = "N",
         requires = "semantic_discovery",
-        conflicts_with = "selector"
+        conflicts_with_all = ["selector", "first", "last"]
     )]
     index: Option<u32>,
-    /// Role/name selector JSON with optional outermost-first within scopes.
-    #[arg(long, value_name = "JSON", value_parser = parse_semantic_selector)]
+    /// First filtered match; equivalent to --index 0. Requires --role or --label.
+    #[arg(long, requires = "semantic_discovery", conflicts_with_all = ["selector", "index", "last"])]
+    first: bool,
+    /// Last filtered match in provider snapshot array order. Requires --role or --label.
+    #[arg(long, requires = "semantic_discovery", conflicts_with_all = ["selector", "index", "first"])]
+    last: bool,
+    /// Require a matching strict descendant: role/name selector JSON or {"control":"ID"}.
+    #[arg(long, value_name = "JSON", requires = "semantic_discovery", conflicts_with = "selector", value_parser = clap::builder::ValueParser::new(SemanticJsonParser(parse_semantic_relative)))]
+    has: Option<session::conditions::SemanticRelative>,
+    /// Exclude candidates with a matching strict descendant. Uses the same JSON format as --has.
+    #[arg(long, value_name = "JSON", requires = "semantic_discovery", conflicts_with = "selector", value_parser = clap::builder::ValueParser::new(SemanticJsonParser(parse_semantic_relative)))]
+    has_not: Option<session::conditions::SemanticRelative>,
+    /// Role/name JSON with within scopes, index or last, and has/hasNot descendant filters.
+    #[arg(long, value_name = "JSON", value_parser = clap::builder::ValueParser::new(SemanticJsonParser(parse_semantic_selector)))]
     selector: Option<session::conditions::SemanticSelector>,
 }
 
@@ -786,14 +805,15 @@ impl SemanticQueryArgs {
             Some(session::conditions::SemanticSelector {
                 role: self.role,
                 name: self.label,
-                index: self.index,
+                index: self.index.or(self.first.then_some(0)),
+                last: self.last,
+                has: self.has.map(Box::new),
+                has_not: self.has_not.map(Box::new),
                 within: self
                     .within
                     .map(|control| session::conditions::SemanticScope {
                         control: Some(control),
-                        role: None,
-                        name: None,
-                        index: None,
+                        ..Default::default()
                     })
                     .into_iter()
                     .collect(),
@@ -805,8 +825,56 @@ impl SemanticQueryArgs {
 
 fn parse_semantic_selector(
     value: &str,
-) -> std::result::Result<session::conditions::SemanticSelector, String> {
-    serde_json::from_str(value).map_err(|error| format!("invalid semantic selector JSON: {error}"))
+) -> std::result::Result<session::conditions::SemanticSelector, clap::Error> {
+    serde_json::from_str(value).map_err(|error| {
+        clap::Error::raw(
+            clap::error::ErrorKind::ValueValidation,
+            format!(
+                "invalid semantic selector JSON at line {}, column {}; expected a role/name object with supported fields",
+                error.line(),
+                error.column()
+            ),
+        )
+    })
+}
+
+fn parse_semantic_relative(
+    value: &str,
+) -> std::result::Result<session::conditions::SemanticRelative, clap::Error> {
+    serde_json::from_str(value).map_err(|error| {
+        clap::Error::raw(
+            clap::error::ErrorKind::ValueValidation,
+            format!(
+                "invalid semantic relative JSON at line {}, column {}; expected a role/name selector or an exact control object",
+                error.line(),
+                error.column()
+            ),
+        )
+    })
+}
+
+// Return sanitized errors directly; Clap's function parser otherwise echoes the JSON input.
+#[derive(Clone)]
+struct SemanticJsonParser<T>(fn(&str) -> std::result::Result<T, clap::Error>);
+
+impl<T: Clone + Send + Sync + 'static> clap::builder::TypedValueParser for SemanticJsonParser<T> {
+    type Value = T;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        _argument: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> std::result::Result<Self::Value, clap::Error> {
+        let value = value.to_str().ok_or_else(|| {
+            clap::Error::raw(
+                clap::error::ErrorKind::InvalidUtf8,
+                "semantic JSON must contain valid UTF-8",
+            )
+            .with_cmd(command)
+        })?;
+        (self.0)(value).map_err(|error| error.with_cmd(command))
+    }
 }
 
 #[derive(Args)]
@@ -2705,6 +2773,32 @@ mod tests {
                 vec!["--role", "button", "--index", "0"],
                 vec!["--label", "Delete", "--index", "4294967295"],
                 vec![
+                    "--role",
+                    "row",
+                    "--first",
+                    "--has",
+                    r#"{"name":"Personal Account"}"#,
+                ],
+                vec![
+                    "--role",
+                    "row",
+                    "--last",
+                    "--has-not",
+                    r#"{"control":"alert"}"#,
+                ],
+                vec![
+                    "--role",
+                    "row",
+                    "--has",
+                    r#"{"role":"button","last":true,"within":[{"role":"group","index":0}],"hasNot":{"role":"alert"}}"#,
+                    "--has-not",
+                    r#"{"role":"status"}"#,
+                ],
+                vec![
+                    "--selector",
+                    r#"{"role":"button","last":true,"has":{"name":"Edit"},"hasNot":{"role":"alert"},"within":[{"role":"row","last":true,"has":{"name":"Personal Account"},"hasNot":{"role":"alert"}}]}"#,
+                ],
+                vec![
                     "--selector",
                     r#"{"role":"button","index":1,"within":[{"role":"dialog","name":"Profile","index":0}]}"#,
                 ],
@@ -2756,6 +2850,38 @@ mod tests {
                 vec!["--selector", r#"{"role":"button","index":null}"#],
                 vec!["--selector", r#"{"role":"button","index":-1}"#],
                 vec!["--selector", r#"{"role":"button","index":4294967296}"#],
+                vec!["--first"],
+                vec!["--last"],
+                vec!["--has", r#"{"role":"button"}"#],
+                vec!["--has-not", r#"{"role":"button"}"#],
+                vec!["submit", "--first"],
+                vec!["submit", "--last"],
+                vec!["submit", "--has", r#"{"role":"button"}"#],
+                vec!["submit", "--has-not", r#"{"role":"button"}"#],
+                vec!["--selector", r#"{"role":"button"}"#, "--first"],
+                vec!["--selector", r#"{"role":"button"}"#, "--last"],
+                vec![
+                    "--selector",
+                    r#"{"role":"button"}"#,
+                    "--has",
+                    r#"{"name":"Edit"}"#,
+                ],
+                vec![
+                    "--selector",
+                    r#"{"role":"button"}"#,
+                    "--has-not",
+                    r#"{"name":"Edit"}"#,
+                ],
+                vec!["--role", "button", "--first", "--last"],
+                vec!["--role", "button", "--index", "0", "--first"],
+                vec!["--role", "button", "--index", "0", "--last"],
+                vec!["--selector", r#"{"role":"button","last":null}"#],
+                vec!["--selector", r#"{"role":"button","has":null}"#],
+                vec!["--selector", r#"{"role":"button","hasNot":null}"#],
+                vec![
+                    "--selector",
+                    r#"{"role":"button","has":{"role":"button","unknown":true}}"#,
+                ],
             ] {
                 let mut argv = vec!["terma", command, "app"];
                 argv.extend(operation);
@@ -2778,13 +2904,100 @@ mod tests {
                 "--selector",
                 r#"{"role":"button","within":[{"control":"profile","index":0}]}"#,
             ],
+            vec!["--role", "row", "--has", r#"{"name":""}"#],
+            vec!["--role", "row", "--has-not", r#"{"role":""}"#],
+            vec![
+                "--role",
+                "row",
+                "--has",
+                r#"{"control":"alert","last":true}"#,
+            ],
+            vec![
+                "--role",
+                "row",
+                "--has-not",
+                r#"{"control":"alert","has":{"role":"button"}}"#,
+            ],
+            vec!["--selector", r#"{"role":"row","index":0,"last":true}"#],
+            vec![
+                "--selector",
+                r#"{"role":"button","within":[{"role":"row","index":0,"last":true}]}"#,
+            ],
         ] {
             let mut argv = vec!["terma", "act", "app", "activate"];
             argv.extend(flags);
-            let Command::Act(args) = Cli::try_parse_from(argv).unwrap().command else {
+            let Ok(cli) = Cli::try_parse_from(argv) else {
+                continue;
+            };
+            let Command::Act(args) = cli.command else {
                 panic!("expected semantic action");
             };
             assert!(args.query.into_query().is_err());
+        }
+    }
+
+    #[test]
+    fn semantic_positions_and_descendant_filters_preserve_the_query() {
+        for (position, expected_index, expected_last) in
+            [("--first", Some(0), false), ("--last", None, true)]
+        {
+            let Command::QuerySemantic(args) = Cli::try_parse_from([
+                "terma",
+                "query-semantic",
+                "app",
+                "--role",
+                "row",
+                "--label",
+                "Account",
+                position,
+                "--has",
+                r#"{"name":"Personal Account"}"#,
+                "--has-not",
+                r#"{"role":"alert"}"#,
+            ])
+            .unwrap()
+            .command
+            else {
+                panic!("expected semantic query");
+            };
+            let session::conditions::SemanticQuery::Selector(selector) =
+                args.query.into_query().unwrap()
+            else {
+                panic!("expected semantic selector");
+            };
+            assert_eq!(selector.index, expected_index);
+            assert_eq!(selector.last, expected_last);
+            let value = serde_json::to_value(selector).unwrap();
+            assert_eq!(value["name"], "Account");
+            assert_eq!(value["has"], serde_json::json!({"name":"Personal Account"}));
+            assert_eq!(value["hasNot"], serde_json::json!({"role":"alert"}));
+        }
+    }
+
+    #[test]
+    fn semantic_json_flags_reject_malformed_input_without_disclosing_values() {
+        for flag in ["--selector", "--has", "--has-not"] {
+            for value in [
+                "not-json",
+                "null",
+                "[]",
+                r#""private-label""#,
+                r#"{"name":null}"#,
+                r#"{"role":17}"#,
+                r#"{"role":"row","hasNot":{"unknown":"private-label"}}"#,
+            ] {
+                let mut argv = vec!["terma", "query-semantic", "app"];
+                if flag != "--selector" {
+                    argv.extend(["--role", "row"]);
+                }
+                argv.extend([flag, value]);
+                let error = Cli::try_parse_from(argv)
+                    .err()
+                    .expect("invalid semantic JSON");
+                assert!(error.to_string().contains("invalid semantic"));
+                assert!(!error.to_string().contains("private-label"));
+                assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+            }
         }
     }
 

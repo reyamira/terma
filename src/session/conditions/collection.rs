@@ -210,4 +210,54 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("ambiguous semantic scope"));
     }
+
+    #[test]
+    fn relative_scopes_resolve_inside_each_row_before_filtering_and_positioning() {
+        let tree = json!({"format":"terma-semantic-snapshot-v1","nodes":[
+            {"id":"edit","role":"button","parent":"a2","element":8,"focused":false,"disabled":false},
+            {"id":"a1","role":"cell","parent":"a","element":3,"focused":false,"disabled":false},
+            {"id":"b","role":"row","element":2,"focused":false,"disabled":false},
+            {"id":"a","role":"row","element":1,"focused":false,"disabled":false},
+            {"id":"b1","role":"cell","parent":"b","element":5,"focused":false,"disabled":false},
+            {"id":"a2","role":"cell","parent":"a","element":4,"focused":false,"disabled":false},
+            {"id":"other","role":"button","parent":"b1","element":9,"focused":false,"disabled":false}
+        ]});
+        let run = |selector| {
+            let query: SemanticQuery =
+                serde_json::from_value(json!({"selector":selector})).unwrap();
+            query.validate()?;
+            Ok::<_, anyhow::Error>(
+                collect(&query, false, 0, &tree)?
+                    .items
+                    .unwrap()
+                    .into_iter()
+                    .map(|item| item.control)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut selector = json!({"role":"row","has":{"role":"button","within":[{"role":"cell"}]}});
+        assert!(
+            run(selector.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous semantic scope")
+        );
+        selector["has"]["within"][0]["last"] = json!(true);
+        assert_eq!(run(selector.clone()).unwrap(), ["b", "a"]);
+        selector["has"]["within"][0] = json!({"role":"cell","index":1});
+        assert_eq!(run(selector).unwrap(), ["a"]);
+        assert_eq!(
+            run(json!({"role":"row","hasNot":{"control":"edit"},"last":true})).unwrap(),
+            ["b"]
+        );
+        assert_eq!(
+            run(json!({"role":"row","has":{"role":"cell","has":{"control":"edit"}}})).unwrap(),
+            ["a"]
+        );
+        assert!(
+            run(json!({"role":"row","has":{"role":"row"}}))
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

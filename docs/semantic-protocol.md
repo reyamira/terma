@@ -61,37 +61,58 @@ an established connection closes. The official OpenTUI adapter does this automat
 ## Role And Accessible Name Discovery
 
 Actions, conditions, and collection reads accept exactly one target: the existing `control` string or a `selector` object.
-ID-only requests remain unchanged. Collections and indexing add no application socket messages or capabilities; the socket remains version 1.
+ID-only requests remain unchanged. Collections, positions, and filters add no application socket messages or capabilities; the socket remains version 1.
 
 ```json
 {"selector":{"role":"button","name":"Save Changes","within":[{"role":"dialog","name":"Profile"},{"control":"form"}]}}
 ```
 
-A selector has optional `role`, `name`, `index`, and `within` fields, with at least one of `role` or `name` required.
+A selector accepts `role`, `name`, `index`, `last`, `has`, `hasNot`, and `within`, with role or name required.
 Matching is exact and case-sensitive, not substring or regular-expression matching.
-`role` compares against node `role`; the accessible name compares against node `label`, including its fallback.
-When both fields are present, both must match.
+`role` compares against node `role`; accessible name compares against node `label`, including its fallback.
+All supplied constraints use AND.
 Each role, name, and control ID contains 1–256 UTF-8 bytes.
-Unknown fields and malformed shapes are rejected.
+Nulls, unknown fields, and malformed shapes are rejected.
 
-`within` contains at most eight scopes, outermost first.
-Each scope uses `role`, `name`, or both, with optional `index`, or uses only `control` for an exact ID.
-Do not combine `control` with role, name, or index in a scope.
-Each unindexed scope must resolve uniquely before the next scope searches its strict descendants.
+Each selector's `within` contains at most eight scopes, outermost first.
+Role/name scopes accept `role`, `name`, `index`, `last`, `has`, and `hasNot`.
+Exact-ID scopes use `{control: string}` alone and accept no modifiers.
+Each unpositioned scope must resolve uniquely before the next scope searches its strict descendants.
 The final target must be a strict descendant of the last scope; a scope never matches itself.
 An omitted or empty `within` searches all snapshot nodes.
 A missing scope means no matching descendant.
 
-Indexing is explicit opt-in. `index` must be a non-null integer from 0 through 4294967295.
-It selects a zero-based position in the provider snapshot's `nodes` array, not tree traversal or visual order.
-Role/name and strict-descendant filters run before indexing, for both targets and scopes.
-Disabled, focused, and element checks run after indexing; they never choose another node.
-A missing scope or out-of-range index means no match.
-Ambiguous unindexed intermediate scopes remain errors, including for collection reads.
-Unindexed actions and state conditions reject multiple target matches before state or element filtering.
+`has` requires one or more matching strict descendants; `hasNot` requires none.
+Each value is a `SemanticRelative`: a full selector, including `within`, positions, and nested filters, or `{control: string}` alone.
+Relative exact IDs accept no modifiers.
+Each relative selector runs inside its candidate in the same snapshot and session, excluding self, siblings, and ancestors.
+Inner `within` scopes resolve uniquely inside each candidate unless explicitly positioned.
+Multiple matching final descendants satisfy `has`; they are not an ambiguity error.
+The full input permits 32 selector steps, including roots, scopes, and relative controls.
+Each branch permits eight nested `has`/`hasNot` edges.
+
+Position selection is explicit opt-in.
+`index` must be an integer from 0 through 4294967295.
+`last: true` selects the final match and cannot accompany `index`; false is equivalent to omission.
+Positions follow provider snapshot `nodes` array order, not tree traversal or visual order.
+Role/name and descendant filters run before positions, for both targets and scopes.
+Disabled, focused, and element checks run after positions; they never choose another node.
+A missing scope or out-of-range position means no match.
+Ambiguous unpositioned intermediate scopes remain errors, including for collection reads and relative filters.
+Unpositioned actions and state conditions reject multiple target matches before state or element filtering.
 This also applies to `absent`, disabled targets, and negated assertions.
 No operation implicitly selects the first match.
-Ambiguity errors do not expose actual labels or arbitrary provider output.
+Ambiguity errors do not expose labels or arbitrary provider output.
+
+For example, find the Personal Account row, then activate its Edit button:
+
+```bash
+terma query-semantic app --role row --has '{"name":"Personal Account"}' --has-not '{"role":"alert"}'
+terma act app activate --selector '{"role":"button","name":"Edit","within":[{"role":"row","has":{"name":"Personal Account"},"hasNot":{"role":"alert"},"index":0}]}'
+```
+
+MCP keeps existing tool names and the direct `selector` input.
+For example: `{"role":"row","has":{"name":"Personal Account"},"hasNot":{"role":"alert"},"last":true}`.
 
 The OpenTUI adapter can set explicit metadata keyed by renderable ID:
 
@@ -123,9 +144,9 @@ terma query-semantic app --selector '{"name":"Delete","within":[{"role":"row","i
 
 `query-semantic NAME [ID]` accepts the same ID, role/label, `--within ID`, and JSON selector syntax as actions and conditions.
 Each read takes one immediate fresh snapshot, without watching, polling, or actions.
-Unindexed final selectors return all matching nodes in snapshot array order.
-ID and indexed targets return zero or one item.
-Missing scopes and out-of-range indexes produce empty results; a missing provider is an error, never zero.
+Unpositioned final selectors return all matching nodes in snapshot array order.
+ID and positioned targets return zero or one item.
+Missing scopes and out-of-range positions produce empty results; a missing provider is an error, never zero.
 
 The JSON reply contains `{pane: number, count: number, items?: SemanticItem[]}`.
 Each item is `{control: string, element: number, disabled: boolean, focused: boolean}`, without labels.
@@ -138,10 +159,11 @@ MCP `query_semantic` accepts `{name, control?, selector?, countOnly?, deadlineMs
 Supply exactly one of `control: string` or a direct `selector` object.
 `countOnly` is an optional boolean, defaulting to false.
 The driver exposes the same read as `querySemantic` without name, window, or pane parameters.
-Named reads, including indexed conditions, require daemon v15.
+Named reads require daemon v15; selectors using `last`, `has`, or `hasNot` on any target or scope require v18.
 
-On semantic commands, including `wait-count` and `assert-count`, `--index N` is valid only with role/label shorthand.
-Do not combine it with a positional ID or `--selector`; complex JSON can index role/name targets and scopes.
+With role/label shorthand on semantic commands, use one of `--index N`, `--first`, or `--last`.
+`--has JSON` and `--has-not JSON` each take one `SemanticRelative` object with role/label shorthand.
+Do not combine shorthand flags with an ID or `--selector`; use JSON for complex scopes.
 
 ### Exact-Count Checks
 
@@ -153,7 +175,7 @@ terma assert-count app 0 --role dialog --label "Profile"
 `wait-count NAME COUNT [ID]` and `assert-count NAME COUNT [ID]` reuse all query target and pane/window options.
 `COUNT` is an integer from 0 through 4294967295.
 They count every match, including disabled controls; no state, element, or count-only option applies.
-Unindexed final selectors can match many controls; intermediate scopes must still resolve uniquely.
+Unpositioned final selectors can match many controls; intermediate scopes must still resolve uniquely.
 Success contains only `{pane: number, count: number}`, without items or labels.
 
 Assertions take one immediate fresh snapshot.
@@ -237,7 +259,7 @@ MCP exposes these read-only tools with the same limits and success fields:
 | `assert_semantic` | `{name, state, control?, selector?, element?, pane?, window?, deadlineMs?}` |
 
 Supply exactly one of `control` or a direct `selector` object, not a JSON string.
-Named-session waits, assertions, and collection reads require daemon v15, including when a target or scope has an index.
+Named-session waits, assertions, and collection reads require v15, or v18 when any selector or scope uses `last`, `has`, or `hasNot`.
 
 Rust exposes asynchronous `session::conditions::wait_semantic_in` and synchronous `assert_semantic_in`.
 See [the Rust API](rust-library.md#semantic-conditions) for their signatures and match types.
@@ -258,8 +280,9 @@ terma act app activate --selector '{"role":"button","name":"Save Changes","withi
 
 MCP keeps `semantic_action` and accepts `{name, action, control?, selector?, element?, pane?, window?, deadlineMs?}`.
 Supply exactly one of `control` or `selector`.
-Named-session selector actions without indexes require daemon v16.
-Actions with an index on the target or any scope require daemon v17; restart older daemons when requested.
+Plain named selector actions, including exact name constraints, require daemon v16.
+Actions with an index on the target or any scope, including `--first`, require v17.
+Named operations using `last`, `has`, or `hasNot` on any selector or scope require v18; restart older daemons when requested.
 Exact-ID action compatibility stays unchanged. No application protocol capability or version changes.
 
 Terma resolves role and name from a fresh provider snapshot in the bound pane.

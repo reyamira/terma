@@ -162,18 +162,41 @@ export type SemanticAction = "focus" | "activate"
 
 type SemanticIdentity = { role: string; name?: string } | { role?: never; name: string }
 
-export type SemanticScope =
-  | (SemanticIdentity & { control?: never; index?: number })
-  | { control: string; role?: never; name?: never; index?: never }
+type SemanticPosition = { index?: number; last?: false } | { index?: never; last: true }
 
-export type SemanticSelector = SemanticIdentity & {
+type SemanticPredicates = SemanticPosition & {
+  has?: SemanticRelative
+  hasNot?: SemanticRelative
+}
+
+type SemanticControl = {
+  control: string
+  role?: never
+  name?: never
+  index?: never
+  last?: never
+  has?: never
+  hasNot?: never
+  within?: never
+}
+
+export type SemanticScope =
+  | (SemanticIdentity & SemanticPredicates & { control?: never })
+  | SemanticControl
+
+export type SemanticSelector = SemanticIdentity & SemanticPredicates & {
   control?: never
-  index?: number
   within?: readonly SemanticScope[]
 }
 
+export type SemanticRelative = SemanticSelector | SemanticControl
 export type SemanticTarget = string | SemanticSelector
 export type SemanticRoleOptions = { name?: string }
+export type SemanticFilterOptions = {
+  name?: string
+  has?: SemanticLocator<SemanticTarget>
+  hasNot?: SemanticLocator<SemanticTarget>
+}
 
 export type SemanticOptions = {
   element?: number
@@ -788,17 +811,35 @@ function semanticIndex(value: unknown): asserts value is number {
   }
 }
 
-function semanticIdentity(value: unknown, scope: boolean): SemanticScope {
+function semanticIdentity(
+  value: unknown, kind: "selector" | "scope" | "relative",
+  budget: { steps: number }, filterDepth: number,
+): SemanticRelative {
+  if (++budget.steps > 32) {
+    throw new TypeError("semantic selector must contain at most 32 selector steps")
+  }
+  if (filterDepth > 8) {
+    throw new TypeError("semantic selector must contain at most 8 nested has/hasNot filters")
+  }
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("semantic selector must be an object")
   }
   const identity = value as Record<string, unknown>
-  if (identity.control !== undefined) {
-    if (!scope || identity.role !== undefined || identity.name !== undefined || identity.index !== undefined) {
-      throw new TypeError("semantic control scope cannot include role, name, or index")
+  const keys = Object.keys(identity)
+  if ("control" in identity) {
+    if (kind === "selector" || keys.some((key) => key !== "control")) {
+      throw new TypeError("semantic control scope or relative cannot include modifiers")
     }
     semanticString(identity.control, "control")
-    return { control: identity.control }
+    return Object.freeze({ control: identity.control })
+  }
+  for (const key of keys) {
+    if (
+      key !== "role" && key !== "name" && key !== "index" && key !== "last"
+      && key !== "has" && key !== "hasNot" && (key !== "within" || kind === "scope")
+    ) {
+      throw new TypeError("semantic selector or scope has an unknown field")
+    }
   }
   if (identity.role === undefined && identity.name === undefined) {
     throw new TypeError("semantic selector requires a role or name")
@@ -806,39 +847,46 @@ function semanticIdentity(value: unknown, scope: boolean): SemanticScope {
   if (identity.role !== undefined) semanticString(identity.role, "role")
   if (identity.name !== undefined) semanticString(identity.name, "name")
   if (identity.index !== undefined) semanticIndex(identity.index)
-  return {
-    ...(identity.role === undefined ? {} : { role: identity.role as string }),
-    ...(identity.name === undefined ? {} : { name: identity.name as string }),
+  if (identity.last !== undefined && typeof identity.last !== "boolean") {
+    throw new TypeError("semantic last must be a boolean")
+  }
+  if (identity.index !== undefined && identity.last === true) {
+    throw new TypeError("semantic index and last cannot be combined")
+  }
+  const selector: Record<string, unknown> = {
+    ...(identity.role === undefined ? {} : { role: identity.role }),
+    ...(identity.name === undefined ? {} : { name: identity.name }),
     ...(identity.index === undefined ? {} : { index: identity.index }),
-  } as SemanticIdentity & { index?: number }
+    ...(identity.last === undefined ? {} : { last: identity.last }),
+  }
+  for (const key of ["has", "hasNot"] as const) {
+    if (identity[key] !== undefined) {
+      selector[key] = semanticIdentity(identity[key], "relative", budget, filterDepth + 1)
+    }
+  }
+  if (identity.within !== undefined) {
+    if (!Array.isArray(identity.within) || identity.within.length > 8) {
+      throw new TypeError("semantic selector within must contain at most 8 scopes")
+    }
+    selector.within = Object.freeze(Array.from(identity.within, (scope) =>
+      semanticIdentity(scope, "scope", budget, filterDepth)))
+  }
+  return Object.freeze(selector) as SemanticSelector
 }
 
 function validateSelector(selector: SemanticSelector): SemanticSelector {
-  const identity = semanticIdentity(selector, false) as SemanticIdentity & { index?: number }
-  for (const key of Object.keys(selector)) {
-    if (key !== "role" && key !== "name" && key !== "index" && key !== "within") {
-      throw new TypeError("semantic selector has an unknown field")
-    }
-  }
-  if (selector.within === undefined) return Object.freeze(identity)
-  if (!Array.isArray(selector.within) || selector.within.length > 8) {
-    throw new TypeError("semantic selector within must contain at most 8 scopes")
-  }
-  const within = Array.from(selector.within, (scope) => {
-    const identity = semanticIdentity(scope, true)
-    for (const key of Object.keys(scope)) {
-      if (key !== "role" && key !== "name" && key !== "control" && key !== "index") {
-        throw new TypeError("semantic scope has an unknown field")
-      }
-    }
-    return Object.freeze(identity)
-  })
-  return Object.freeze({ ...identity, within: Object.freeze(within) })
+  return semanticIdentity(selector, "selector", { steps: 0 }, 0) as SemanticSelector
 }
 
 function roleSelector(role: string, options: SemanticRoleOptions = {}): SemanticSelector {
   // Validate the required role before adding a name, so invalid calls cannot broaden discovery.
   semanticString(role, "role")
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    throw new TypeError("semantic role options must be an object")
+  }
+  if (Object.keys(options).some((key) => key !== "name")) {
+    throw new TypeError("semantic role options have an unknown field")
+  }
   return validateSelector({ role, name: options.name })
 }
 
@@ -963,11 +1011,66 @@ export class SemanticLocator<T extends SemanticTarget = string> {
   /** Select a zero-based snapshot position lazily. Each operation resolves it again. */
   nth(index: number): SemanticLocator<SemanticSelector> {
     semanticIndex(index)
-    const target: SemanticTarget = this.target
-    if (typeof target === "string" || target.index !== undefined) {
-      throw new TypeError("nth requires an unindexed semantic selector")
-    }
+    const { last: _, ...target } = this.unpositioned("nth")
     return new SemanticLocator(this.#session, { ...target, index })
+  }
+
+  first(): SemanticLocator<SemanticSelector> {
+    return this.nth(0)
+  }
+
+  /** Select the last snapshot member lazily. */
+  last(): SemanticLocator<SemanticSelector> {
+    const { index: _, ...target } = this.unpositioned("last")
+    return new SemanticLocator(this.#session, { ...target, last: true })
+  }
+
+  /** Add exact-name and candidate-relative descendant constraints before positioning. */
+  filter(options: SemanticFilterOptions): SemanticLocator<SemanticSelector> {
+    const target = this.unpositioned("filter")
+    if (options === null || typeof options !== "object" || Array.isArray(options)) {
+      throw new TypeError("semantic filter options must be an object")
+    }
+    if (Object.keys(options).some((key) => key !== "name" && key !== "has" && key !== "hasNot")) {
+      throw new TypeError("semantic filter options have an unknown field")
+    }
+    if (options.name === undefined && options.has === undefined && options.hasNot === undefined) {
+      throw new TypeError("semantic filter requires name, has, or hasNot")
+    }
+    if (options.name !== undefined) {
+      semanticString(options.name, "name")
+      if (target.name !== undefined && target.name !== options.name) {
+        throw new TypeError("semantic filter cannot replace an existing name")
+      }
+    }
+    const predicates: { has?: SemanticRelative; hasNot?: SemanticRelative } = {}
+    for (const key of ["has", "hasNot"] as const) {
+      const relative = options[key]
+      if (relative === undefined) continue
+      if (!(relative instanceof SemanticLocator)) {
+        throw new TypeError("semantic descendant filter must be a SemanticLocator")
+      }
+      if (relative.#session !== this.#session) {
+        throw new TypeError("semantic descendant filter must belong to the same session")
+      }
+      if (target[key] !== undefined) {
+        throw new TypeError("semantic filter cannot replace an existing descendant constraint")
+      }
+      predicates[key] = typeof relative.target === "string"
+        ? { control: relative.target }
+        : relative.target
+    }
+    return new SemanticLocator(this.#session, {
+      ...target, ...(options.name === undefined ? {} : { name: options.name }), ...predicates,
+    })
+  }
+
+  private unpositioned(operation: string): SemanticSelector {
+    const target: SemanticTarget = this.target
+    if (typeof target === "string" || target.index !== undefined || target.last === true) {
+      throw new TypeError(`${operation} requires an unpositioned semantic selector`)
+    }
+    return target
   }
 
   count(options?: SemanticReadOptions): Promise<number> {
@@ -992,9 +1095,14 @@ export class SemanticLocator<T extends SemanticTarget = string> {
   }
 
   private descendant(selector: SemanticSelector): SemanticLocator<SemanticSelector> {
-    const within: SemanticScope[] = typeof this.target === "string"
-      ? [{ control: this.target }]
-      : [...(this.target.within ?? []), semanticIdentity(this.target, false)]
+    const target: SemanticTarget = this.target
+    let within: SemanticScope[]
+    if (typeof target === "string") {
+      within = [{ control: target }]
+    } else {
+      const { within: scopes, ...scope } = target
+      within = [...(scopes ?? []), scope]
+    }
     return new SemanticLocator(this.#session, { ...selector, within })
   }
 

@@ -181,7 +181,7 @@ action_query_in(
 
 `assert_query_in` takes the same arguments as `wait_query_in` and checks once, synchronously.
 Both return `QueryMatch`. Only an absent selector match lacks a `control` ID.
-Selector actions require daemon protocol v16, or v17 when a target or scope uses an index.
+Selector actions require daemon protocol v16, v17 for indexes, and v18 for `last`, `has`, or `has_not` on any step.
 The daemon resolves the selector and dispatches one ID-based action with the observed element guard on the same provider connection.
 The guard protects against replacement, not a label change on the same element after resolution.
 
@@ -209,6 +209,29 @@ Use `index: Some(1)` on a selector or role/name scope to choose the second match
 Terma filters by scope and identity before indexing. It checks state and element guards afterward.
 An out-of-range index matches nothing. An unindexed scope must still resolve uniquely.
 Positions can change between calls. To target the same item later, use its `control` with `Some(item.element)` in the returned pane.
+
+Use `has` to require a strict descendant and `has_not` to exclude one.
+For example, select the last row that contains a control named “Personal Account”:
+
+```rust
+use terma::session::conditions::{SemanticQuery, SemanticRelative, SemanticSelector};
+
+let account = SemanticQuery::Selector(SemanticSelector {
+    role: Some("row".into()),
+    has: Some(Box::new(SemanticRelative::Selector(SemanticSelector {
+        name: Some("Personal Account".into()),
+        ..Default::default()
+    }))),
+    last: true,
+    ..Default::default()
+});
+```
+
+`name` on the outer selector tests the row's own accessible name.
+Each relative selector starts inside that row. Multiple matching descendants satisfy `has`.
+Use `SemanticRelative::Control { control }` for an exact descendant ID.
+Use `index: Some(0)` for first. Do not combine `last: true` with an index.
+Each selector allows eight scopes. A query allows eight nested descendant filters and 32 total steps.
 
 Use `wait_count_in` for an exact collection size, or `assert_count_in` to check it once.
 Both take a `u32` count and return `SemanticCountMatch { pane, count }`.

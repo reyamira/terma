@@ -153,7 +153,7 @@ struct SemanticActionRequest {
     #[serde(default, deserialize_with = "present_semantic_field")]
     #[schemars(length(min = 1, max = 256))]
     control: Option<String>,
-    /// Exact case-sensitive role/name query with optional outermost-first descendant scopes.
+    /// Exact role/name query with within scopes, index or last, and same-snapshot has/hasNot descendant filters.
     #[serde(default, deserialize_with = "present_semantic_field")]
     selector: Option<session::conditions::SemanticSelector>,
     /// Supply the snapshot's numeric element to reject a replacement with the same ID.
@@ -170,7 +170,7 @@ struct QuerySemanticRequest {
     #[serde(default, deserialize_with = "present_semantic_field")]
     #[schemars(length(min = 1, max = 256))]
     control: Option<String>,
-    /// Exact role/name query with optional index and outermost-first descendant scopes.
+    /// Exact role/name query with within scopes, index or last, and same-snapshot has/hasNot descendant filters.
     #[serde(default, deserialize_with = "present_semantic_field")]
     selector: Option<session::conditions::SemanticSelector>,
     /// Return pane and count without items.
@@ -188,7 +188,7 @@ struct SemanticCondition {
     #[serde(default, deserialize_with = "present_semantic_field")]
     #[schemars(length(min = 1, max = 256))]
     control: Option<String>,
-    /// Exact case-sensitive role/name query with optional outermost-first descendant scopes.
+    /// Exact role/name query with within scopes, index or last, and same-snapshot has/hasNot descendant filters.
     #[serde(default, deserialize_with = "present_semantic_field")]
     selector: Option<session::conditions::SemanticSelector>,
     /// Snapshot element guard to reject replacements. Cannot be used with absent.
@@ -235,7 +235,7 @@ struct SemanticCountCondition {
     #[serde(default, deserialize_with = "present_semantic_field")]
     #[schemars(length(min = 1, max = 256))]
     control: Option<String>,
-    /// Exact role/name query with optional index and outermost-first descendant scopes.
+    /// Exact role/name query with within scopes, index or last, and same-snapshot has/hasNot descendant filters.
     #[serde(default, deserialize_with = "present_semantic_field")]
     selector: Option<session::conditions::SemanticSelector>,
     /// Exact window name. Targets its active pane; cannot be combined with pane.
@@ -1068,7 +1068,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Focus or activate one control by exact ID or exact role/name selector. Supply exactly one of control or selector. Optional index selects a zero-based match in provider snapshot array order, after descendant filtering and before element/state checks. Role/name scopes can include index; ID scopes cannot. Unindexed controls and intermediate scopes must match once. Activation can have side effects. Check state after a timeout or disconnect instead of retrying blindly."
+        description = "Focus or activate one control by exact ID or exact role/name selector. Supply exactly one of control or selector. Role/name selectors and scopes support has/hasNot strict-descendant filters evaluated in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Position selection precedes state/element checks. Unpositioned controls and intermediate scopes must match once. Activation can have side effects. Check state after a timeout or disconnect instead of retrying blindly."
     )]
     async fn semantic_action(
         &self,
@@ -1095,7 +1095,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Count or list controls from one immediate fresh semantic snapshot without actions, polling or subscriptions. Supply exactly one of control or exact role/name selector. Optional index selects a zero-based match in provider snapshot array order after descendant filtering. Role/name scopes can include index; ID scopes cannot. Unindexed intermediate scopes must match once. Missing scopes and out-of-range indexes produce no matches. ID and indexed targets return zero or one item. Missing provider is an error. Default deadlineMs is 1000; range 1..30000. countOnly omits items; otherwise items includes control, element, disabled and focused, never labels."
+        description = "Count or list controls from one fresh semantic snapshot without actions, polling or subscriptions. Supply exactly one of control or exact role/name selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Unpositioned intermediate scopes must match once. Missing scopes and out-of-range positions produce no matches. ID and positioned targets return zero or one item. Missing provider is an error. Default deadlineMs is 1000; range 1..30000. countOnly omits items; otherwise items includes control, element, disabled and focused, never labels."
     )]
     async fn query_semantic(
         &self,
@@ -1124,7 +1124,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Wait for a control state by exact ID or exact role/name selector. Supply exactly one of control or selector. Optional index selects a zero-based match in provider snapshot array order after descendant filtering, before state/element checks. Role/name scopes can include index; ID scopes cannot. Unindexed controls and intermediate scopes must match once. Missing scopes and out-of-range indexes are absent. States: present, absent, enabled, disabled, focused, unfocused. Pins the pane and listens without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
+        description = "Wait for a control state by exact ID or exact role/name selector. Supply exactly one of control or selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Position selection precedes state/element checks. Unpositioned controls and intermediate scopes must match once. Missing scopes and out-of-range positions are absent. States: present, absent, enabled, disabled, focused, unfocused. Pins the pane and listens without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
     )]
     async fn wait_semantic(
         &self,
@@ -1151,7 +1151,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Check one fresh semantic snapshot by exact ID or exact role/name selector. Supply exactly one of control or selector. Optional index selects a zero-based match in provider snapshot array order after descendant filtering, before state/element checks. Role/name scopes can include index; ID scopes cannot. Unindexed controls and intermediate scopes must match once. Missing scopes and out-of-range indexes are absent. States: present, absent, enabled, disabled, focused, unfocused. Attribute states require presence. Absent requires a real provider snapshot and cannot use element. Selector absence omits control and element."
+        description = "Check one fresh semantic snapshot by exact ID or exact role/name selector. Supply exactly one of control or selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Position selection precedes state/element checks. Unpositioned controls and intermediate scopes must match once. Missing scopes and out-of-range positions are absent. States: present, absent, enabled, disabled, focused, unfocused. Attribute states require presence. Absent requires a real provider snapshot and cannot use element. Selector absence omits control and element."
     )]
     async fn assert_semantic(
         &self,
@@ -1180,7 +1180,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Wait until a semantic query has exactly count current matches, including disabled controls. Supply exactly one of control or exact role/name selector. Optional index follows descendant filtering. Unindexed final targets can match many controls; unindexed intermediate scopes must match once. Missing scopes and out-of-range indexes have zero matches. Missing provider cannot prove zero. Pins the pane and listens without polling. Snapshot-only providers can satisfy the initial check; pending waits require semantic.events. Returns only pane and count. Default timeoutMs is 5000; range 1..30000. Cancelling the request ends observation."
+        description = "Wait until a semantic query has exactly count current matches, including disabled controls. Supply exactly one of control or exact role/name selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Unpositioned final targets can match many controls; unpositioned intermediate scopes must match once. Missing scopes and out-of-range positions have zero matches. Missing provider cannot prove zero. Pins the pane and listens without polling. Snapshot-only providers can satisfy the initial check; pending waits require semantic.events. Returns only pane and count. Default timeoutMs is 5000; range 1..30000. Cancelling the request ends observation."
     )]
     async fn wait_semantic_count(
         &self,
@@ -1209,7 +1209,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Check one immediate fresh semantic snapshot for exactly count current matches, including disabled controls, without polling or subscriptions. Supply exactly one of control or exact role/name selector. Optional index follows descendant filtering. Unindexed final targets can match many controls; unindexed intermediate scopes must match once. Missing scopes and out-of-range indexes have zero matches. Missing provider cannot prove zero. Returns only pane and count. Default deadlineMs is 1000; range 1..30000."
+        description = "Check one fresh semantic snapshot for exactly count current matches, including disabled controls, without polling or subscriptions. Supply exactly one of control or exact role/name selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Unpositioned final targets can match many controls; unpositioned intermediate scopes must match once. Missing scopes and out-of-range positions have zero matches. Missing provider cannot prove zero. Returns only pane and count. Default deadlineMs is 1000; range 1..30000."
     )]
     async fn assert_semantic_count(
         &self,
@@ -1707,7 +1707,7 @@ mod tests {
     }
 
     #[test]
-    fn publishes_nonnullable_unsigned_semantic_indexes() {
+    fn publishes_nonnullable_semantic_positions_and_descendant_filters() {
         let tools = Terma::tool_router().list_all();
         for name in [
             "semantic_action",
@@ -1727,7 +1727,103 @@ mod tests {
                 assert_eq!(index["type"], "integer", "{name}: {definition}");
                 assert_eq!(index["minimum"], 0, "{name}: {definition}");
                 assert_eq!(index["maximum"], 4_294_967_295_u64, "{name}: {definition}");
+                let properties = &schema["$defs"][definition]["properties"];
+                assert_eq!(
+                    properties["last"]["type"], "boolean",
+                    "{name}: {definition}"
+                );
+                for field in ["has", "hasNot"] {
+                    let filter = &properties[field];
+                    assert!(filter.is_object(), "{name}: {definition}.{field}");
+                    assert!(
+                        !serde_json::to_string(filter).unwrap().contains("\"null\""),
+                        "{name}: {definition}.{field}"
+                    );
+                }
+                assert_eq!(
+                    schema["$defs"][definition]["additionalProperties"], false,
+                    "{name}: {definition}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn semantic_requests_preserve_nested_descendant_filters_and_positions() {
+        let selector = serde_json::json!({
+            "role": "button", "last": true,
+            "has": {"control": "icon"},
+            "hasNot": {
+                "role": "alert", "index": 0,
+                "within": [{"role": "group", "last": true}],
+                "has": {"name": "Error"}
+            },
+            "within": [{
+                "role": "row", "name": "Personal Account", "last": true,
+                "has": {"name": "Account"}, "hasNot": {"role": "alert"}
+            }]
+        });
+        let mut value = serde_json::json!({
+            "name": "app", "selector": selector, "action": "activate"
+        });
+        let action: SemanticActionRequest = serde_json::from_value(value.clone()).unwrap();
+        value.as_object_mut().unwrap().remove("action");
+        let read: QuerySemanticRequest = serde_json::from_value(value.clone()).unwrap();
+        value["state"] = "enabled".into();
+        let wait: WaitSemanticRequest = serde_json::from_value(value.clone()).unwrap();
+        let assertion: AssertSemanticRequest = serde_json::from_value(value.clone()).unwrap();
+        value.as_object_mut().unwrap().remove("state");
+        value["count"] = 1.into();
+        let wait_count: WaitSemanticCountRequest = serde_json::from_value(value.clone()).unwrap();
+        let assert_count: AssertSemanticCountRequest = serde_json::from_value(value).unwrap();
+        for (control, actual) in [
+            (action.control, action.selector),
+            (read.control, read.selector),
+            (wait.condition.control, wait.condition.selector),
+            (assertion.condition.control, assertion.condition.selector),
+            (wait_count.condition.control, wait_count.condition.selector),
+            (
+                assert_count.condition.control,
+                assert_count.condition.selector,
+            ),
+        ] {
+            let query = session::conditions::SemanticQuery::from_parts(control, actual).unwrap();
+            let session::conditions::SemanticQuery::Selector(actual) = query else {
+                panic!("expected semantic selector");
+            };
+            assert_eq!(serde_json::to_value(actual).unwrap(), selector);
+        }
+    }
+
+    #[test]
+    fn semantic_requests_reject_malformed_descendant_filters() {
+        for selector in [
+            serde_json::json!({"role": "row", "last": null}),
+            serde_json::json!({"role": "row", "last": 1}),
+            serde_json::json!({"role": "row", "has": null}),
+            serde_json::json!({"role": "row", "hasNot": null}),
+            serde_json::json!({"role": "row", "has": []}),
+            serde_json::json!({"role": "row", "has": ["save"]}),
+            serde_json::json!({"role": "row", "within": [["profile"]]}),
+            serde_json::json!({"role": "row", "hasNot": "alert"}),
+            serde_json::json!({"role": "row", "has": {"name": null}}),
+            serde_json::json!({"role": "row", "hasNot": {"role": "alert", "unknown": true}}),
+            serde_json::json!({"role": "row", "within": [{"role": "group", "has": null}]}),
+            serde_json::json!({"role": "row", "within": [{"role": "group", "hasNot": {"control": null}}]}),
+        ] {
+            let value = serde_json::json!({"name": "app", "selector": selector});
+            assert!(serde_json::from_value::<QuerySemanticRequest>(value.clone()).is_err());
+            let mut action = value.clone();
+            action["action"] = "activate".into();
+            assert!(serde_json::from_value::<SemanticActionRequest>(action).is_err());
+            let mut condition = value.clone();
+            condition["state"] = "enabled".into();
+            assert!(serde_json::from_value::<WaitSemanticRequest>(condition.clone()).is_err());
+            assert!(serde_json::from_value::<AssertSemanticRequest>(condition).is_err());
+            let mut count = value;
+            count["count"] = 0.into();
+            assert!(serde_json::from_value::<WaitSemanticCountRequest>(count.clone()).is_err());
+            assert!(serde_json::from_value::<AssertSemanticCountRequest>(count).is_err());
         }
     }
 

@@ -439,7 +439,8 @@ Use the same `--pane` or `--window` (MCP `pane` or `window`) for discovery and a
 The default action deadline is 1000 ms. Set `--deadline-ms` or `deadlineMs` to 1–30000 ms.
 If the connection drops or the deadline expires, check the app before repeating an action. The handler might have run.
 Restart older daemons before using actions. Applications without `semantic.actions` remain read-only through this interface.
-Named reads, including indexed conditions, require daemon v15. Selector actions require v16, or v17 when any target or scope has an index.
+Named reads require daemon v15. Plain selector actions require v16; target or scope indexes require v17 for actions.
+Any selector or scope using `last`, `has`, or `hasNot` requires v18 for named operations.
 Selector actions resolve a fresh provider snapshot, then dispatch once with its exact ID and element in the same pane.
 This guards identity, not atomic name or role equality if the same element changes after discovery.
 There is no mouse fallback, retry, or replay.
@@ -451,7 +452,7 @@ terma query-semantic app --role button --label Delete --count-only
 terma act app activate --role button --label Delete --index 1
 ```
 
-Indexing is explicit opt-in. Without it, actions and state conditions still require one match.
+Position selection is explicit opt-in. Without it, actions and state conditions still require one match.
 Role and name match node `role` and `label` exactly and case-sensitively, including label fallbacks.
 Both supplied fields must match. IDs, roles, and names each contain 1–256 UTF-8 bytes.
 Use positional session and action/state first, then one target form:
@@ -465,17 +466,47 @@ terma assert-semantic app available --selector '{"role":"button","name":"Save Ch
 Choose a positional ID, `--role ROLE [--label NAME]`, `--label NAME`, or `--selector JSON`.
 `--within ID` scopes role/label shorthand to an exact ancestor.
 Do not combine JSON selectors with positional IDs or shorthand flags.
-JSON `within` permits at most eight scopes, outermost first.
-Each scope uses role, name, or both, or `control` alone.
-Each unindexed scope must resolve uniquely before searching its strict descendants.
+JSON `within` permits at most eight scopes per selector, outermost first.
+Each scope uses role, name, or both, or `{control: string}` alone.
+Each unpositioned scope must resolve uniquely before searching its strict descendants.
 The final target must be a strict descendant of the final scope, not that scope itself.
-Role/name targets and scopes accept `index`, a zero-based integer from 0 through 4294967295; exact-ID scopes do not.
+Role/name targets and scopes accept `index`, `last`, `has`, and `hasNot`; exact-ID scopes accept no modifiers.
+`index` is a zero-based integer from 0 through 4294967295.
+`last: true` selects the final match and cannot accompany `index`; false is equivalent to omission.
 Order follows the provider snapshot's `nodes` array, not tree traversal or screen position.
-Role/name and descendant filters run before indexing; state and `element` checks run after it.
-A missing scope or out-of-range index means no match; ambiguous unindexed scopes remain errors.
-Unindexed actions and state conditions reject multiple targets, including `absent` and negated assertions.
-Use `--index N` only with role/label shorthand on semantic commands, including `wait-count` and `assert-count`.
-Use JSON for indexed scopes. Do not combine `--index` with an ID or `--selector`.
+Role/name and descendant filters run before position selection; state and `element` checks run after it.
+A missing scope or out-of-range position means no match; ambiguous unpositioned scopes remain errors.
+Unpositioned actions and state conditions reject multiple targets, including `absent` and negated assertions.
+With role/label shorthand, use one of `--index N`, `--first`, or `--last`.
+Use `--has JSON` and `--has-not JSON` for one relative selector each.
+Do not combine shorthand flags with an ID or `--selector`; use JSON for complex scopes.
+
+`has` requires a matching strict descendant; `hasNot` requires none.
+Each relative selector searches inside its candidate in the same snapshot and session, never the candidate, siblings, or ancestors.
+All constraints use AND. Multiple matching descendants satisfy `has`.
+Relative selectors support full selectors, including `within`, positions, and nested filters, or `{control: string}` alone.
+Inner scopes must resolve uniquely inside each candidate unless explicitly positioned.
+Inputs permit 32 selector steps total, including roots, scopes, and relative IDs, with eight nested filter edges per branch.
+Nulls and unknown fields are rejected; errors do not expose labels.
+
+For example, find the Personal Account row, then activate its Edit button:
+
+```bash
+terma act app activate --selector '{"role":"button","name":"Edit","within":[{"role":"row","has":{"name":"Personal Account"},"hasNot":{"role":"alert"},"index":0}]}'
+```
+
+With `@terma/test`, keep the relative locators in the same session and filter before selecting a position:
+
+```ts
+await session.getByRole("row")
+  .filter({
+    has: session.getByLabel("Personal Account"),
+    hasNot: session.getByRole("alert"),
+  })
+  .first()
+  .getByRole("button", { name: "Edit" })
+  .click()
+```
 
 ### Semantic Collections
 
@@ -486,7 +517,7 @@ terma query-semantic app --role button --label Delete
 Each read takes one fresh snapshot, without watching, polling, or actions.
 The reply is `{pane, count, items: [{control, element, disabled, focused}]}`, without labels.
 `--count-only` omits `items`; otherwise empty results include `items: []`.
-ID and indexed targets return zero or one item. A missing provider is an error, never zero.
+ID and positioned targets return zero or one item. A missing provider is an error, never zero.
 Use `--deadline-ms` for a 1–30000 ms deadline; the default is 1000 ms.
 Use `--window` or `--pane` to target a workspace.
 MCP `query_semantic` accepts `{name, control?, selector?, countOnly?, deadlineMs?, window?, pane?}` with exactly one target.
@@ -498,7 +529,7 @@ terma wait-count app 3 --role row
 terma assert-count app 0 --role dialog --label "Profile"
 ```
 
-Both accept the query's ID, selector, scope, index, and pane/window targets.
+Both accept the query's ID, selector, filters, position, scope, and pane/window targets.
 They count every match, including disabled controls, and return only `{pane, count}`.
 `COUNT` is an integer from 0 through 4294967295; no state, element, or count-only option applies.
 `wait-count` uses `--timeout` (5000 ms); `assert-count` uses `--deadline-ms` (1000 ms), each within 1–30000 ms.
@@ -507,7 +538,7 @@ A snapshot-only provider can satisfy the initial check; pending waits require `s
 A disconnected or missing provider cannot prove zero. Checks keep the same bound pane.
 MCP `wait_semantic_count` takes `{name, count, control?, selector?, timeoutMs?, window?, pane?}`.
 MCP `assert_semantic_count` uses `deadlineMs?` instead of `timeoutMs?`; both require exactly one target.
-Collections and indexing add no application socket messages or capabilities; its protocol remains v1.
+Collections, positions, and filters add no application socket messages or capabilities; its protocol remains v1.
 
 ### Semantic Conditions
 

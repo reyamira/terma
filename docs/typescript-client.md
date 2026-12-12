@@ -139,8 +139,8 @@ await save.click()
 Each chained locator searches strict descendants of its resolved scope, not the scope itself.
 Chains permit at most eight scopes, outermost first.
 A missing scope means no matching descendant.
-Unindexed scopes must resolve uniquely.
-Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
+Unpositioned scopes must resolve uniquely.
+Unpositioned actions and state conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
 Terma never uses state to choose between matches.
 
 Role and name matching is exact and case-sensitive.
@@ -154,7 +154,7 @@ The optional `element` guard also rejects replacement controls with the same ID.
 It accepts nonnegative JavaScript safe integers and cannot accompany `absent`.
 Actions return `{action, control, element}` with the resolved ID.
 The locator methods preserve typed semantic receipts and element guard rules.
-All options and their fields are optional:
+Operation options and their fields are optional; `filter` requires a nonempty predicate object:
 
 | Locator method | Options | Result |
 | --- | --- | --- |
@@ -167,6 +167,8 @@ All options and their fields are optional:
 | `submit.waitForCount(count, options?)` | `{timeoutMs?}` | `Promise<SemanticCountMatch>` |
 | `submit.assertCount(count, options?)` | `{deadlineMs?}` | `Promise<SemanticCountMatch>` |
 | `submit.nth(index)` | None | `SemanticLocator<SemanticSelector>` synchronously |
+| `submit.first()` / `submit.last()` | None | `SemanticLocator<SemanticSelector>` synchronously |
+| `submit.filter(options)` | `{name?, has?, hasNot?}` | `SemanticLocator<SemanticSelector>` synchronously |
 
 `waitFor` and `assert` accept all six semantic states listed below.
 Do not pass an `element` guard with `absent`.
@@ -205,10 +207,10 @@ All limits accept integer milliseconds from 1 through 30000 and cover the comple
 The client rejects unsafe, fractional, or nonfinite numeric options locally with `RangeError`.
 A timeout, invalid request, stale element, provider error, or session closure rejects.
 Actions never retry automatically.
-Named reads, including indexed conditions, require daemon v15.
-Named selector actions without indexes require v16; actions with any target or scope index require v17.
+Named reads require daemon v15. Plain selector actions require v16; actions with any target or scope index require v17.
+Named operations using `last`, `has`, or `hasNot` on any selector or scope require v18.
 Exact-ID action compatibility stays unchanged. The TypeScript driver uses embedded sessions, not named-session daemons.
-Collections and indexing add no application socket messages or capabilities; its protocol remains v1.
+Collections, positions, and filters add no application socket messages or capabilities; its protocol remains v1.
 
 Waits check state, subscribe, and check again before waiting.
 A snapshot-only provider can satisfy the initial check.
@@ -226,11 +228,36 @@ await Promise.all([
 
 Stopping the session or shutting down the driver rejects pending waits.
 
-The package exports `SemanticLocator`, `Semantic`, `SemanticSelector`, `SemanticScope`, `SemanticReadOptions`, `SemanticItem`,
+The package exports `SemanticLocator`, `Semantic`, `SemanticSelector`, `SemanticScope`, `SemanticRelative`, `SemanticReadOptions`, `SemanticItem`,
 `SemanticOptions`, `SemanticWaitOptions`, `SemanticState`, `SemanticMatch`, `SemanticCountMatch`, `SemanticAction`, and `SemanticActionResult`.
 `SemanticMatch` preserves the requested state in its receipt type.
 
-### Collections And Explicit Indexing
+### Collections, Filters, And Positions
+
+Find the Personal Account row without an alert, then activate its Edit button:
+
+```ts
+await session.getByRole("row")
+  .filter({
+    has: session.getByLabel("Personal Account"),
+    hasNot: session.getByRole("alert"),
+  })
+  .first()
+  .getByRole("button", { name: "Edit" })
+  .click()
+```
+
+`filter({name?, has?, hasNot?})` synchronously creates an unpositioned role/name locator.
+`name` matches the candidate's exact accessible name, not descendant text.
+`has` requires one or more matching strict descendants; `hasNot` requires none.
+Relative locators must belong to the same session.
+Each filter runs inside its candidate in the same snapshot, excluding self, siblings, and ancestors.
+All constraints use AND; chaining distinct predicates preserves earlier predicates.
+Empty or malformed filters, cross-session locators, conflicting names, and repeated `has` or `hasNot` clauses fail.
+Exact-ID and already positioned outer locators reject `filter`; filter first, then choose a position.
+Relative locators retain their full selectors, including scopes, positions, and nested filters.
+Inner scopes must resolve uniquely inside each candidate unless explicitly positioned.
+Filters remain intact when a locator becomes a descendant scope.
 
 ```ts
 const rows = session.getByRole("row")
@@ -252,30 +279,35 @@ for (const member of members) {
 }
 ```
 
-`nth(index)` is explicit opt-in to positional selection, not an implicit first-match rule.
-It creates a locator synchronously and lazily, without reading state.
-It preserves earlier scopes and permits further `getByRole` or `getByLabel` chaining.
-It rejects already indexed and exact-ID locators.
+`nth(index)`, `first()`, and `last()` explicitly select a position without reading state.
+They synchronously create lazy locators, preserving earlier scopes and filters, and permit further discovery chaining.
+They reject already positioned and exact-ID locators.
+`first()` is equivalent to `nth(0)`.
 `index` must be an integer from 0 through 4294967295; invalid values throw `RangeError`.
-Direct role/name `SemanticSelector` and `SemanticScope` objects also accept optional, non-null `index`.
-Exact-ID scopes use `{control: string}` alone and cannot have an index.
+Direct role/name `SemanticSelector` and `SemanticScope` objects accept optional `index`, `last`, `has`, and `hasNot`.
+`last: true` selects the final match and cannot accompany `index`; false is equivalent to omission.
+`SemanticRelative` is a full selector or `{control: string}` alone.
+Exact-ID scopes and relative IDs accept no modifiers.
+Nulls and unknown fields are rejected.
+Each selector permits eight `within` scopes; the full input permits 32 selector steps, including roots, scopes, and relative controls.
+Each branch permits eight nested `has`/`hasNot` edges.
 
-Positions are zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
-Role/name and strict-descendant filtering run before indexing.
-Disabled, focused, and element checks run after indexing; a failed check never selects another node.
-Reordering can change an indexed locator's target.
+Positions use provider snapshot `nodes` array order, not tree traversal or visual order.
+Role/name and descendant filters run before positions.
+Disabled, focused, and element checks run after positions; a failed check never selects another node.
+Reordering can change a positional locator's target.
 An explicit `{element}` guard from an item or wait receipt rejects a different selected element.
-Ambiguous unindexed intermediate scopes remain errors.
-A missing scope or out-of-range index means no match.
+Ambiguous unpositioned intermediate scopes remain errors.
+A missing scope or out-of-range position means no match.
 It can satisfy `absent`, but not a present-state condition; an element guard still rejects a missing target.
-Actions and state conditions without indexes stay strict.
+Actions and state conditions without positions stay strict.
 
 `session.semantic.count(target, options?)` returns `Promise<number>`.
 `session.semantic.all(target, options?)` returns `Promise<SemanticItem[]>`.
 Each item contains only `{control: string, element: number, disabled: boolean, focused: boolean}`, without labels.
 `target` accepts an exact ID string or a `SemanticSelector`.
-Unindexed final selectors can return many items in snapshot array order; ID and indexed targets yield zero or one.
-Missing scopes and out-of-range indexes return zero or `[]`.
+Unpositioned final selectors can return many items in snapshot array order; ID and positioned targets yield zero or one.
+Missing scopes and out-of-range positions return zero or `[]`.
 A missing provider remains an error, never an empty result.
 
 `locator.count(options?)` returns `Promise<number>`.
@@ -300,7 +332,7 @@ await session.semantic.assertCount({ role: "row" }, 3)
 ```
 
 Both methods return `Promise<SemanticCountMatch>` with only `{pane: 0, count: number}`.
-They count every match, including disabled controls, using the same target, scope, and index rules as collection reads.
+They count every match, including disabled controls, using the same target, filter, position, and scope rules as collection reads.
 `count` must be an integer from 0 through 4294967295; state and element options do not apply.
 The client rejects invalid counts with `RangeError`.
 `waitForCount` defaults to 5000 ms; `assertCount` defaults to a 1000 ms deadline, each within 1–30000 ms.

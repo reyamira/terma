@@ -76,24 +76,39 @@ Use `--selector JSON` for up to eight nested scopes, outermost first:
 terma act app activate --selector '{"role":"button","name":"Save Changes","within":[{"role":"dialog","name":"Profile"}]}'
 ```
 
-Each unindexed scope must uniquely resolve before descendant matching; a missing scope means no matching descendant.
-Unindexed actions and state conditions reject multiple targets before state or element filtering, even for `absent`.
-Indexing is explicit opt-in: role/name selectors and scopes accept non-null `index`, an integer from 0 through 4294967295.
-Exact-ID scopes cannot have an index.
-Positions are zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
-Role/name and strict-descendant filters run before indexing; disabled, focused, and element checks run after it.
+Each unpositioned scope must uniquely resolve before descendant matching; a missing scope means no matching descendant.
+Unpositioned actions and state conditions reject multiple targets before state or element filtering, even for `absent`.
+Role/name selectors and scopes accept `index`, `last`, `has`, and `hasNot`.
+Exact-ID scopes and relative IDs use `{control: string}` alone, without modifiers.
+`index` is an integer from 0 through 4294967295.
+`last: true` selects the final match and cannot accompany `index`; false is equivalent to omission.
+`has` requires at least one matching strict descendant; `hasNot` requires none.
+Each takes a full relative selector, including scopes, positions, and nested filters, or `{control: string}` alone.
+Filters run inside each candidate in the same snapshot and session, excluding self, siblings, and ancestors.
+All constraints use AND; inner scopes resolve uniquely inside each candidate unless explicitly positioned.
+Inputs permit 32 selector steps total, including roots, scopes, and relative controls, and eight nested filter edges per branch.
+Nulls and unknown fields are rejected.
+Positions use provider snapshot `nodes` array order, not tree traversal or visual order.
+Role/name and descendant filters run before positions; disabled, focused, and element checks run after positions.
 Those checks never select another node.
-A missing scope or out-of-range index means no match; ambiguous unindexed scopes remain errors.
-Use `--index N` only with role/label shorthand on semantic commands, including `wait-count` and `assert-count`.
-Do not combine it with an ID or `--selector`; JSON can index targets or scopes.
+A missing scope or out-of-range position means no match; ambiguous unpositioned scopes remain errors.
+With role/label shorthand, use one of `--index N`, `--first`, or `--last`.
+`--has JSON` and `--has-not JSON` each accept one relative selector object.
+Do not combine shorthand flags with an ID or `--selector`; use JSON for complex scopes.
+
+For example, find the Personal Account row, then activate its Edit button:
+
+```bash
+terma act app activate --selector '{"role":"button","name":"Edit","within":[{"role":"row","has":{"name":"Personal Account"},"index":0}]}'
+```
 
 `query-semantic NAME [ID]` takes one immediate fresh snapshot, without watching, polling, or actions.
 Its JSON reply is `{pane, count, items: [{control, element, disabled, focused}]}`, without labels.
 `--count-only` omits `items`; otherwise empty results include `items: []`.
-ID and indexed targets yield zero or one item; unindexed final selectors can return many in snapshot array order.
+ID and positioned targets yield zero or one item; unpositioned final selectors can return many in snapshot array order.
 A missing provider is an error, never zero.
 Use `--deadline-ms` to change the 1000 ms default within 1–30000 ms, and `--window` or `--pane` for targeting.
-Collections and indexing need no provider changes: the app socket and snapshot formats remain v1, with no new messages or capabilities.
+Collections, positions, and filters need no provider changes: app socket and snapshot formats remain v1, with no new messages or capabilities.
 See the source checkout's `docs/semantic-protocol.md` for full selector and wire rules.
 
 `wait-count NAME COUNT [ID]` and `assert-count NAME COUNT [ID]` reuse query targets and return only `{pane, count}`.
@@ -128,8 +143,8 @@ The provider checks the live tree before dispatch. If an action times out, its h
 Selector actions resolve a fresh snapshot, then dispatch once with its exact ID and element in the same pane.
 This guards identity, not name or role changes on the same element after the snapshot.
 No action uses mouse fallback or automatic retries.
-Named reads, including indexed conditions, require daemon v15.
-Named selector actions without indexes require v16; actions with any target or scope index require v17.
+Named reads require daemon v15. Plain selector actions require v16; any target or scope index requires v17 for actions.
+Named operations using `last`, `has`, or `hasNot` on any selector or scope require v18.
 Exact-ID action compatibility stays unchanged.
 
 ## Semantic events

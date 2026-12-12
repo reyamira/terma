@@ -271,31 +271,40 @@ Role and accessible name match node `role` and `label` exactly and case-sensitiv
 Both fields must match when supplied.
 Each role, name, and control ID contains 1–256 UTF-8 bytes.
 
-JSON selectors require role or name and optionally accept `within`, with at most eight scopes, outermost first.
-Each scope uses role, name, or both, or `control` alone.
-Each unindexed scope must uniquely resolve before searching strict descendants.
+Each JSON selector requires role or name and permits up to eight `within` scopes, outermost first.
+Role/name targets and scopes accept `index`, `last`, `has`, and `hasNot`.
+Exact-ID scopes and relative IDs use `{control: string}` alone, without modifiers.
+Each unpositioned scope must resolve uniquely before searching strict descendants.
 The target must be a strict descendant of the final scope, not the scope itself.
 Omitted or empty scopes search all nodes; a missing scope means no matching descendant.
-Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
+Unpositioned actions and state conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
 Do not use state or element guards to disambiguate.
-Errors do not expose actual labels or arbitrary provider output.
+Nulls and unknown fields are rejected. Errors do not expose labels or arbitrary provider output.
+Inputs permit 32 selector steps total, including roots, scopes, and relative IDs.
+Each branch permits eight nested `has`/`hasNot` edges.
 
-Indexing is explicit opt-in:
+`has` requires at least one matching strict descendant; `hasNot` requires none.
+Both run inside each candidate in the same snapshot and session, excluding self, siblings, and ancestors.
+Relative selectors support full selectors, including `within`, positions, and nested filters, or `{control: string}` alone.
+Inner scopes must resolve uniquely inside each candidate unless explicitly positioned.
+All supplied constraints use AND.
 
 ```bash
-terma act app activate --role button --label Delete --index 1
-terma assert-semantic app available --selector '{"name":"Delete","within":[{"role":"row","index":1}]}'
+terma query-semantic app --role row --has '{"name":"Personal Account"}' --has-not '{"role":"alert"}'
+terma act app activate --selector '{"role":"button","name":"Edit","within":[{"role":"row","has":{"name":"Personal Account"},"index":0}]}'
+terma act app activate --role button --label Delete --last
 ```
 
-Role/name selectors and scopes accept non-null `index`, an integer from 0 through 4294967295.
-Exact-ID targets and scopes do not accept it.
-Positions are zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
-Role/name and strict-descendant filtering run before indexing.
-Disabled, focused, and `element` checks run after indexing; they never choose another node.
-A missing scope or out-of-range index means no match.
-Ambiguous unindexed intermediate scopes remain errors.
-Use `--index N` only with role/label shorthand on semantic commands, including `wait-count` and `assert-count`.
-Do not combine `--index` with a positional ID or `--selector`; JSON can carry target and scope indexes.
+Positions are explicit opt-in and use provider snapshot `nodes` array order, not tree traversal or visual order.
+`index` is an integer from 0 through 4294967295.
+`last: true` selects the final match and cannot accompany `index`; false is equivalent to omission.
+Role/name and descendant filters run before positions.
+Disabled, focused, and `element` checks run after positions; they never choose another node.
+A missing scope or out-of-range position means no match.
+Ambiguous unpositioned intermediate scopes remain errors.
+With role/label shorthand, use one of `--index N`, `--first`, or `--last`.
+`--has JSON` and `--has-not JSON` each accept one relative selector object.
+Do not combine shorthand flags with an ID or `--selector`; use JSON for complex scopes.
 
 ### Count or list controls
 
@@ -308,14 +317,14 @@ terma query-semantic workspace --role row --pane 3
 Each read requests one immediate fresh provider snapshot, without watching, polling, or actions.
 The JSON reply is `{pane, count, items: [{control, element, disabled, focused}]}`.
 It contains no labels. `--count-only` omits `items`; otherwise empty results include `items: []`.
-Unindexed final selectors can return many items; ID and indexed targets return zero or one.
+Unpositioned final selectors can return many items; ID and positioned targets return zero or one.
 A missing provider is an error, never a count of zero.
 Use `--deadline-ms` only to change the 1000 ms default; accepted values are 1–30000 ms.
 Use `--window NAME` or `--pane ID`, not both.
 MCP `query_semantic` accepts `{name, control?, selector?, countOnly?, deadlineMs?, window?, pane?}`.
 Supply exactly one of `control` or a direct `selector`; `countOnly` defaults to false.
-Named reads, including indexed conditions, require daemon v15.
-Collections and indexing add no app socket messages or capabilities; the app protocol remains v1.
+Named reads require daemon v15; any selector or scope using `last`, `has`, or `hasNot` requires v18.
+Collections, positions, and filters add no app socket messages or capabilities; the app protocol remains v1.
 
 ### Wait for or assert an exact count
 
@@ -324,14 +333,14 @@ terma wait-count app 3 --role row
 terma assert-count app 0 --role dialog --label "Profile"
 ```
 
-Both use the query's ID, role/label, scope, index, and pane/window targets.
+Both use the query's ID, role/label, filters, position, scope, and pane/window targets.
 They count every match, including disabled controls, and return `{pane, count}` without items or labels.
 `COUNT` must be an integer from 0 through 4294967295; state, element, and count-only options do not apply.
 Use `--timeout` for waits (5000 ms) or `--deadline-ms` for one-shot assertions (1000 ms), each within 1–30000 ms.
 Waits check, subscribe, and recheck, then read only after semantic changes, without polling.
 A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
 A missing or disconnected provider cannot prove zero. Checks stay bound to the initially resolved pane.
-Unindexed final selectors can match many controls; intermediate scopes must still resolve uniquely.
+Unpositioned final selectors can match many controls; intermediate scopes must still resolve uniquely.
 Timeouts report the expected and last observed count.
 MCP `wait_semantic_count` takes `{name, count, control?, selector?, timeoutMs?, window?, pane?}`.
 MCP `assert_semantic_count` replaces `timeoutMs?` with `deadlineMs?`; both require exactly one target.
@@ -356,8 +365,9 @@ Focus does not switch the selected workspace pane. Activation can have side effe
 Both actions require application support. Neither sends a key or click.
 Check the receipt's `action`, `control`, and `element`. Verify the outcome with `show` or a fresh snapshot.
 After a timeout or disconnect, do not automatically retry. The application may already have performed the action.
-Named selector actions require daemon v16 without indexes, or v17 with any target or scope index.
-Exact-ID action compatibility stays unchanged. Named reads, including indexed waits and assertions, require v15.
+Plain named selector actions require daemon v16; any target or scope index, including `--first`, requires v17.
+Any selector or scope using `last`, `has`, or `hasNot` requires v18 for named operations.
+Exact-ID action compatibility stays unchanged. Other named reads require v15.
 Selector actions use a fresh snapshot, then one exact ID action guarded by its element in the same pane.
 This guards identity, not atomic name or role equality if the same element changes after discovery.
 No action uses mouse fallback, retries, or replay.
@@ -434,8 +444,22 @@ Use the wait receipt's element as the guard against replacement controls.
 `session.getByRole(role, {name?}?)` and `session.getByLabel(name)` also chain from any locator.
 An ID locator can scope discovery: `session.locator("profile").getByLabel("Save Changes")`.
 Every operation resolves fresh state without cached element handles.
-Use `session.getByRole("row").nth(1).getByLabel("Delete")` for a live position and scoped discovery.
-`nth(index)` is synchronous and lazy; it rejects already indexed and exact-ID locators.
+Filter a collection before choosing a position, then search its strict descendants:
+
+```ts
+await session.getByRole("row")
+  .filter({ has: session.getByLabel("Personal Account"), hasNot: session.getByRole("alert") })
+  .first()
+  .getByRole("button", { name: "Edit" })
+  .click()
+```
+
+`filter({name?, has?, hasNot?})` requires an unpositioned role/name locator.
+`name` matches the candidate's exact accessible name; relative locators must belong to the same session.
+Empty or malformed filters, conflicting names, and repeated `has` or `hasNot` clauses fail instead of replacing existing filters.
+Distinct predicates can chain; nested filters and positions remain intact when used as scopes.
+`nth(index)`, `first()`, and `last()` are synchronous and lazy; they reject already positioned and exact-ID locators.
+`first()` is `nth(0)`.
 Reordering can change its target. Pass a wait receipt's `{element}` to guard identity.
 Use `locator.count(options?)` for a count and `locator.all(options?)` for snapshot membership as live exact-ID locators.
 These locators follow IDs, not positions, and add no implicit element guard.

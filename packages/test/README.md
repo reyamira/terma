@@ -61,8 +61,8 @@ Both fields must match when supplied.
 IDs, roles, and names each contain 1–256 UTF-8 bytes.
 Chain `getByRole` or `getByLabel` from any locator to search strict descendants of its resolved scope.
 At most eight scopes are allowed, outermost first.
-A missing scope means no matching descendant; unindexed scopes must resolve uniquely.
-Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
+A missing scope means no matching descendant; unpositioned scopes must resolve uniquely.
+Unpositioned actions and state conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
 Every operation resolves fresh state without cached element handles.
 Role/name locators resolve selectors again; exact-ID locators keep their ID and resolve its current node.
 
@@ -77,8 +77,10 @@ Role/name locators resolve selectors again; exact-ID locators keep their ID and 
 | `submit.waitForCount(count, options?)` | `{timeoutMs?}` |
 | `submit.assertCount(count, options?)` | `{deadlineMs?}` |
 | `submit.nth(index)` | None; synchronous locator creation |
+| `submit.first()` / `submit.last()` | None; synchronous locator creation |
+| `submit.filter(options)` | `{name?, has?, hasNot?}`; synchronous locator creation |
 
-All options and their fields are optional.
+Operation options and their fields are optional; `filter` requires a nonempty predicate object.
 Locator methods preserve typed condition and action receipts and existing guard rules.
 An `element` guard rejects a replacement control with the same ID and cannot accompany `absent`.
 The example explicitly guards `click` with the receipt from `waitFor`.
@@ -99,7 +101,31 @@ Matchers also accept `session` or `session.semantic`; `.not` negates only genuin
 Invalid guards, invalid requests, stale elements, and provider errors throw, including under `.not`.
 Failed positive or negated state matches on a locator or `session` write configured Session failure artifacts named `semantic-state`.
 
-## Collections And Explicit Indexing
+## Collections, Filters, And Positions
+
+Find the Personal Account row without an alert, then activate its Edit button:
+
+```ts
+await session.getByRole("row")
+  .filter({
+    has: session.getByLabel("Personal Account"),
+    hasNot: session.getByRole("alert"),
+  })
+  .first()
+  .getByRole("button", { name: "Edit" })
+  .click()
+```
+
+`filter({name?, has?, hasNot?})` requires an unpositioned role/name locator.
+`name` matches the candidate's exact accessible name.
+`has` requires at least one matching strict descendant; `hasNot` requires none.
+Relative locators must belong to the same session and run inside each candidate in the same snapshot.
+They never match self, siblings, or ancestors.
+All constraints use AND; distinct predicates can chain.
+Empty, malformed, cross-session, conflicting-name, and repeated `has` or `hasNot` clauses fail.
+Exact-ID and already positioned outer locators reject filters; filter before choosing a position.
+Nested selectors retain scopes, positions, and filters when used as relative locators or descendant scopes.
+Inner scopes must resolve uniquely inside each candidate unless explicitly positioned.
 
 ```ts
 const rows = session.getByRole("row")
@@ -118,17 +144,23 @@ for (const member of members) {
 }
 ```
 
-`nth(index)` returns `SemanticLocator<SemanticSelector>` synchronously, without reading state.
-It preserves earlier scopes and supports further discovery chaining.
-It rejects already indexed and exact-ID locators.
+`nth(index)`, `first()`, and `last()` return `SemanticLocator<SemanticSelector>` synchronously, without reading state.
+They preserve earlier scopes and filters and support further discovery chaining.
+They reject already positioned and exact-ID locators.
+`first()` is equivalent to `nth(0)`.
 `index` must be an integer from 0 through 4294967295; invalid values throw `RangeError`.
-Role/name `SemanticSelector` and `SemanticScope` objects also accept optional, non-null `index`; exact-ID scopes do not.
-Indexing is explicit opt-in; actions and state conditions without indexes stay strict.
+Role/name `SemanticSelector` and `SemanticScope` objects also accept `index`, `last`, `has`, and `hasNot`.
+`last: true` selects the final match and cannot accompany `index`; false is equivalent to omission.
+`SemanticRelative` is a full selector or `{control: string}` alone.
+Exact-ID scopes and relative IDs accept no modifiers; nulls and unknown fields are rejected.
+Each selector permits eight `within` scopes; the full input permits 32 steps, including roots, scopes, and relative controls.
+Each branch permits eight nested `has`/`hasNot` edges.
+Positions are explicit opt-in; actions and state conditions without positions stay strict.
 
-Positions are zero-based in the provider snapshot's `nodes` array, not tree traversal or screen position.
-Role/name and strict-descendant filtering run before indexing; disabled, focused, and element checks run after it.
+Positions use provider snapshot `nodes` array order, not tree traversal or screen position.
+Role/name and descendant filters run before positions; disabled, focused, and element checks run after positions.
 Those checks never select another node.
-A missing scope or out-of-range index means no match; ambiguous unindexed scopes remain errors.
+A missing scope or out-of-range position means no match; ambiguous unpositioned scopes remain errors.
 An empty match can satisfy `absent`, but an element guard rejects a missing target.
 Reordering can change a positional target; pass an explicit `{element}` from an item or wait receipt to guard identity.
 
@@ -136,8 +168,8 @@ Reordering can change a positional target; pass an explicit `{element}` from an 
 `session.semantic.all(target, options?)` returns `Promise<SemanticItem[]>`.
 Targets accept an ID string or `SemanticSelector`.
 Items contain only `{control: string, element: number, disabled: boolean, focused: boolean}`, without labels.
-Unindexed final selectors can return many items in snapshot array order; ID and indexed targets yield zero or one.
-Missing scopes and out-of-range indexes return zero or `[]`; a missing provider remains an error.
+Unpositioned final selectors can return many items in snapshot array order; ID and positioned targets yield zero or one.
+Missing scopes and out-of-range positions return zero or `[]`; a missing provider remains an error.
 
 `locator.count(options?)` returns `Promise<number>`.
 `locator.all(options?)` returns `Promise<SemanticLocator<string>[]>` for snapshot membership, not live positions.
@@ -163,7 +195,7 @@ await expect(session.semantic).toHaveCount({ role: "dialog" }, 0)
 
 `waitForCount` and `assertCount` return `Promise<SemanticCountMatch>` with only `{pane: 0, count: number}`.
 Namespace forms take `target, count, options?`; locator forms take `count, options?`.
-They count every match, including disabled controls, using the collection target, scope, and index rules.
+They count every match, including disabled controls, using the collection target, filter, position, and scope rules.
 `count` must be an integer from 0 through 4294967295; invalid counts throw `RangeError`.
 No state or element option applies.
 
@@ -180,10 +212,10 @@ Invalid requests, ambiguous scopes, provider failures, and timeouts remain error
 Session and locator matcher forms preserve configured failure artifacts; semantic namespace forms do not write session artifacts.
 Errors omit labels and snapshot contents, but artifacts remain sensitive.
 
-Named reads, including indexed conditions, require daemon v15.
-Named selector actions without indexes require v16; any target or scope index requires v17.
+Named reads require daemon v15. Plain selector actions require v16; any target or scope index requires v17 for actions.
+Named operations using `last`, `has`, or `hasNot` on any selector or scope require v18.
 Exact-ID action compatibility stays unchanged. The TypeScript driver uses embedded sessions, not named daemons.
-Collections and indexing add no application socket messages or capabilities; its protocol remains v1.
+Collections, positions, and filters add no application socket messages or capabilities; its protocol remains v1.
 
 Artifact and recording configuration is opt-in because terminal output and input may contain secrets.
 See `docs/typescript-client.md` in the source checkout for the complete workflow.

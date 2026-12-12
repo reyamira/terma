@@ -131,9 +131,11 @@ The TypeScript client exposes asynchronous semantic actions, conditions, collect
 `session.getByRole(role, {name?}?)` and `session.getByLabel(name)` create role/name locators.
 Both methods chain from any `SemanticLocator`, including an ID locator used as a scope.
 Every operation resolves fresh state; `click()` dispatches one semantic activation, not a mouse gesture.
-`locator.nth(index)` synchronously creates a lazy positional selector and preserves earlier scopes.
-It rejects already indexed and exact-ID locators.
-`session.getByRole("row").nth(1).getByLabel("Delete")` resolves the row's current position on each operation.
+`locator.nth(index)`, `.first()`, and `.last()` synchronously create lazy positions and preserve earlier scopes and filters.
+They reject already positioned and exact-ID locators; `first()` is `nth(0)`.
+`locator.filter({name?, has?, hasNot?})` accepts unpositioned role/name locators only; descendant locators must belong to the same session.
+Filters combine constraints and reject malformed, empty, or conflicting clauses.
+`session.getByRole("row").filter({has: session.getByLabel("Personal Account")}).first().getByRole("button", {name: "Edit"})` resolves fresh state on each operation.
 `locator.count({deadlineMs?}?)` returns a number; `locator.all({deadlineMs?}?)` returns `SemanticLocator<string>[]`.
 The latter captures snapshot membership as live exact-ID locators, not positions, without implicit element guards.
 `session.semantic.count(target, options?)` returns a number; `.all(target, options?)` returns `SemanticItem[]`.
@@ -222,44 +224,51 @@ It then sends changes only when semantic state changes and stops observation whe
 ### Semantic Selector
 
 Actions, waits, assertions, and collection reads accept exactly one of `control: string` or
-`selector: {role?: string, name?: string, index?: number, within?: SemanticScope[]}`.
-The selector requires role or name; both fields mean AND.
-Each scope requires role or name, with optional `index`, or uses `{control: string}` alone.
-`index` must be a non-null integer from 0 through 4294967295 and is not permitted on exact-ID targets or scopes.
+`selector: {role?: string, name?: string, index?: number, last?: boolean, has?: SemanticRelative, hasNot?: SemanticRelative, within?: SemanticScope[]}`.
+The selector requires role or name; all supplied constraints use AND.
+Role/name scopes support the same fields except `within`; exact-ID scopes use `{control: string}` alone.
+`SemanticRelative` is a full selector or `{control: string}` alone; exact IDs accept no modifiers.
+`index` is an integer from 0 through 4294967295; `last: true` selects the final match and cannot accompany `index`.
+`last: false` is equivalent to omission.
 Role matches node `role`; accessible name matches node `label`, including its fallback.
 Matching is exact and case-sensitive. IDs, roles, and names each contain 1–256 UTF-8 bytes.
-The strict wire shapes reject unknown fields.
+Strict wire shapes reject nulls and unknown fields.
 
-`within` permits at most eight scopes, outermost first.
-Each unindexed scope must uniquely resolve before searching its strict descendants.
+Each selector permits at most eight `within` scopes, outermost first.
+The full input permits 32 selector steps, including roots, scopes, and relative controls.
+Each branch permits eight nested `has`/`hasNot` edges.
+Each unpositioned scope must resolve uniquely before searching its strict descendants.
 The target must be a strict descendant of the final scope.
 Omitted or empty scopes search all nodes; a missing scope means no matching descendant.
-Indexing is explicit opt-in, zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
-Role/name and strict-descendant filters run before indexing; disabled, focused, and element checks run after it.
-A missing scope or out-of-range index means no match; ambiguous unindexed intermediate scopes remain errors.
-Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
-Errors do not expose actual labels or arbitrary provider output.
+`has` requires one or more matching strict descendants; `hasNot` requires none.
+Relative selectors run inside each candidate in the same snapshot and session, excluding self, siblings, and ancestors.
+Inner `within` scopes must resolve uniquely inside that candidate unless explicitly positioned.
+Role/name and descendant filters run before positions; disabled, focused, and element checks run after positions.
+Positions use provider snapshot `nodes` array order, not tree traversal or visual order.
+A missing scope or out-of-range position means no match; ambiguous unpositioned intermediate scopes remain errors.
+Unpositioned actions and state conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
+Errors do not expose labels or arbitrary provider output.
 
 CLI accepts positional `NAME ACTION`, `NAME STATE`, `NAME COUNT`, or query `NAME`, then an ID or target flags.
 Use `--role ROLE [--label NAME]`, `--label NAME`, or `--selector JSON`.
 `--within ID` scopes role/label shorthand to an exact ancestor.
-On semantic commands, `--index N` applies only to role/label shorthand, not an ID or `--selector`.
-JSON can index a role/name target or scope.
-Do not combine JSON selectors with positional IDs or shorthand flags.
-MCP and driver methods accept direct selector objects.
+Shorthand permits one of `--index N`, `--first`, or `--last`, plus `--has JSON` and `--has-not JSON`.
+Each filter flag accepts one `SemanticRelative` object.
+Do not combine shorthand with an ID or `--selector`; JSON supports complex scopes.
+MCP and driver methods keep their existing names and accept direct selector objects.
 
 ### Semantic Collection
 
 A read-only count or list from one immediate fresh provider snapshot, without watching, polling, actions, or workspace selection changes.
-Unindexed final selectors can match many nodes; ID and indexed targets yield zero or one.
-Missing scopes and out-of-range indexes produce empty results; missing providers remain errors.
+Unpositioned final selectors can match many nodes; ID and positioned targets yield zero or one.
+Missing scopes and out-of-range positions produce empty results; missing providers remain errors.
 The query deadline defaults to 1000 ms and accepts 1–30000 ms.
 The reply is `{pane: number, count: number, items?: SemanticItem[]}`, without labels.
 `countOnly: true` omits `items`; false or omission includes `items`, even when empty.
 CLI `query-semantic NAME [ID]` uses existing target syntax plus `--count-only`, `--deadline-ms`, and `--window` or `--pane`.
 MCP `query_semantic` takes `{name, control?, selector?, countOnly?, deadlineMs?, window?, pane?}`.
 Driver `querySemantic` takes `{control?, selector?, countOnly?, deadlineMs?}` and uses pane 0.
-Both require exactly one target. These reads and indexing add no app messages or capabilities; the app protocol stays v1.
+Both require exactly one target. Collections, positions, and filters add no app messages or capabilities; the app protocol stays v1.
 
 Exact-count checks count every match, including disabled controls, without state or element filtering.
 CLI `wait-count NAME COUNT [ID]` uses `--timeout` (5000 ms); `assert-count NAME COUNT [ID]` uses `--deadline-ms` (1000 ms).
@@ -291,8 +300,9 @@ Selector actions resolve a fresh provider snapshot, then dispatch once with the 
 An explicit element guard must also match.
 This guards identity, not atomic name or role equality if the same element changes after discovery.
 Actions never retry or replay.
-Named reads, including indexed waits and assertions, require daemon v15.
-Named selector actions without indexes require v16; actions with any target or scope index require v17.
+Named reads require daemon v15. Plain selector actions, including name constraints, require v16.
+Actions with any target or scope index, including `first()`, require v17.
+Named operations using `last`, `has`, or `hasNot` on any selector or scope require v18.
 Exact-ID action compatibility stays unchanged. The app socket protocol remains v1.
 
 ### Semantic Condition
