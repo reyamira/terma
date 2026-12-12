@@ -100,6 +100,13 @@ Matcher options are optional `{deadlineMs?, element?}`.
 Matchers also accept `session` or `session.semantic`; `.not` negates only genuine state mismatches.
 Invalid guards, invalid requests, stale elements, and provider errors throw, including under `.not`.
 Failed positive or negated state matches on a locator or `session` write configured Session failure artifacts named `semantic-state`.
+Failure diagnostics report expected and observed state or count, with pane and selection details when available.
+They identify the target or failed 1-based scope and show candidate counts for applicable selection stages.
+Wait errors use the last observation, without extra snapshot reads or polling.
+Failed `.not` uses the successful assertion receipt, without another read or control ID disclosure.
+New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
+Error codes and successful receipt shapes remain unchanged; configured failure artifacts remain sensitive.
+See [failure diagnostics](../../docs/semantic-protocol.md#failure-diagnostics) for ambiguity and narrowing guidance.
 
 ## Collections, Filters, And Positions
 

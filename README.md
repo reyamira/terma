@@ -580,7 +580,10 @@ An ID-based `absent` match retains `control` and omits `element`.
 A selector-based `absent` match returns only `{state: "absent", pane}`.
 All other successful matches include the resolved `control` and `element`.
 A false assertion, wait timeout, provider error, lost target, or lost subscription fails with an actionable error.
-Errors do not expose labels or snapshot contents.
+Failure diagnostics report expected and observed state or count, with pane and selection-stage counts when available.
+They identify the target or failed 1-based scope, without label, role, or ID values, selector inputs, or raw snapshots.
+Wait errors use the last observation, without another snapshot read.
+See [failure diagnostics](docs/semantic-protocol.md#failure-diagnostics) for ambiguity guidance and privacy limits.
 
 Launch with `--host opentui`; conditions require `semantic.snapshot`.
 An unavailable provider is not proof of absence, even when ordinary snapshot reads return an empty fallback.

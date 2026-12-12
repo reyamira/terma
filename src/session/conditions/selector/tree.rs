@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::{Node, SemanticRelative, SemanticScope, SemanticSelector, Step};
+use super::{MatchTrace, Node, SemanticRelative, SemanticScope, SemanticSelector, Step};
 
 /// Positions are always indices in the provider's array. The extra root at
 /// `nodes.len()` contains every node, but can never match a selector.
@@ -67,10 +67,13 @@ impl<'a> Tree<'a> {
         })
     }
 
-    pub fn select(&self, selector: &SemanticSelector) -> Result<Vec<usize>> {
+    pub fn select(&self, selector: &SemanticSelector) -> Result<(Vec<usize>, MatchTrace)> {
         let mut roots = [Some(self.nodes.len())];
-        self.resolve_scopes(&mut roots, &selector.within)?;
-        let mut matches = self.candidates(&roots, selector.step())?;
+        let failed_scope = self.resolve_scopes(&mut roots, &selector.within)?;
+        if roots[0].is_none() {
+            return Ok((Vec::new(), failed_scope));
+        }
+        let (mut matches, trace) = self.candidates(&roots, selector.step())?;
         if selector.last || selector.index.is_some() {
             let selected = if selector.last {
                 matches.last().copied()
@@ -82,16 +85,33 @@ impl<'a> Tree<'a> {
             matches.clear();
             matches.extend(selected);
         }
-        Ok(matches)
+        Ok((matches, trace))
     }
 
     /// Search the union of the requested subtrees once. Keep provider order,
     /// not traversal order, for indexing and for collection results.
-    fn candidates(&self, roots: &[Option<usize>], step: Step<'_>) -> Result<Vec<usize>> {
+    fn candidates(
+        &self,
+        roots: &[Option<usize>],
+        step: Step<'_>,
+    ) -> Result<(Vec<usize>, MatchTrace)> {
+        let mut trace = MatchTrace::target(step);
+        let mut matches_step = |i: usize| {
+            let node = self.nodes[i];
+            if step.control.is_some_and(|id| id != node.id)
+                || step.role.is_some_and(|role| Some(role) != node.role)
+            {
+                return false;
+            }
+            trace.role_match();
+            if step.name.is_some_and(|name| Some(name) != node.label) {
+                return false;
+            }
+            trace.name_match();
+            true
+        };
         let mut matches: Vec<_> = if roots == [Some(self.nodes.len())] {
-            (0..self.nodes.len())
-                .filter(|&i| self.nodes[i].matches(step))
-                .collect()
+            (0..self.nodes.len()).filter(|&i| matches_step(i)).collect()
         } else {
             let mut inside = vec![false; self.nodes.len() + 1];
             for &root in roots.iter().flatten() {
@@ -102,17 +122,23 @@ impl<'a> Tree<'a> {
                 inside[i] = inside[i] || inside[self.parent[i]];
             }
             (0..self.nodes.len())
-                .filter(|&i| inside[self.parent[i]] && self.nodes[i].matches(step))
+                .filter(|&i| inside[self.parent[i]] && matches_step(i))
                 .collect()
         };
         for (relative, required) in [(step.has, true), (step.has_not, false)] {
             if let Some(relative) = relative
                 && !matches.is_empty()
             {
-                self.filter(&mut matches, relative, required)?;
+                let filter = if required { "has" } else { "hasNot" };
+                self.filter(&mut matches, relative, required)
+                    .map_err(|error| anyhow::anyhow!("{filter} filter: {error}"))?;
+            }
+            if relative.is_some() {
+                trace.filtered(required, matches.len());
             }
         }
-        Ok(matches)
+        trace.finish(step, matches.len());
+        Ok((matches, trace))
     }
 
     fn filter(
@@ -135,7 +161,7 @@ impl<'a> Tree<'a> {
         // Count strict descendants bottom-up, including when candidates nest.
         // Existence of nth means at least n+1 matches. Last needs only one.
         let mut counts = vec![0usize; self.nodes.len() + 1];
-        for i in self.candidates(&roots, step)? {
+        for i in self.candidates(&roots, step)?.0 {
             counts[self.parent[i]] += 1;
         }
         for &i in &self.leaves_first {
@@ -152,9 +178,15 @@ impl<'a> Tree<'a> {
 
     /// Each outer candidate has its own scope chain. An absent step stays
     /// absent; an unpositioned step cannot choose between two ancestors.
-    fn resolve_scopes(&self, roots: &mut [Option<usize>], scopes: &[SemanticScope]) -> Result<()> {
-        for scope in scopes {
-            let matches = self.candidates(roots, scope.step())?;
+    fn resolve_scopes(
+        &self,
+        roots: &mut [Option<usize>],
+        scopes: &[SemanticScope],
+    ) -> Result<MatchTrace> {
+        for (number, scope) in scopes.iter().enumerate() {
+            let number = number + 1;
+            let (matches, trace) = self.candidates(roots, scope.step())?;
+            let trace = trace.scope(number);
             if let [root] = roots {
                 *root = if scope.last {
                     matches.last().copied()
@@ -163,12 +195,13 @@ impl<'a> Tree<'a> {
                 } else {
                     ensure!(
                         matches.len() <= 1,
-                        "ambiguous semantic scope: narrow the scope or specify a position"
+                        "ambiguous semantic scope: {} matches; narrow the scope, specify an index or last, or use an exact control ID{trace}",
+                        matches.len()
                     );
                     matches.first().copied()
                 };
                 if root.is_none() {
-                    break;
+                    return Ok(trace);
                 }
                 continue;
             }
@@ -178,13 +211,13 @@ impl<'a> Tree<'a> {
                     let (choice, count) = selected[i];
                     ensure!(
                         scope.last || scope.index.is_some() || count <= 1,
-                        "ambiguous semantic scope: narrow the scope or specify a position"
+                        "ambiguous semantic scope: {count} matches in scope {number}; narrow the scope, specify an index or last, or use an exact control ID"
                     );
                     *root = choice;
                 }
             }
         }
-        Ok(())
+        Ok(MatchTrace::default())
     }
 
     // Several roots may contain the same match. Compute first, last and

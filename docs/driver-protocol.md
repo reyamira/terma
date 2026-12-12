@@ -159,7 +159,12 @@ All states except `absent` require a matching live control.
 Condition receipts always use `pane: 0`.
 ID-based absence retains `control`; selector-based absence omits `control`.
 Both absence receipts omit `element`; all other matches include the resolved `control` and `element`.
-Semantic errors, including ambiguity errors, contain no actual labels or arbitrary provider output.
+Failure diagnostics report expected and observed state or count, with pane and selection details when available.
+They identify the target or failed 1-based scope and include candidate counts for applicable selection stages.
+Ambiguity reports the match count and explains how to narrow the selection.
+See [failure diagnostics](semantic-protocol.md#failure-diagnostics) for stage meanings and privacy limits.
+New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
+These messages do not change error codes, success receipts, methods, or protocol versions.
 
 `assertSemantic` reads state once.
 Only a genuine state mismatch returns `SEMANTIC_MISMATCH`; invalid guards, stale elements, and unavailable providers are not mismatches.
@@ -186,6 +191,7 @@ There is no separate readiness response: success means the requested condition m
 A pending wait does not block other driver requests, including actions on the same session.
 Match responses by `id` when requests overlap.
 Wait timeout, provider failure, subscription loss, and target loss fail instead of proving absence.
+Timeout diagnostics use the last observation, without another snapshot read or polling.
 `stop` rejects pending waits for that session; `shutdown` rejects all pending waits.
 
 ## Semantic Collections

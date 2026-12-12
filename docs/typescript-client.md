@@ -340,7 +340,18 @@ The client rejects invalid counts with `RangeError`.
 Assertions read once. Waits check, subscribe, and recheck, then read only after semantic events, without polling.
 A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
 A missing or disconnected provider cannot prove zero.
-Timeouts report expected and last observed counts, without labels or snapshot contents.
+Timeouts report expected and last observed counts, without another snapshot read.
+
+### Semantic Failure Diagnostics
+
+Failures report expected and observed state or count, with the pane and target or failed 1-based scope when available.
+Selection details show candidate counts for applicable role, name, `has`, `hasNot`, and position stages.
+Ambiguity reports the match count.
+To narrow a match, add a name, scope, or descendant filter; use a position only when order is intentional.
+Wait errors use the last observation, without extra snapshot reads or polling.
+New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
+See [failure diagnostics](semantic-protocol.md#failure-diagnostics) for details.
+Error codes and successful receipt shapes remain unchanged.
 
 ## Vitest Matchers And Failure Evidence
 
@@ -384,6 +395,8 @@ Valid unsigned values outside operation limits, empty IDs, and incompatible elem
 Unknown fields and negative or fractional unsigned values are malformed requests.
 Failed positive or negated state matches on `expect(session)` or a locator write configured Session failure artifacts named `semantic-state`.
 The `session.semantic` matcher form does not write session artifacts.
+When `.not` fails because the assertion succeeds, the matcher uses that successful receipt for its observed state or count.
+It does not read another snapshot or include the receipt's control ID.
 Semantic errors omit labels and snapshot contents; failure artifacts can still contain sensitive application data.
 
 The async count matcher also checks immediately, without polling:

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
-import { IncompleteCaptureError, resolveTermaBinary, SemanticLocator, Terma } from "./index"
+import { IncompleteCaptureError, resolveTermaBinary, Semantic, SemanticLocator, Terma } from "./index"
 import { termaMatchers } from "./vitest"
 
 const binaryPath = process.env.TERMA_TEST_BINARY ?? resolve(import.meta.dir, "../../../target/debug/terma")
@@ -384,6 +384,74 @@ async function launchSemantic(client = terminal, application = semanticApplicati
 }
 
 describe("semantic controls", () => {
+  test("uses only the assertion receipt for private negated matcher diagnostics", async () => {
+    const selector = {
+      role: "private-role", name: "private-label", within: [{ control: "private-scope" }],
+      has: { control: "private-descendant" },
+    }
+    for (const state of ["available", "absent", "enabled", "disabled", "focused", "unfocused"] as const) {
+      for (const target of ["private-control", selector]) {
+        const methods: string[] = []
+        const semantic = new Semantic(async <T>(method: string) => {
+          methods.push(method)
+          return {
+            state, pane: 0, control: "private-control",
+            ...(state === "absent" ? {} : { element: 73 }),
+          } as T
+        }, "private-session")
+        const result = await termaMatchers.toHaveSemanticState.call({ isNot: true }, semantic, target, state)
+        expect(result.pass).toBe(true)
+        const message = result.message()
+        expect(message).toContain(`not to be ${state}; observed ${state} on pane 0`)
+        if (state === "absent") expect(message).not.toContain("element")
+        else expect(message).toContain("element 73")
+        expect(message).not.toContain("private-")
+        expect(message).not.toContain("Artifacts:")
+        expect(methods).toEqual(["assertSemantic"])
+      }
+    }
+    for (const count of [0, 2]) {
+      for (const target of ["private-control", selector]) {
+        const methods: string[] = []
+        const semantic = new Semantic(async <T>(method: string) => {
+          methods.push(method)
+          return { pane: 0, count } as T
+        }, "private-session")
+        const result = await termaMatchers.toHaveCount.call({ isNot: true }, semantic, target, count)
+        expect(result.pass).toBe(true)
+        const message = result.message()
+        expect(message).toContain(`not to have count ${count}; observed count ${count} on pane 0`)
+        expect(message).not.toContain("private-")
+        expect(message).not.toContain("Artifacts:")
+        expect(methods).toEqual(["assertSemanticCount"])
+      }
+    }
+  })
+
+  test("preserves private selector stage diagnostics in positive matcher failures", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const count = await termaMatchers.toHaveCount(session.getByRole("button", { name: "Delete" }), 3)
+    const target = await termaMatchers.toHaveSemanticState(
+      session.getByRole("button", { name: "Missing" }), "available",
+    )
+    const scope = await termaMatchers.toHaveSemanticState(
+      session.getByRole("row").filter({ hasNot: session.getByRole("button") }).getByLabel("Delete"),
+      "available",
+    )
+    for (const [result, diagnostic] of [
+      [count, "; target: role 2, name 2"],
+      [target, "; target: role 2, name 0"],
+      [scope, "; scope 1: role 2, hasNot 0"],
+    ] as const) {
+      expect(result.pass).toBe(false)
+      const message = result.message()
+      expect(message).toContain(diagnostic)
+      for (const privateValue of ["Delete", "Missing", "button", "row-a", "row-b", "delete-a", "delete-b"]) {
+        expect(message).not.toContain(privateValue)
+      }
+    }
+  })
+
   test("asserts exact collection counts including disabled members, indexed scopes, and zero", async () => {
     await using session = await launchSemantic(terminal, collectionApplication, "row-a")
     const deletes = session.getByLabel("Delete")
@@ -400,7 +468,10 @@ describe("semantic controls", () => {
     expect((await termaMatchers.toHaveCount(session, deletes.target, 2)).pass).toBe(true)
     expect((await termaMatchers.toHaveCount(session.semantic, "missing", 0)).pass).toBe(true)
     expect((await termaMatchers.toHaveCount.call({ isNot: true }, deletes, 3)).pass).toBe(false)
-    expect((await termaMatchers.toHaveCount.call({ isNot: true }, deletes, 2)).pass).toBe(true)
+    const negated = await termaMatchers.toHaveCount.call({ isNot: true }, deletes, 2)
+    expect(negated.pass).toBe(true)
+    expect(negated.message()).toContain("observed count 2 on pane 0")
+    expect(negated.message()).not.toContain("Delete")
     await expect(deletes.assertCount(3)).rejects.toMatchObject({ code: "SEMANTIC_MISMATCH" })
     for (const operation of [
       () => session.getByRole("row").getByLabel("Delete").assertCount(2),
@@ -1022,6 +1093,10 @@ describe("semantic controls", () => {
         const negated = await termaMatchers.toHaveSemanticState.call({ isNot: true }, selector, "enabled")
         expect(negated.pass).toBe(true)
         expect(negated.message()).toContain(join(directory, "semantic-state"))
+        expect(negated.message()).toContain("observed enabled on pane 0, element ")
+        for (const privateValue of ["submit", "Profile", "Save Changes", "button", "dialog"]) {
+          expect(negated.message()).not.toContain(privateValue)
+        }
         expect(JSON.stringify(selector)).not.toContain("command")
         expect(JSON.stringify(selector)).not.toContain("cwd")
       }
@@ -1051,6 +1126,7 @@ describe("semantic controls", () => {
       const negated = await termaMatchers.toHaveCount.call({ isNot: true }, rows, 2)
       expect(negated.pass).toBe(true)
       expect(negated.message()).toContain(join(directory, "semantic-count"))
+      expect(negated.message()).toContain("observed count 2 on pane 0")
       expect(JSON.stringify(rows)).not.toContain("command")
       expect(JSON.stringify(rows)).not.toContain("cwd")
     } finally {

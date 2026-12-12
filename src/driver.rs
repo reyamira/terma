@@ -618,8 +618,7 @@ fn dispatch(
                 let matched = assert_embedded(
                     session,
                     &params.query,
-                    params.state,
-                    params.element,
+                    WaitFor::State(params.state, params.element),
                     Duration::from_millis(params.deadline_ms),
                 )?;
                 Ok(serde_json::to_value(matched)?)
@@ -627,13 +626,13 @@ fn dispatch(
         }
         Method::AssertSemanticCount(params) => {
             session(sessions, &request.session_id)?.call(move |session| {
-                let matches = query_embedded(
+                let receipt = assert_embedded(
                     session,
                     &params.query,
-                    true,
+                    WaitFor::Count(params.count),
                     Duration::from_millis(params.deadline_ms),
                 )?;
-                Ok(serde_json::to_value(matches.assert_count(params.count)?)?)
+                Ok(serde_json::to_value(receipt)?)
             })
         }
         Method::WaitSemantic(params) => {

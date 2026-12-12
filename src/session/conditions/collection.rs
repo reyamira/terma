@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Node, SemanticQuery, Session, WaitCondition, WaitFor, WaitReceipt, nodes, semantic_probe_in,
-    validate_read_timeout, wait_for,
+    MatchTrace, Node, SemanticQuery, Session, WaitCondition, WaitFor, WaitReceipt, nodes,
+    semantic_probe_in, validate_read_timeout, wait_for,
 };
 use crate::session::SemanticProbe;
 
@@ -46,23 +46,13 @@ pub fn assert_count_in(
     count: u32,
     timeout: Duration,
 ) -> Result<SemanticCountMatch> {
-    let result = query_semantic_in(name, window, pane, query, true, timeout)?;
-    result.assert_count(count)
-}
-
-impl SemanticCollection {
-    pub(crate) fn assert_count(&self, count: u32) -> Result<SemanticCountMatch> {
-        if self.count != count as usize {
-            return Err(super::SemanticMismatch(format!(
-                "semantic assertion failed in pane {}: expected count {count}; observed count {}",
-                self.pane, self.count
-            ))
-            .into());
-        }
-        Ok(SemanticCountMatch {
-            pane: self.pane,
-            count,
-        })
+    let condition = WaitCondition {
+        query,
+        expected: WaitFor::Count(count),
+    };
+    match condition.assert_with(timeout, || semantic_probe_in(name, window, pane, timeout))? {
+        WaitReceipt::Count(receipt) => Ok(receipt),
+        WaitReceipt::State(_) => unreachable!("count assertions only produce counts"),
     }
 }
 
@@ -124,7 +114,7 @@ fn read(
         .snapshot
         .as_ref()
         .context("no connected semantic provider")?;
-    let result = collect(query, count_only, probe.pane, snapshot)?;
+    let (result, _) = collect(query, count_only, probe.pane, snapshot)?;
     ensure!(Instant::now() < deadline, "semantic query deadline expired");
     Ok(result)
 }
@@ -134,30 +124,37 @@ pub(super) fn collect(
     count_only: bool,
     pane: u32,
     snapshot: &Value,
-) -> Result<SemanticCollection> {
+) -> Result<(SemanticCollection, MatchTrace)> {
     let values = nodes(snapshot)?;
-    let mut items = (!count_only).then(Vec::new);
-    let mut count = 0;
-    let mut add = |node: Node<'_>| {
-        count += 1;
-        if let Some(items) = &mut items {
-            items.push(SemanticItem {
+    match query {
+        SemanticQuery::Control(id) => {
+            let matches = Node::by_id(values, id)?.into_iter();
+            Ok((collection(pane, count_only, matches), MatchTrace::default()))
+        }
+        SemanticQuery::Selector(selector) => {
+            let (matches, trace) = selector.matches(values)?;
+            Ok((collection(pane, count_only, matches), trace))
+        }
+    }
+}
+
+fn collection<'a>(
+    pane: u32,
+    count_only: bool,
+    matches: impl ExactSizeIterator<Item = Node<'a>>,
+) -> SemanticCollection {
+    let count = matches.len();
+    let items = (!count_only).then(|| {
+        matches
+            .map(|node| SemanticItem {
                 control: node.id.to_owned(),
                 element: node.element,
                 disabled: node.disabled,
                 focused: node.focused,
-            });
-        }
-    };
-    match query {
-        SemanticQuery::Control(id) => {
-            if let Some(node) = Node::by_id(values, id)? {
-                add(node);
-            }
-        }
-        SemanticQuery::Selector(selector) => selector.matches(values)?.for_each(add),
-    }
-    Ok(SemanticCollection { pane, count, items })
+            })
+            .collect()
+    });
+    SemanticCollection { pane, count, items }
 }
 
 #[cfg(test)]
@@ -177,7 +174,7 @@ mod tests {
         let run = |selector, count_only| {
             let query = SemanticQuery::Selector(serde_json::from_value(selector).unwrap());
             collect(&query, count_only, 7, &snapshot)
-                .map(|result| serde_json::to_value(result).unwrap())
+                .map(|(result, _)| serde_json::to_value(result).unwrap())
         };
         let all = run(json!({"role":"button"}), false).unwrap();
         assert_eq!(
@@ -228,6 +225,7 @@ mod tests {
             query.validate()?;
             Ok::<_, anyhow::Error>(
                 collect(&query, false, 0, &tree)?
+                    .0
                     .items
                     .unwrap()
                     .into_iter()

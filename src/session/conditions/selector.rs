@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use super::{MAX_SEMANTIC_ELEMENT, Observation, validate_semantic_identity};
 
+mod trace;
 mod tree;
+pub(super) use trace::MatchTrace;
 use tree::Tree;
 
 /// Search relative to each candidate, never from the snapshot root.
@@ -190,7 +192,7 @@ impl SemanticQuery {
 impl fmt::Display for SemanticQuery {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Control(id) => write!(f, "control {id:?}"),
+            Self::Control(_) => f.write_str("the requested control"),
             Self::Selector(_) => f.write_str("the selected control"),
         }
     }
@@ -329,25 +331,31 @@ impl SemanticSelector {
         self.index.is_some() || self.within.iter().any(|scope| scope.index.is_some())
     }
 
-    pub(super) fn resolve<'a>(&self, values: &'a [Value]) -> Result<Option<Node<'a>>> {
-        let mut matches = self.matches(values)?;
-        let first = matches.next();
+    pub(super) fn resolve<'a>(
+        &self,
+        values: &'a [Value],
+    ) -> Result<(Option<Node<'a>>, MatchTrace)> {
+        let (mut matches, trace) = self.matches(values)?;
         ensure!(
-            matches.next().is_none(),
-            "ambiguous semantic selector: multiple matches; narrow the scope, specify an index, or use an exact control ID"
+            matches.len() <= 1,
+            "ambiguous semantic selector: {} matches; narrow the scope, specify an index or last, or use an exact control ID{trace}",
+            matches.len()
         );
-        Ok(first)
+        Ok((matches.next(), trace))
     }
 
     pub(super) fn matches<'a>(
         &self,
         values: &'a [Value],
-    ) -> Result<impl Iterator<Item = Node<'a>>> {
+    ) -> Result<(impl ExactSizeIterator<Item = Node<'a>>, MatchTrace)> {
         let tree = Tree::parse(values)?;
-        let positions = tree.select(self)?;
-        Ok(positions
-            .into_iter()
-            .map(move |position| tree.nodes[position]))
+        let (positions, trace) = tree.select(self)?;
+        Ok((
+            positions
+                .into_iter()
+                .map(move |position| tree.nodes[position]),
+            trace,
+        ))
     }
 }
 
@@ -363,12 +371,6 @@ pub(super) struct Node<'a> {
 }
 
 impl<'a> Node<'a> {
-    fn matches(self, step: Step<'_>) -> bool {
-        step.control.is_none_or(|id| id == self.id)
-            && step.role.is_none_or(|role| Some(role) == self.role)
-            && step.name.is_none_or(|name| Some(name) == self.label)
-    }
-
     // Exact IDs need no ancestry index or role metadata.
     pub fn by_id(values: &'a [Value], id: &str) -> Result<Option<Self>> {
         let mut matched = None;
@@ -377,7 +379,7 @@ impl<'a> Node<'a> {
             if node.id == id {
                 ensure!(
                     matched.is_none(),
-                    "ambiguous semantic control {id:?}: duplicate ID"
+                    "ambiguous semantic control: duplicate ID"
                 );
                 matched = Some(node);
             }
@@ -402,5 +404,227 @@ impl<'a> Node<'a> {
             disabled: self.disabled,
             focused: self.focused,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{MatchTrace, Node, SemanticQuery, SemanticSelector};
+
+    fn node(id: &str, role: &str, label: &str, parent: Option<&str>) -> Value {
+        json!({
+            "id": id,
+            "role": role,
+            "label": label,
+            "parent": parent,
+            "element": 1,
+            "disabled": false,
+            "focused": false
+        })
+    }
+
+    fn trace(values: &[Value], selector: Value) -> String {
+        let selector: SemanticSelector = serde_json::from_value(selector).unwrap();
+        selector.resolve(values).unwrap().1.to_string()
+    }
+
+    fn rows() -> Vec<Value> {
+        vec![
+            node("private-group", "private-group-role", "private group", None),
+            node(
+                "private-row-1",
+                "private-row-role",
+                "private row",
+                Some("private-group"),
+            ),
+            node(
+                "private-row-2",
+                "private-row-role",
+                "private row",
+                Some("private-group"),
+            ),
+            node(
+                "private-row-3",
+                "private-row-role",
+                "other private row",
+                Some("private-group"),
+            ),
+            node(
+                "private-button",
+                "private-button-role",
+                "private button",
+                Some("private-row-1"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn trace_counts_each_stage_and_reports_position_without_inputs() {
+        let values = rows();
+        let details = trace(
+            &values,
+            json!({
+                "role": "private-row-role",
+                "name": "private row",
+                "has": {"role": "private-button-role"},
+                "hasNot": {"role": "private-alert-role"},
+                "index": 2
+            }),
+        );
+        assert_eq!(
+            details,
+            "; target: role 3, name 2, has 1, hasNot 1, index 2 out of range (1 match)"
+        );
+        assert!(!details.contains("private"));
+        assert_eq!(
+            trace(&values, json!({"role": "private-row-role", "last": true})),
+            "; target: role 3, last: 1"
+        );
+        assert_eq!(
+            trace(
+                &values,
+                json!({"role": "missing-private-role", "last": true})
+            ),
+            "; target: role 0, last out of range (0 matches)"
+        );
+        assert_eq!(MatchTrace::default().to_string(), "");
+    }
+
+    #[test]
+    fn failed_scope_precedes_target_and_successful_scopes_are_omitted() {
+        let values = rows();
+        assert_eq!(
+            trace(
+                &values,
+                json!({
+                    "role": "private-button-role",
+                    "within": [
+                        {"control": "private-group"},
+                        {
+                            "role": "private-row-role",
+                            "name": "private row",
+                            "has": {"role": "private-button-role"},
+                            "hasNot": {"role": "private-button-role"}
+                        }
+                    ]
+                })
+            ),
+            "; scope 2: role 3, name 2, has 1, hasNot 0"
+        );
+    }
+
+    #[test]
+    fn failed_scope_trace_retains_filter_and_position_counts() {
+        let values = rows();
+        assert_eq!(
+            trace(
+                &values,
+                json!({
+                    "role": "private-button-role",
+                    "within": [
+                        {"control": "private-group"},
+                        {"role": "private-row-role", "has": {"role": "private-button-role"}, "index": 1}
+                    ]
+                })
+            ),
+            "; scope 2: role 3, has 1, index 1 out of range (1 match)"
+        );
+        assert_eq!(
+            trace(
+                &values,
+                json!({
+                    "name": "private button",
+                    "within": [{"control": "private-group"}]
+                })
+            ),
+            "; target: name 1"
+        );
+        assert_eq!(
+            trace(
+                &values,
+                json!({
+                    "role": "private-button-role",
+                    "within": [{"role": "private-row-role", "hasNot": {"role": "private-row-role"}, "index": 3}]
+                })
+            ),
+            "; scope 1: role 3, hasNot 3, index 3 out of range (3 matches)"
+        );
+    }
+
+    #[test]
+    fn ambiguity_reports_counts_and_relative_filter_without_private_values() {
+        let mut values = rows();
+        values.push(node(
+            "private-group-2",
+            "private-group-role",
+            "private group 2",
+            None,
+        ));
+        values.push(node(
+            "private-row-4",
+            "private-row-role",
+            "private row",
+            Some("private-group-2"),
+        ));
+        values.push(node(
+            "private-row-5",
+            "private-row-role",
+            "private row",
+            Some("private-group-2"),
+        ));
+        for filter in ["has", "hasNot"] {
+            let selector: SemanticSelector = serde_json::from_value(json!({
+                "role": "private-group-role",
+                filter: {
+                    "role": "private-button-role",
+                    "within": [{"role": "private-row-role"}]
+                }
+            }))
+            .unwrap();
+            let error = selector.resolve(&values).err().unwrap().to_string();
+            assert!(
+                error.starts_with(&format!(
+                    "{filter} filter: ambiguous semantic scope: 3 matches in scope 1"
+                )),
+                "{error}"
+            );
+            assert!(error.contains("specify an index or last"));
+            assert!(!error.contains("private"), "{error}");
+        }
+        let selector: SemanticSelector =
+            serde_json::from_value(json!({"role": "private-row-role"})).unwrap();
+        let error = selector.resolve(&values).err().unwrap().to_string();
+        assert!(error.contains("ambiguous semantic selector: 5 matches"));
+        assert!(error.ends_with("; target: role 5"));
+        assert!(!error.contains("private"));
+        let (matches, details) = selector.matches(&values).unwrap();
+        assert_eq!(matches.len(), 5);
+        assert_eq!(details.to_string(), "; target: role 5");
+        let selector: SemanticSelector = serde_json::from_value(json!({
+            "role": "private-button-role",
+            "within": [{"role": "private-group-role"}]
+        }))
+        .unwrap();
+        let error = selector.resolve(&values).err().unwrap().to_string();
+        assert!(error.contains("ambiguous semantic scope: 2 matches"));
+        assert!(error.ends_with("; scope 1: role 2"));
+        assert!(!error.contains("private"));
+    }
+
+    #[test]
+    fn exact_id_query_and_duplicate_error_never_include_id() {
+        let id = "private-control-id";
+        assert_eq!(
+            SemanticQuery::Control(id.into()).to_string(),
+            "the requested control"
+        );
+        let values = [
+            node(id, "private-role", "private name", None),
+            node(id, "private-role", "private name", None),
+        ];
+        let error = Node::by_id(&values, id).err().unwrap().to_string();
+        assert_eq!(error, "ambiguous semantic control: duplicate ID");
     }
 }

@@ -149,6 +149,11 @@ ID absence retains `control`; selector absence returns only `{state: "absent", p
 Pending event-driven waits permit overlapping requests and actions; responses correlate by ID and can arrive out of order.
 Stopping a session rejects its pending waits; driver shutdown rejects all pending waits.
 Malformed request shapes use `INVALID_REQUEST`; genuine immediate assertion mismatches use `SEMANTIC_MISMATCH`; other operation failures use `REQUEST_FAILED`.
+Failure diagnostics use the existing snapshot to report expected and observed state or count, pane, and target or failed 1-based scope.
+Applicable role/name, `has`, `hasNot`, and position stages report candidate counts; ambiguity reports match count and narrowing guidance.
+Wait errors use the last observation without extra reads or polling.
+New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
+Wire shapes, error codes, methods, and protocol versions remain unchanged.
 
 Vitest `toHaveSemanticState` checks a session, its semantic namespace, or a locator immediately. Omit the control ID for a locator.
 `.not` negates only genuine state mismatches, not invalid requests, stale elements, or missing providers.
@@ -156,6 +161,7 @@ Failed positive or negated state matches on a session or locator write configure
 Artifacts remain sensitive; transcript and recording inclusion is opt-in.
 Async Vitest `toHaveCount(count, {deadlineMs?}?)` checks a locator immediately, without polling.
 Session and semantic namespace forms take `target` before `count`; `.not` negates only genuine count mismatches.
+Failed negation uses the successful assertion receipt for observed state or count, without another snapshot read or control ID disclosure.
 Session and locator forms preserve configured failure artifacts; all artifacts remain sensitive.
 See [the TypeScript guide](docs/typescript-client.md#semantic-actions-and-conditions) for typed usage and [the driver protocol](docs/driver-protocol.md#semantic-actions-and-conditions) for wire shapes.
 

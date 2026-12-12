@@ -1,6 +1,7 @@
 import {
   IncompleteCaptureError, Screen, Semantic, SemanticLocator, Session, TermaError,
-  type SemanticOptions, type SemanticReadOptions, type SemanticState, type SemanticTarget,
+  type SemanticCountMatch, type SemanticMatch, type SemanticOptions, type SemanticReadOptions,
+  type SemanticState, type SemanticTarget,
 } from "./index.js"
 import type {} from "vitest"
 
@@ -22,14 +23,15 @@ function isLocatorState(args: StateArgs): args is LocatorState {
   return typeof args[1] !== "string"
 }
 
-async function semanticMatcherResult(
-  context: unknown, session: Session | undefined, assertion: () => Promise<unknown>,
-  failureMessage: string, artifactName: string,
+async function semanticMatcherResult<T>(
+  context: unknown, session: Session | undefined, assertion: () => Promise<T>,
+  failureMessage: (receipt: T) => string, artifactName: string,
 ): Promise<MatcherResult> {
   const negated = (context as { isNot?: boolean } | undefined)?.isNot === true
   let mismatch: string | undefined
+  let receipt: T | undefined
   try {
-    await assertion()
+    receipt = await assertion()
   } catch (error) {
     // Invalid observations must also fail under `.not`.
     if (!(error instanceof TermaError) || error.code !== "SEMANTIC_MISMATCH") throw error
@@ -43,7 +45,7 @@ async function semanticMatcherResult(
   }
   return {
     pass,
-    message: () => (mismatch ?? failureMessage) + artifact,
+    message: () => (mismatch ?? failureMessage(receipt!)) + artifact,
   }
 }
 
@@ -83,8 +85,7 @@ export const termaMatchers = {
     this: unknown, received: unknown, ...args: StateArgs
   ): Promise<MatcherResult> {
     let session: Session | undefined
-    let assertion: () => Promise<unknown>
-    let description: string
+    let assertion: () => Promise<SemanticMatch<SemanticState, SemanticTarget>>
     let state: SemanticState
     if (isLocatorState(args)) {
       if (!(received instanceof SemanticLocator)) {
@@ -94,8 +95,6 @@ export const termaMatchers = {
       const [expected, options] = args
       state = expected
       session = locator.session
-      description = typeof locator.control === "string"
-        ? `control ${JSON.stringify(locator.control)}` : "semantic selector"
       assertion = () => locator.assert(expected, options)
     } else {
       if (!(received instanceof Session) && !(received instanceof Semantic)) {
@@ -105,11 +104,13 @@ export const termaMatchers = {
       state = expected
       session = received instanceof Session ? received : undefined
       const semantic = received instanceof Session ? received.semantic : received
-      description = typeof target === "string" ? `control ${JSON.stringify(target)}` : "semantic selector"
       assertion = () => semantic.assert(target, expected, options)
     }
     return semanticMatcherResult(
-      this, session, assertion, `expected ${description} not to be ${state}`, "semantic-state",
+      this, session, assertion,
+      (receipt) => `expected semantic target not to be ${state}; observed ${receipt.state} on pane ${receipt.pane}`
+        + (receipt.element === undefined ? "" : `, element ${receipt.element}`),
+      "semantic-state",
     )
   },
 
@@ -117,15 +118,12 @@ export const termaMatchers = {
     this: unknown, received: unknown, ...args: CountArgs
   ): Promise<MatcherResult> {
     let session: Session | undefined
-    let assertion: () => Promise<unknown>
-    let description: string
+    let assertion: () => Promise<SemanticCountMatch>
     let count: number
     if (received instanceof SemanticLocator) {
       const [expected, options] = args as LocatorCount
       count = expected
       session = received.session
-      description = typeof received.control === "string"
-        ? `control ${JSON.stringify(received.control)}` : "semantic selector"
       assertion = () => received.assertCount(expected, options)
     } else {
       if (!(received instanceof Session) && !(received instanceof Semantic)) {
@@ -135,11 +133,12 @@ export const termaMatchers = {
       count = expected
       session = received instanceof Session ? received : undefined
       const semantic = received instanceof Session ? received.semantic : received
-      description = typeof target === "string" ? `control ${JSON.stringify(target)}` : "semantic selector"
       assertion = () => semantic.assertCount(target, expected, options)
     }
     return semanticMatcherResult(
-      this, session, assertion, `expected ${description} not to have count ${count}`, "semantic-count",
+      this, session, assertion,
+      (receipt) => `expected semantic target not to have count ${count}; observed count ${receipt.count} on pane ${receipt.pane}`,
+      "semantic-count",
     )
   },
 }

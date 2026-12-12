@@ -24,7 +24,7 @@ pub use collection::{
     wait_count_in,
 };
 pub(crate) use embedded::{EmbeddedWaits, SemanticMismatch, assert_embedded};
-use selector::Node;
+use selector::{MatchTrace, Node};
 pub use selector::{SemanticQuery, SemanticRelative, SemanticScope, SemanticSelector};
 
 /// A state of the current control, not the name of an event that may have happened earlier.
@@ -107,8 +107,9 @@ impl Condition<'_> {
                 if let Some(expected) = self.element {
                     ensure!(
                         element == expected,
-                        "stale semantic {}: expected element {expected}, observed {element}",
-                        self.query
+                        "stale semantic {}: expected element {expected}, observed {element} in pane {pane}{}",
+                        self.query,
+                        reading.trace
                     );
                 }
                 let matches = match self.state {
@@ -146,7 +147,11 @@ impl fmt::Display for Condition<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use clap::ValueEnum;
         let state = self.state.to_possible_value().unwrap();
-        write!(f, "{} to be {}", self.query, state.get_name())
+        write!(f, "{} to be {}", self.query, state.get_name())?;
+        if let Some(element) = self.element {
+            write!(f, " with element {element}")?;
+        }
+        Ok(())
     }
 }
 
@@ -184,6 +189,7 @@ impl fmt::Display for Observation {
 struct Reading<'a> {
     control: Option<&'a str>,
     observed: Observation,
+    trace: MatchTrace,
 }
 
 fn nodes(snapshot: &Value) -> Result<&[Value]> {
@@ -202,19 +208,25 @@ fn observe<'a>(snapshot: Option<&'a Value>, query: &'a SemanticQuery) -> Result<
         return Ok(Reading {
             control: None,
             observed: Observation::NoProvider,
+            trace: MatchTrace::default(),
         });
     };
     let values = nodes(snapshot)?;
-    let (control, matched) = match query {
-        SemanticQuery::Control(id) => (Some(id.as_str()), Node::by_id(values, id)?),
+    let (control, matched, trace) = match query {
+        SemanticQuery::Control(id) => (
+            Some(id.as_str()),
+            Node::by_id(values, id)?,
+            MatchTrace::default(),
+        ),
         SemanticQuery::Selector(selector) => {
-            let matched = selector.resolve(values)?;
-            (matched.map(|node| node.id), matched)
+            let (matched, trace) = selector.resolve(values)?;
+            (matched.map(|node| node.id), matched, trace)
         }
     };
     Ok(Reading {
         control,
         observed: matched.map_or(Observation::Absent, Node::observation),
+        trace,
     })
 }
 
@@ -242,21 +254,14 @@ pub fn assert_query_in(
     element: Option<u64>,
     timeout: Duration,
 ) -> Result<QueryMatch> {
-    let condition = Condition {
+    let condition = WaitCondition {
         query,
-        state,
-        element,
+        expected: WaitFor::State(state, element),
     };
-    condition.validate(timeout)?;
-    let probe = semantic_probe_in(name, window, pane, timeout)?;
-    let reading = observe(probe.snapshot.as_ref(), query)?;
-    let observed = reading.observed;
-    condition.check(probe.pane, reading)?.with_context(|| {
-        format!(
-            "semantic assertion failed in pane {}: expected {condition}; observed {observed}",
-            probe.pane
-        )
-    })
+    match condition.assert_with(timeout, || semantic_probe_in(name, window, pane, timeout))? {
+        WaitReceipt::State(receipt) => Ok(receipt),
+        WaitReceipt::Count(_) => unreachable!("state assertions only produce state receipts"),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -294,15 +299,15 @@ impl fmt::Display for WaitCondition<'_> {
 
 #[derive(Clone, Copy)]
 enum Last {
-    State(Observation),
-    Count(usize),
+    State(Observation, MatchTrace),
+    Count(usize, MatchTrace),
 }
 
 impl fmt::Display for Last {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::State(state) => state.fmt(f),
-            Self::Count(count) => write!(f, "count {count}"),
+            Self::State(state, trace) => write!(f, "{state}{trace}"),
+            Self::Count(count, trace) => write!(f, "count {count}{trace}"),
         }
     }
 }
@@ -323,15 +328,18 @@ impl WaitCondition<'_> {
         }
     }
 
-    // Both transports use the same predicate and capability checks, including
-    // at the ready boundary. Never interpret a missing provider as zero.
-    fn evaluate(self, probe: &SemanticProbe) -> Result<(Option<WaitReceipt>, Last)> {
+    // Keep only numeric evidence from this snapshot. A wait must not retain
+    // provider data or issue another read just to explain a timeout.
+    fn inspect(self, probe: &SemanticProbe) -> Result<(Option<WaitReceipt>, Last)> {
         let Some(snapshot) = probe.snapshot.as_ref() else {
-            return Ok((None, Last::State(Observation::NoProvider)));
+            return Ok((
+                None,
+                Last::State(Observation::NoProvider, MatchTrace::default()),
+            ));
         };
         let pane = probe.pane;
         let query = self.query;
-        let (matched, observed) = match self.expected {
+        Ok(match self.expected {
             WaitFor::State(state, element) => {
                 let condition = Condition {
                     query,
@@ -341,19 +349,58 @@ impl WaitCondition<'_> {
                 let reading = observe(Some(snapshot), query)?;
                 (
                     condition.check(pane, reading)?.map(WaitReceipt::State),
-                    Last::State(reading.observed),
+                    Last::State(reading.observed, reading.trace),
                 )
             }
             WaitFor::Count(count) => {
-                let actual = collection::collect(query, true, pane, snapshot)?.count;
+                let (result, trace) = collection::collect(query, true, pane, snapshot)?;
+                let actual = result.count;
                 let matched = (actual == count as usize)
                     .then_some(WaitReceipt::Count(SemanticCountMatch { pane, count }));
-                (matched, Last::Count(actual))
+                (matched, Last::Count(actual, trace))
             }
-        };
+        })
+    }
+
+    fn assert_with(
+        self,
+        timeout: Duration,
+        read: impl FnOnce() -> Result<SemanticProbe>,
+    ) -> Result<WaitReceipt> {
+        self.validate(timeout)?;
+        let deadline = Instant::now() + timeout;
+        let probe = read()?;
+        let (matched, observed) = self.inspect(&probe)?;
         ensure!(
-            matched.is_some() || probe.events,
-            "expected {self}; observed {observed}; provider lacks semantic.events for further changes"
+            Instant::now() < deadline,
+            "semantic assertion deadline expired"
+        );
+        if let Some(receipt) = matched {
+            return Ok(receipt);
+        }
+        let message = format!(
+            "semantic assertion failed in pane {}: expected {self}; observed {observed}",
+            probe.pane
+        );
+        // A missing provider or guarded element is not evidence that a
+        // negated matcher passed. Only genuine mismatches are invertible.
+        match (self.expected, observed) {
+            (_, Last::State(Observation::NoProvider, _))
+            | (WaitFor::State(_, Some(_)), Last::State(Observation::Absent, _)) => bail!(message),
+            _ => Err(SemanticMismatch(message).into()),
+        }
+    }
+
+    fn timeout(self, pane: u32, last: Last) -> anyhow::Error {
+        anyhow::anyhow!("timed out waiting for {self}; last observed {last} in pane {pane}")
+    }
+
+    fn evaluate(self, probe: &SemanticProbe) -> Result<(Option<WaitReceipt>, Last)> {
+        let (matched, observed) = self.inspect(probe)?;
+        ensure!(
+            matched.is_some() || probe.events || probe.snapshot.is_none(),
+            "expected {self}; observed {observed} in pane {}; provider lacks semantic.events for further changes",
+            probe.pane
         );
         Ok((matched, observed))
     }
@@ -424,7 +471,7 @@ async fn wait_for(
             .await
             .context("semantic observation worker failed")??;
             let (matched, observed) = condition.evaluate(&probe)?;
-            last = Some(observed);
+            last = Some((probe.pane, observed));
             if let Some(matched) = matched {
                 return Ok(matched);
             }
@@ -450,7 +497,7 @@ async fn wait_for(
     match tokio::time::timeout_at(deadline.into(), wait).await {
         Ok(result) if Instant::now() < deadline => result,
         _ => match last {
-            Some(state) => bail!("timed out waiting for {condition}; last observed {state}"),
+            Some((pane, state)) => Err(condition.timeout(pane, state)),
             None => bail!("timed out waiting for {condition} before the first snapshot"),
         },
     }
@@ -486,13 +533,13 @@ pub(crate) fn act_on_selector(
     super::validate_semantic_selector_action(selector, element, timeout)?;
     session.with_action_host(|host, pump| {
         host.selector_action(action, timeout, pump, |snapshot| {
-            let node = selector
-                .resolve(nodes(snapshot)?)?
-                .context("no control matches the semantic selector")?;
+            let (matched, trace) = selector.resolve(nodes(snapshot)?)?;
+            let node = matched
+                .with_context(|| format!("no control matches the semantic selector{trace}"))?;
             if let Some(expected) = element {
                 ensure!(
                     expected == node.element,
-                    "stale semantic control: expected element {expected}, observed {}",
+                    "stale semantic control: expected element {expected}, observed {}{trace}",
                     node.element
                 );
             }
@@ -508,6 +555,47 @@ mod tests {
 
     fn snapshot(nodes: Value) -> Value {
         json!({"format":"terma-semantic-snapshot-v1", "nodes":nodes})
+    }
+
+    #[test]
+    fn a_disconnected_provider_cannot_report_zero_or_reuse_an_old_match() {
+        let query = SemanticQuery::Selector(
+            serde_json::from_value(json!({
+                "role":"PRIVATE-ROLE","name":"PRIVATE-NAME"
+            }))
+            .unwrap(),
+        );
+        let condition = WaitCondition {
+            query: &query,
+            expected: WaitFor::Count(0),
+        };
+        let mut probe = SemanticProbe {
+            pane: 7,
+            events: true,
+            snapshot: Some(snapshot(json!([
+                {"id":"PRIVATE-ID","role":"PRIVATE-ROLE","label":"PRIVATE-NAME",
+                 "element":1,"disabled":false,"focused":false}
+            ]))),
+        };
+        let (receipt, last) = condition.evaluate(&probe).unwrap();
+        assert!(receipt.is_none());
+        let message = condition.timeout(probe.pane, last).to_string();
+        assert!(message.contains("last observed count 1"));
+        assert!(message.contains("pane 7") && message.contains("name 1"));
+        assert!(!message.contains("PRIVATE"));
+
+        probe.snapshot = None;
+        probe.events = false;
+        let (receipt, last) = condition.evaluate(&probe).unwrap();
+        assert!(receipt.is_none());
+        let disconnected = condition.timeout(probe.pane, last).to_string();
+        assert!(disconnected.contains("no connected semantic provider"));
+        assert!(!disconnected.contains("target:"));
+        let error = condition
+            .assert_with(Duration::from_secs(1), || Ok(probe))
+            .err()
+            .unwrap();
+        assert!(!error.is::<SemanticMismatch>());
     }
 
     #[test]

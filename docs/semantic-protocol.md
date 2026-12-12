@@ -187,7 +187,7 @@ A missing or disconnected provider cannot prove zero; an actual empty snapshot c
 
 `wait-count` uses `--timeout` (5000 ms); `assert-count` uses `--deadline-ms` (1000 ms).
 Both accept 1–30000 ms for the complete operation.
-Timeout errors report the expected and last observed count, without labels or snapshot contents.
+Timeout errors report the expected and last observed count. See [failure diagnostics](#failure-diagnostics) for selection details and privacy limits.
 
 | MCP tool | Arguments |
 | --- | --- |
@@ -246,7 +246,7 @@ Existing text waits remain unchanged.
 `assert-semantic` checks once with `--deadline-ms`, defaulting to 1000 ms.
 Both accept 1–30000 ms and include all operation phases in that deadline.
 A false assertion, timeout, provider error, target loss, or subscription loss fails with an actionable error.
-Errors contain no labels or snapshot contents.
+See [failure diagnostics](#failure-diagnostics) for observed state, selection details, and privacy limits.
 Present matches return `{control, state, pane, element}` with the resolved ID and element.
 ID-based absence returns `{control, state: "absent", pane}`.
 Selector-based absence returns only `{state: "absent", pane}`, without `control` or `element`.
@@ -263,6 +263,25 @@ Named-session waits, assertions, and collection reads require v15, or v18 when a
 
 Rust exposes asynchronous `session::conditions::wait_semantic_in` and synchronous `assert_semantic_in`.
 See [the Rust API](rust-library.md#semantic-conditions) for their signatures and match types.
+
+## Failure Diagnostics
+
+State and count failures report the expected state or count, the observed result, and the bound pane when available.
+Selection details identify the target or the failed `within` scope.
+Scope numbers start at 1, with the outermost scope first.
+For a nested filter's scope ambiguity, diagnostics also identify `has` or `hasNot`.
+Candidate counts show the applicable `role`, `name`, `has`, `hasNot`, and position stages.
+An out-of-range index reports the requested index and the number of matches before positioning.
+Ambiguity errors report the match count.
+To narrow an ambiguous match, add a name, scope, or descendant filter.
+Use an explicit position only when snapshot order is the intended choice.
+State and element guards do not narrow matches.
+
+Diagnostics use the snapshot already read for that check.
+Wait timeouts use the last observation; formatting the error does not request another snapshot or poll.
+New diagnostics do not include label, role, or ID values, selector inputs, arbitrary provider text, or raw snapshots.
+Failure artifacts can still contain sensitive application data.
+Error codes, success receipts, RPC methods, and protocol versions remain unchanged.
 
 ## Semantic Actions
 

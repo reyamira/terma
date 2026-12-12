@@ -408,6 +408,14 @@ Both limits accept 1–30000 ms and cover all operation phases.
 A false assertion, timeout, provider error, target loss, or subscription loss fails.
 Do not treat those errors as successful absence.
 Errors omit labels and snapshot contents.
+Failure diagnostics report expected and observed state or count, with pane and selection details when available.
+They identify the target or failed scope; scope numbers start at 1, outermost first.
+Candidate counts cover applicable role, name, `has`, `hasNot`, and position stages.
+If selection is ambiguous, use the match count to narrow the name, scope, or descendant filters.
+Use a position only when snapshot order is the intended choice.
+Wait errors use the last observation, without another snapshot read or polling.
+New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
+Failure artifacts remain sensitive.
 Present success contains `control`, `state`, `pane`, and `element`, with the resolved ID.
 ID absence retains `control` and omits `element`; selector absence returns only `{state: "absent", pane}`.
 

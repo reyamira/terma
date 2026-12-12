@@ -1,9 +1,6 @@
-use super::{
-    Condition, Last, Observation, QueryMatch, SemanticQuery, SemanticState, WaitCondition, WaitFor,
-    WaitReceipt, observe,
-};
+use super::{Last, SemanticQuery, WaitCondition, WaitFor, WaitReceipt};
 use crate::session::Session;
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -22,36 +19,10 @@ impl std::error::Error for SemanticMismatch {}
 pub(crate) fn assert_embedded(
     session: &mut Session,
     query: &SemanticQuery,
-    state: SemanticState,
-    element: Option<u64>,
+    expected: WaitFor,
     timeout: Duration,
-) -> Result<QueryMatch> {
-    let condition = Condition {
-        query,
-        state,
-        element,
-    };
-    condition.validate(timeout)?;
-    let deadline = Instant::now() + timeout;
-    let probe = session.semantic_probe(0, timeout)?;
-    ensure!(
-        Instant::now() < deadline,
-        "semantic assertion deadline expired"
-    );
-    let reading = observe(probe.snapshot.as_ref(), query)?;
-    let observed = reading.observed;
-    if let (Some(expected), Observation::Absent) = (element, observed) {
-        bail!("expected element {expected} for {query}; observed absent");
-    }
-    if let Some(matched) = condition.check(0, reading)? {
-        return Ok(matched);
-    }
-    let message =
-        format!("semantic assertion failed in pane 0: expected {condition}; observed {observed}");
-    if matches!(observed, Observation::NoProvider) {
-        bail!(message);
-    }
-    Err(SemanticMismatch(message).into())
+) -> Result<WaitReceipt> {
+    WaitCondition { query, expected }.assert_with(timeout, || session.semantic_probe(0, timeout))
 }
 
 type Reply = Box<dyn FnOnce(Result<WaitReceipt>) + Send>;
@@ -73,11 +44,7 @@ impl Pending {
     }
 
     fn timeout(&self) -> anyhow::Error {
-        anyhow!(
-            "timed out waiting for {}; last observed {}",
-            self.condition(),
-            self.last
-        )
+        self.condition().timeout(0, self.last)
     }
 }
 

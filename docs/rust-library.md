@@ -145,6 +145,11 @@ Fresh snapshots follow semantic changes only, without polling.
 `assert_semantic_in` performs one bounded check and fails if the condition is false.
 Durations must be 1–30000 ms and cover the complete operation.
 Timeouts, provider errors, target loss, and subscription loss return errors without labels or snapshot contents.
+State and count diagnostics report expected and observed results, with pane and selection details when available.
+Selection details identify the target or failed 1-based scope and count candidates through applicable selection stages.
+Wait errors use the last observation, without another snapshot read.
+New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
+See [failure diagnostics](semantic-protocol.md#failure-diagnostics) for narrowing guidance and privacy limits.
 
 CLI examples are `terma wait-semantic app enabled submit` and `terma assert-semantic app focused editor`.
 The CLI defaults are 5000 ms (`--timeout`) and 1000 ms (`--deadline-ms`), respectively.
