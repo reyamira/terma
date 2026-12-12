@@ -646,6 +646,59 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_only_providers_can_satisfy_but_cannot_wait_for_a_change() {
+        let query = SemanticQuery::Control("search".into());
+        let mut probe = SemanticProbe {
+            pane: 7,
+            events: false,
+            snapshot: Some(snapshot(json!([
+                {"id":"search","element":1,"disabled":false,"focused":false}
+            ]))),
+        };
+        for expected in [
+            WaitFor::Count(1),
+            WaitFor::State(SemanticState::Enabled, None),
+        ] {
+            let condition = WaitCondition {
+                query: &query,
+                expected,
+            };
+            assert!(condition.evaluate(&probe).unwrap().0.is_some());
+        }
+        for expected in [
+            WaitFor::Count(0),
+            WaitFor::State(SemanticState::Disabled, None),
+        ] {
+            let condition = WaitCondition {
+                query: &query,
+                expected,
+            };
+            probe.events = false;
+            assert!(
+                condition
+                    .evaluate(&probe)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("lacks semantic.events")
+            );
+            let error = condition
+                .assert_with(Duration::from_secs(1), || {
+                    Ok(SemanticProbe {
+                        pane: probe.pane,
+                        events: false,
+                        snapshot: probe.snapshot.clone(),
+                    })
+                })
+                .err()
+                .unwrap();
+            assert!(error.is::<SemanticMismatch>());
+            probe.events = true;
+            assert!(condition.evaluate(&probe).unwrap().0.is_none());
+        }
+    }
+
+    #[test]
     fn only_a_provider_can_confirm_absence_and_missing_is_not_unfocused() {
         let query = SemanticQuery::Control("search".into());
         let absent = Condition {

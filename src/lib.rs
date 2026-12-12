@@ -26,4 +26,6 @@ pub mod session;
 pub mod shot;
 mod terminal_core;
 mod terminal_theme;
+#[cfg(all(test, unix))]
+mod test_fifo;
 mod workspace;

@@ -965,23 +965,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pipe_shot_terminates_descendant_processes() {
+        let sentinel = crate::test_fifo::Fifo::new();
+        let reader = sentinel.reader();
         let captured = from_pipe_command(
             &[
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "sleep 30 & printf '%s' \"$!\"".to_owned(),
+                "exec 3> \"$SENTINEL\"; sleep 30 >&3 2>&3 & printf ready".to_owned(),
             ],
             None,
             &Options {
-                deadline: Duration::from_millis(50),
+                deadline: Duration::from_secs(2),
+                env: BTreeMap::from([("SENTINEL".to_owned(), sentinel.path().to_owned())]),
                 ..Options::default()
             },
-        )
-        .unwrap();
-        let pid = captured.frame.text().parse::<i32>().unwrap();
-        thread::sleep(Duration::from_millis(20));
-
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        );
+        assert_eq!(captured.unwrap().frame.text(), "ready");
+        crate::test_fifo::assert_writers_closed(&reader);
     }
 
     #[test]

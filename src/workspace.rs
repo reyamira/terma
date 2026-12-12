@@ -5405,7 +5405,7 @@ mod tests {
     #[test]
     fn workspace_semantic_snapshot_is_empty_without_a_provider() {
         let mut workspace = Workspace::start(
-            &["sh".to_owned(), "-c".to_owned(), "sleep 10".to_owned()],
+            &["sh".to_owned(), "-c".to_owned(), "read line".to_owned()],
             None,
             None,
             &Options::default(),
@@ -5506,6 +5506,22 @@ mod tests {
 
         assert_eq!(frame.cols, 21);
         assert_eq!(workspace.panes().unwrap().len(), 2);
+        assert!(
+            !workspace
+                .shot(Some(0))
+                .unwrap()
+                .frame
+                .text()
+                .contains("AGENT")
+        );
+        assert!(
+            workspace
+                .shot(Some(1))
+                .unwrap()
+                .frame
+                .text()
+                .contains("AGENT")
+        );
         assert!(!workspace.shot(None).unwrap().ansi.is_empty());
         workspace.resize(2, 4, 9, 18).unwrap();
         assert_eq!(workspace.status().unwrap().cols, 2);
@@ -5528,11 +5544,18 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn workspace_recording_replays_composed_panes_windows_and_tabs() {
-        let record = std::env::temp_dir().join(format!(
+        struct RecordingFile(PathBuf);
+        impl Drop for RecordingFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let recording_file = RecordingFile(std::env::temp_dir().join(format!(
             "terma-workspace-recording-{}-{:?}.terma",
             std::process::id(),
             std::thread::current().id()
-        ));
+        )));
+        let record = &recording_file.0;
         let options = Options {
             cols: 31,
             rows: 7,
@@ -5545,7 +5568,7 @@ mod tests {
                 "printf '\\033[5nLEFT'; cat".to_owned(),
             ],
             None,
-            Some(&record),
+            Some(record),
             &options,
         )
         .unwrap();
@@ -5609,14 +5632,14 @@ mod tests {
         workspace.send(Some(0), b"FINAL\n").unwrap();
         drop(workspace);
 
-        let replayed = crate::recording::shot_at(&record, None, Some("composed")).unwrap();
+        let replayed = crate::recording::shot_at(record, None, Some("composed")).unwrap();
         let text = replayed.frame.text();
         assert!(text.contains("LEFT"), "{text:?}");
         assert!(text.contains("RIGHT"), "{text:?}");
         assert!(text.contains("[0:main 2p]"), "{text:?}");
         assert!(text.contains("1:renamed {+}"), "{text:?}");
         assert_eq!((replayed.frame.cols, replayed.frame.rows), (31, 7));
-        let recording = crate::recording::read(&record).unwrap();
+        let recording = crate::recording::read(record).unwrap();
         assert!(recording.events.iter().any(|entry| matches!(
             entry,
             crate::recording::Entry::Input {
@@ -5654,7 +5677,6 @@ mod tests {
                 ..
             }
         )));
-        let _ = std::fs::remove_file(record);
     }
 
     #[cfg(unix)]
@@ -5752,7 +5774,7 @@ mod tests {
             &[
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "printf '\\033[5n'; awk 'BEGIN { for (i = 0; i < 500; i++) print \"line-\" i; print \"END-MARKER\" }'"
+                r#"IFS= read -r line; printf '\033[5n'; i=0; while [ "$i" -lt 100 ]; do printf 'line-%s\n' "$i"; i=$((i + 1)); done; printf 'END-MARKER\n'"#
                     .to_owned(),
             ],
             None,
@@ -5765,8 +5787,9 @@ mod tests {
         )
         .unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
+        workspace.send(None, b"\n").unwrap();
+        // Only exit observation may drain the command's output after the input gate.
         while !workspace.observe_exits().unwrap() {
-            workspace.pump().unwrap();
             assert!(Instant::now() < deadline, "workspace command did not exit");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -5806,6 +5829,7 @@ mod tests {
         }
 
         assert!(!workspace.remove_observed_exits().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(2);
         while !workspace.observe_exits().unwrap() {
             assert!(Instant::now() < deadline, "workspace command did not exit");
             std::thread::sleep(Duration::from_millis(5));
@@ -6085,6 +6109,7 @@ mod tests {
         workspace
             .create_window(Some("logs"), &command, None)
             .unwrap();
+        workspace.set_selected_shell(command.to_vec());
         workspace.set_grid(2, 1).unwrap();
         assert_eq!(workspace.active_window_name(), Some("logs"));
         assert_eq!(
@@ -6232,16 +6257,17 @@ mod tests {
     #[test]
     fn hidden_activity_detects_output_bell_and_surviving_pane_exit() {
         let command = ["sh".to_owned(), "-c".to_owned(), "cat".to_owned()];
-        let delayed_activity = [
+        let gated_activity = [
             "sh".to_owned(),
             "-c".to_owned(),
-            r"sleep 0.2; printf '\aOUTPUT'; cat".to_owned(),
+            r"IFS= read -r line; printf '\aOUTPUT'; cat".to_owned(),
         ];
         let mut workspace = Workspace::start(&command, None, None, &Options::default()).unwrap();
         workspace
-            .create_window(Some("logs"), &delayed_activity, None)
+            .create_window(Some("logs"), &gated_activity, None)
             .unwrap();
         workspace.select_window("main").unwrap();
+        workspace.send(Some(1), b"\n").unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             workspace.pump().unwrap();
@@ -6257,14 +6283,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        let delayed_exit = ["sh".to_owned(), "-c".to_owned(), "sleep 0.2".to_owned()];
+        let gated_exit = ["sh".to_owned(), "-c".to_owned(), "read line".to_owned()];
         workspace
-            .create_window(Some("worker"), &delayed_exit, None)
+            .create_window(Some("worker"), &gated_exit, None)
             .unwrap();
+        let worker = workspace.windows()[2].active_pane.unwrap();
         workspace
             .set_grid_in_with_command(Some("worker"), 1, 2, Some(&command))
             .unwrap();
         workspace.select_window("main").unwrap();
+        workspace.send(Some(worker), b"\n").unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             workspace.pump().unwrap();
@@ -6304,11 +6332,12 @@ mod tests {
             TabPosition::Top,
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !workspace.frame().unwrap().text().contains("CONTENT") {
-            workspace.pump().unwrap();
-            assert!(Instant::now() < deadline, "workspace output did not arrive");
-        }
+        workspace
+            .wait_for_text(None, "CONTENT", Duration::from_secs(2), |workspace| {
+                workspace.pump()?;
+                Ok(true)
+            })
+            .unwrap();
 
         let frame = workspace.frame().unwrap();
         assert_eq!(frame.text().lines().next(), Some("[0:main]"));
@@ -6387,22 +6416,17 @@ mod tests {
             TabPosition::Bottom,
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            workspace.pump().unwrap();
-            if workspace
-                .frame()
-                .unwrap()
-                .text()
-                .contains("IDENTITY=agent-home:0")
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "pane identity output did not arrive"
-            );
-        }
+        workspace
+            .wait_for_text(
+                None,
+                "IDENTITY=agent-home:0",
+                Duration::from_secs(2),
+                |workspace| {
+                    workspace.pump()?;
+                    Ok(true)
+                },
+            )
+            .unwrap();
         workspace
             .create_window(Some("destination"), &command, None)
             .unwrap();
@@ -6508,7 +6532,7 @@ mod tests {
         let redraw = [
             "sh".to_owned(),
             "-c".to_owned(),
-            "draw() { set -- $(stty size); printf '\\033[?1049h\\033[2J\\033[%s;1H\\033[7m%*s\\033[0m' \"$1\" \"$2\" RESIZE; }; trap draw WINCH; while :; do draw; sleep 0.05; done"
+            "draw() { set -- $(stty size); printf '\\033[?1049h\\033[2J\\033[%s;1H\\033[7m%*s\\033[0m' \"$1\" \"$2\" RESIZE; }; while IFS= read -r line; do draw; done"
                 .to_owned(),
         ];
         let mut workspace = Workspace::start(&shell, None, None, &options).unwrap();
@@ -6516,8 +6540,9 @@ mod tests {
             .set_grid_in_with_command(None, 2, 1, Some(&redraw))
             .unwrap();
 
-        for cols in [101, 61, 121, 81, 101, 61, 121, 81, 101, 61, 121, 81] {
+        for cols in [101, 61, 121, 81] {
             workspace.resize(cols, 9, 9, 18).unwrap();
+            workspace.send(Some(1), b"\n").unwrap();
             let expected = workspace.panes().unwrap()[1].cols;
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {

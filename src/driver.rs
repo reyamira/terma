@@ -871,29 +871,15 @@ mod tests {
     use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::net::UnixStream;
-    use std::sync::{Arc, Mutex};
     use std::thread;
 
     use super::*;
-
-    struct SharedWriter(Arc<Mutex<Vec<u8>>>);
-
-    impl Write for SharedWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
 
     #[cfg(unix)]
     #[test]
     fn jsonl_driver_operates_an_isolated_session() {
         let requests = concat!(
-            r#"{"id":1,"method":"launch","sessionId":"app","params":{"command":["sh","-c","printf ready; IFS= read -r line; printf '\r\ngot:%s' \"$line\"; sleep 1"],"cols":20,"rows":4}}"#,
+            r#"{"id":1,"method":"launch","sessionId":"app","params":{"command":["sh","-c","printf ready; IFS= read -r line; printf '\r\ngot:%s' \"$line\"; IFS= read -r line"],"cols":20,"rows":4}}"#,
             "\n",
             r#"{"id":2,"method":"waitForText","sessionId":"app","params":{"text":"ready","timeoutMs":2000}}"#,
             "\n",
@@ -947,7 +933,7 @@ mod tests {
     #[test]
     fn driver_can_omit_ansi_when_a_client_only_needs_the_screen() {
         let requests = concat!(
-            r#"{"id":1,"method":"launch","sessionId":"app","params":{"command":["sh","-c","printf ready; sleep 1"]}}"#,
+            r#"{"id":1,"method":"launch","sessionId":"app","params":{"command":["sh","-c","printf ready; IFS= read -r line"]}}"#,
             "\n",
             r#"{"id":2,"method":"waitForText","sessionId":"app","params":{"text":"ready","timeoutMs":2000}}"#,
             "\n",
@@ -972,25 +958,39 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn driver_launch_can_clear_and_supply_environment() {
-        unsafe { std::env::set_var("TERMA_PARENT_ONLY", "leak") };
+        if std::env::var_os("TERMA_PARENT_ONLY").as_deref() != Some(std::ffi::OsStr::new("leak")) {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "driver::tests::driver_launch_can_clear_and_supply_environment",
+                    "--nocapture",
+                ])
+                .env("TERMA_PARENT_ONLY", "leak")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         let requests = concat!(
             r#"{"id":1,"method":"launch","sessionId":"app","params":{"command":["/bin/sh","-c","printf '%s:%s:%s' \"${TERMA_PARENT_ONLY-unset}\" \"$VISIBLE\" \"${TERMA_SEMANTIC_SOCKET-unset}\""],"inheritEnv":false,"env":{"VISIBLE":"set"}}}"#,
             "\n",
-            r#"{"id":2,"method":"capture","sessionId":"app","params":{"settleMs":10,"deadlineMs":2000}}"#,
+            r#"{"id":2,"method":"waitForExit","sessionId":"app","params":{"timeoutMs":2000}}"#,
             "\n",
-            r#"{"id":3,"method":"shutdown"}"#,
+            r#"{"id":3,"method":"capture","sessionId":"app","params":{"settleMs":0,"deadlineMs":0}}"#,
+            "\n",
+            r#"{"id":4,"method":"shutdown"}"#,
             "\n"
         );
         let mut output = Vec::new();
         serve(requests.as_bytes(), &mut output).unwrap();
-        unsafe { std::env::remove_var("TERMA_PARENT_ONLY") };
 
         let messages = String::from_utf8(output)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(messages[2]["result"]["shot"]["text"], "unset:set:unset");
+        assert_eq!(messages[2]["result"]["reason"], "exited");
+        assert_eq!(messages[3]["result"]["shot"]["text"], "unset:set:unset");
     }
 
     #[cfg(unix)]
@@ -1126,6 +1126,7 @@ mod tests {
             json!({"id":1,"method":"launch","sessionId":"app","params":{"command":["cat"]}});
         writeln!(client, "{launch}").unwrap();
         let outcome = result.recv_timeout(Duration::from_secs(2));
+        client.shutdown(std::net::Shutdown::Both).unwrap();
         drop(client);
         worker.join().unwrap();
         let error = outcome.expect("driver waited for input EOF").unwrap_err();
@@ -1133,68 +1134,50 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn idle_driver_continues_pumping_verbose_sessions() {
-        let marker = std::env::temp_dir().join(format!("terma-driver-pump-{}", std::process::id()));
-        let _ = std::fs::remove_file(&marker);
-        let (mut requests, input) = UnixStream::pair().unwrap();
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let writer = SharedWriter(Arc::clone(&output));
-        let marker_command = format!(
-            "i=0; while [ $i -lt 100 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; i=$((i+1)); done; : > '{}'; sleep 1",
-            marker.display()
-        );
-        let launch = serde_json::to_string(&json!({
+    fn noisy_session(signal: &crate::test_fifo::Fifo) -> Value {
+        // Open the rendezvous first. The reader can only see DRAINED after
+        // the session has accepted substantially more than its 64 KiB queue.
+        let command = r#"exec 3> "$SIGNAL"; dd if=/dev/zero bs=4096 count=64 2>/dev/null && echo DRAINED >&3; IFS= read -r line"#;
+        json!({
             "id": 1,
             "method": "launch",
             "sessionId": "noisy",
-            "params": { "command": ["sh", "-c", marker_command] }
-        }))
-        .unwrap();
-        let handle = thread::spawn(move || serve(BufReader::new(input), writer).unwrap());
-        writeln!(requests, "{launch}").unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !marker.exists() && std::time::Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
+            "params": {"command":["sh", "-c", command], "env":{"SIGNAL":signal.path()}}
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn idle_driver_continues_pumping_verbose_sessions() {
+        let signal = crate::test_fifo::Fifo::new();
+        let reader = signal.reader();
+        let (mut requests, input) = UnixStream::pair().unwrap();
+        let handle = thread::spawn(move || serve(BufReader::new(input), std::io::sink()).unwrap());
+        writeln!(requests, "{}", noisy_session(&signal)).unwrap();
+        crate::test_fifo::assert_readable(&reader);
         writeln!(requests, "{}", json!({"id":2,"method":"shutdown"})).unwrap();
+        requests.shutdown(std::net::Shutdown::Both).unwrap();
         drop(requests);
         handle.join().unwrap();
-
-        assert!(marker.exists(), "driver did not pump output while idle");
-        let _ = std::fs::remove_file(marker);
     }
 
     #[cfg(unix)]
     #[test]
     fn blocking_request_does_not_stop_other_session_output() {
-        let marker = std::env::temp_dir().join(format!(
-            "terma-driver-concurrent-pump-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&marker);
-        let marker_command = format!(
-            "i=0; while [ $i -lt 100 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; i=$((i+1)); done; : > '{}'; sleep 1",
-            marker.display()
-        );
+        let signal = crate::test_fifo::Fifo::new();
         let requests = [
-            json!({
-                "id": 1,
-                "method": "launch",
-                "sessionId": "noisy",
-                "params": { "command": ["sh", "-c", marker_command] }
-            }),
+            noisy_session(&signal),
             json!({
                 "id": 2,
                 "method": "launch",
                 "sessionId": "waiting",
-                "params": { "command": ["sh", "-c", "sleep 1"] }
+                "params": { "command": ["cat", signal.path()] }
             }),
             json!({
                 "id": 3,
                 "method": "waitForText",
                 "sessionId": "waiting",
-                "params": { "text": "never", "timeoutMs": 500 }
+                "params": { "text": "DRAINED", "timeoutMs": 3000 }
             }),
             json!({"id": 4, "method": "shutdown"}),
         ]
@@ -1205,10 +1188,12 @@ mod tests {
 
         serve(requests.as_bytes(), &mut output).unwrap();
 
-        assert!(
-            marker.exists(),
-            "blocking one session stopped another session's PTY reader"
-        );
-        let _ = std::fs::remove_file(marker);
+        let output = String::from_utf8(output).unwrap();
+        let wait = output
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|reply| reply["id"] == 3)
+            .unwrap();
+        assert_eq!(wait["type"], "response", "{output}");
     }
 }

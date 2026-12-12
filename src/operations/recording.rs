@@ -172,14 +172,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn screenshot_request_supports_explicit_pane_targets() {
-        let save: SaveScreenRequest = serde_json::from_value(serde_json::json!({
-            "name": "editor",
-            "pane": 3,
-            "path": "/tmp/editor-pane.png"
-        }))
-        .unwrap();
-        assert_eq!(save.pane, Some(3));
-        assert_eq!(save.pixel_ratio, 2.0);
+    fn screenshot_rejects_invalid_scales_before_contacting_a_session() {
+        for pixel_ratio in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let request = SaveScreenRequest {
+                name: "unused-session".into(),
+                window: None,
+                pane: None,
+                path: PathBuf::from("unused.png"),
+                pixel_ratio,
+            };
+            assert_eq!(
+                request.run().unwrap_err().to_string(),
+                "pixelRatio must be greater than zero"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn marker_listing_rejects_nonregular_inputs_before_parsing() {
+        let request = MarkersRequest {
+            input: std::env::temp_dir(),
+        };
+        assert_eq!(
+            request.run_local().unwrap_err().to_string(),
+            "input recording must be a local regular file"
+        );
     }
 }

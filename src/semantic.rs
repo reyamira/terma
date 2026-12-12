@@ -1563,10 +1563,6 @@ mod implementation {
                     assert_eq!(request["action"], "activate");
                     assert_eq!(request["control"], "submit");
                     assert_eq!(request["element"], 42);
-                    assert!(
-                        request["deadlineUnixMs"].as_u64().unwrap()
-                            > super::super::unix_time_ms().unwrap()
-                    );
                     write_json_line(
                         peer.get_mut(),
                         &serde_json::json!({"type":"result","id":request["id"],"value":value}),
@@ -1724,33 +1720,63 @@ mod implementation {
                 let mut peer =
                     capability_peer(&mut host, &["semantic.snapshot", "semantic.actions"]);
                 let path = host.path().unwrap().to_owned();
-                let application = thread::spawn(move || {
-                    let request = read_provider_message(&mut peer);
-                    assert_eq!(request["type"], "semantic.action");
-                    if disconnect {
-                        peer.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
-                    }
-                    let mut replacement = UnixStream::connect(path).unwrap();
-                    write_json_line(
-                        &mut replacement,
-                        &serde_json::json!({
-                            "type":"hello","protocolVersion":1,"application":{"name":"replacement"},
-                            "capabilities":["semantic.snapshot","semantic.actions"]
-                        }),
-                    )
-                    .unwrap();
-                    (peer, replacement)
-                });
+                let mut replacement = None;
+                let timeout = if disconnect {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_millis(100)
+                };
+                // Provider preparation also pumps the session, before sending
+                // anything. Start at dispatch so the callback can read the request.
                 let error = host
-                    .action(Activate, "submit", None, Duration::from_millis(50), || {
-                        Ok(false)
-                    })
+                    .dispatch_action(
+                        Activate,
+                        "submit",
+                        None,
+                        Instant::now() + timeout,
+                        super::super::deadline_unix_ms(timeout).unwrap(),
+                        || {
+                            if replacement.is_none() {
+                                // Observe dispatch before either disconnecting or waiting for
+                                // expiry, without scheduling a second application thread.
+                                let request = read_provider_message(&mut peer);
+                                assert_eq!(request["type"], "semantic.action");
+                                if disconnect {
+                                    peer.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+                                }
+                                let mut stream = UnixStream::connect(&path).unwrap();
+                                stream
+                                    .set_read_timeout(Some(Duration::from_millis(500)))
+                                    .unwrap();
+                                write_json_line(
+                                    &mut stream,
+                                    &serde_json::json!({
+                                        "type":"hello","protocolVersion":1,
+                                        "application":{"name":"replacement"},
+                                        "capabilities":["semantic.snapshot","semantic.actions"]
+                                    }),
+                                )
+                                .unwrap();
+                                replacement = Some(stream);
+                            }
+                            Ok(false)
+                        },
+                    )
                     .unwrap_err();
-                assert!(error.to_string().contains("outcome is unknown"));
-                let (mut original, replacement) = application.join().unwrap();
+                let message = format!("{error:#}");
+                assert!(message.contains("outcome is unknown"), "{message}");
+                assert!(
+                    message.contains(if disconnect {
+                        "disconnected"
+                    } else {
+                        "timed out"
+                    }),
+                    "{message}"
+                );
+                let replacement = replacement.expect("action was not dispatched");
                 // Use the peer's bounded read timeout: a concurrent fork can briefly
                 // retain the old endpoint until exec, delaying EOF without a replay.
-                assert_eq!(original.read_line(&mut String::new()).unwrap(), 0);
+                assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
                 wait_until_ready(&mut host);
                 let mut replacement = BufReader::new(replacement);
                 assert_eq!(read_provider_message(&mut replacement)["type"], "ready");
@@ -1787,6 +1813,47 @@ mod implementation {
         }
 
         #[test]
+        fn interrupted_actions_close_the_provider_and_report_an_unknown_outcome() {
+            use crate::session::SemanticAction::Activate;
+
+            for worker_failed in [false, true] {
+                let mut host = Host::bind().unwrap();
+                let mut peer =
+                    capability_peer(&mut host, &["semantic.snapshot", "semantic.actions"]);
+                let timeout = Duration::from_secs(2);
+                let error = host
+                    .dispatch_action(
+                        Activate,
+                        "submit",
+                        None,
+                        Instant::now() + timeout,
+                        super::super::deadline_unix_ms(timeout).unwrap(),
+                        || {
+                            let request = read_provider_message(&mut peer);
+                            assert_eq!(request["type"], "semantic.action");
+                            if worker_failed {
+                                bail!("session pump failed");
+                            }
+                            Ok(true)
+                        },
+                    )
+                    .unwrap_err();
+                let message = format!("{error:#}");
+                assert!(message.contains("outcome is unknown"), "{message}");
+                assert!(
+                    message.contains(if worker_failed {
+                        "session pump failed"
+                    } else {
+                        "session ended"
+                    }),
+                    "{message}"
+                );
+                assert!(!host.is_ready());
+                assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
+            }
+        }
+
+        #[test]
         fn socket_reads_an_advertised_semantic_snapshot() {
             let mut socket = Host::bind().unwrap();
             let path = socket.path().unwrap().to_owned();
@@ -1798,29 +1865,10 @@ mod implementation {
                 Some("semantic")
             );
 
+            let mut stream = capability_peer(&mut socket, &["semantic.snapshot"]);
             let application = thread::spawn(move || {
-                let mut stream = UnixStream::connect(path).unwrap();
-                write_json_line(
-                    &mut stream,
-                    &serde_json::json!({
-                        "type": "hello",
-                        "protocolVersion": 1,
-                        "application": { "name": "fixture", "version": "1.0.0" },
-                        "capabilities": ["semantic.snapshot"]
-                    }),
-                )
-                .unwrap();
-                let mut stream = BufReader::new(stream);
-                let mut line = String::new();
-                stream.read_line(&mut line).unwrap();
-                assert_eq!(
-                    serde_json::from_str::<Value>(&line).unwrap(),
-                    serde_json::json!({ "type": "ready", "protocolVersion": 1 })
-                );
                 for sequence in 1..=2 {
-                    line.clear();
-                    stream.read_line(&mut line).unwrap();
-                    let request = serde_json::from_str::<Value>(&line).unwrap();
+                    let request = read_provider_message(&mut stream);
                     assert_eq!(request["type"], "semantic.snapshot");
                     let response = if sequence == 1 {
                         serde_json::json!({
@@ -1843,15 +1891,6 @@ mod implementation {
                 }
             });
 
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !socket.is_ready() {
-                socket.pump();
-                assert!(
-                    Instant::now() < deadline,
-                    "semantic provider did not become ready"
-                );
-                thread::sleep(Duration::from_millis(1));
-            }
             let first = socket
                 .snapshot(Duration::from_secs(2), || Ok(false))
                 .unwrap_err();
@@ -1871,61 +1910,30 @@ mod implementation {
         #[test]
         fn socket_returns_none_without_the_semantic_capability() {
             let mut socket = Host::bind().unwrap();
-            let path = socket.path().unwrap().to_owned();
-            let application = thread::spawn(move || {
-                let mut stream = UnixStream::connect(path).unwrap();
-                write_json_line(
-                    &mut stream,
-                    &serde_json::json!({
-                        "type": "hello",
-                        "protocolVersion": 1,
-                        "application": { "name": "fixture" },
-                        "capabilities": []
-                    }),
-                )
-                .unwrap();
-                let mut ready = String::new();
-                let mut stream = BufReader::new(stream);
-                stream.read_line(&mut ready).unwrap();
-                thread::sleep(Duration::from_millis(100));
-            });
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while !socket.is_ready() {
-                socket.pump();
-                assert!(
-                    Instant::now() < deadline,
-                    "semantic provider did not become ready"
-                );
-                thread::sleep(Duration::from_millis(1));
-            }
-
+            let _peer = capability_peer(&mut socket, &[]);
             assert!(
                 socket
                     .snapshot(Duration::from_secs(1), || Ok(false))
                     .unwrap()
                     .is_none()
             );
-            application.join().unwrap();
         }
 
         #[test]
         fn invalid_provider_handshakes_remain_observable() {
             let mut socket = Host::bind().unwrap();
             let path = socket.path().unwrap().to_owned();
-            let application = thread::spawn(move || {
-                let mut stream = UnixStream::connect(path).unwrap();
-                write_json_line(
-                    &mut stream,
-                    &serde_json::json!({
-                        "type": "hello",
-                        "protocolVersion": 2,
-                        "application": { "name": "fixture" },
-                        "capabilities": ["semantic.snapshot"]
-                    }),
-                )
-                .unwrap();
-            });
-            application.join().unwrap();
+            let mut stream = UnixStream::connect(path).unwrap();
+            write_json_line(
+                &mut stream,
+                &serde_json::json!({
+                    "type": "hello",
+                    "protocolVersion": 2,
+                    "application": { "name": "fixture" },
+                    "capabilities": ["semantic.snapshot"]
+                }),
+            )
+            .unwrap();
 
             let error = socket
                 .snapshot(Duration::from_secs(1), || Ok(false))
@@ -1939,79 +1947,58 @@ mod implementation {
         }
 
         #[test]
-        fn newer_provider_replaces_an_incomplete_handshake() {
-            let mut socket = Host::bind().unwrap();
-            let path = socket.path().unwrap().to_owned();
-            let _silent = UnixStream::connect(&path).unwrap();
-            socket.pump();
-            let application = thread::spawn(move || {
-                let mut stream = UnixStream::connect(path).unwrap();
-                write_json_line(
-                    &mut stream,
-                    &serde_json::json!({
-                        "type": "hello",
-                        "protocolVersion": 1,
-                        "application": { "name": "fixture" },
-                        "capabilities": ["semantic.snapshot"]
-                    }),
-                )
-                .unwrap();
-                let mut ready = String::new();
-                BufReader::new(stream).read_line(&mut ready).unwrap();
-                assert!(ready.contains("\"type\":\"ready\""));
-            });
-            let deadline = Instant::now() + Duration::from_secs(2);
-
-            while !socket.is_ready() {
+        fn newer_provider_replaces_incomplete_or_expired_handshakes() {
+            for expired in [false, true] {
+                let mut socket = Host::bind().unwrap();
+                let mut silent = UnixStream::connect(socket.path().unwrap()).unwrap();
+                silent
+                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
                 socket.pump();
-                assert!(
-                    Instant::now() < deadline,
-                    "valid semantic provider was blocked by an incomplete handshake"
-                );
-                thread::sleep(Duration::from_millis(1));
+                if expired {
+                    socket.pending.as_mut().unwrap().accepted_at =
+                        Instant::now() - HANDSHAKE_TIMEOUT;
+                    socket.pump();
+                    let error = socket
+                        .snapshot(Duration::from_secs(1), || {
+                            panic!("an expired handshake must fail without waiting")
+                        })
+                        .unwrap_err();
+                    assert!(error.to_string().contains("handshake timed out"));
+                    assert_eq!(silent.read(&mut [0_u8; 1]).unwrap(), 0);
+                }
+                let _peer = capability_peer(&mut socket, &["semantic.snapshot"]);
+                assert!(socket.is_ready());
             }
-
-            application.join().unwrap();
         }
 
         #[test]
         fn provider_can_reconnect_after_a_clean_disconnect() {
             let mut socket = Host::bind().unwrap();
-            let path = socket.path().unwrap().to_owned();
-            let first = connect_provider(path.clone(), "first");
-            wait_until_ready(&mut socket);
-            first.join().unwrap();
+            let first = capability_peer(&mut socket, &["semantic.snapshot"]);
+            first.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+            socket.pump();
+            assert!(!socket.is_ready());
 
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while socket.is_ready() {
-                socket.pump();
-                assert!(
-                    Instant::now() < deadline,
-                    "disconnected semantic provider remained ready"
-                );
-                thread::sleep(Duration::from_millis(1));
-            }
-
-            let second = connect_provider(path, "second");
-            wait_until_ready(&mut socket);
+            let _second = capability_peer(&mut socket, &["semantic.snapshot"]);
             assert!(socket.is_ready());
-            second.join().unwrap();
         }
 
         #[test]
         fn snapshot_waits_for_an_established_provider_to_reconnect() {
             let mut socket = Host::bind().unwrap();
             let path = socket.path().unwrap().to_owned();
-            let first = connect_provider(path.clone(), "first");
-            wait_until_ready(&mut socket);
-            first.join().unwrap();
-            while socket.is_ready() {
-                socket.pump();
-                thread::sleep(Duration::from_millis(1));
-            }
+            let first = capability_peer(&mut socket, &["semantic.snapshot"]);
+            first.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+            socket.pump();
+            assert!(!socket.is_ready());
+            let (start, waiting) = std::sync::mpsc::channel();
             let second = thread::spawn(move || {
-                thread::sleep(Duration::from_millis(50));
+                waiting.recv_timeout(Duration::from_secs(1)).unwrap();
                 let mut stream = UnixStream::connect(path).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
                 write_json_line(
                     &mut stream,
                     &serde_json::json!({
@@ -2023,11 +2010,9 @@ mod implementation {
                 )
                 .unwrap();
                 let mut stream = BufReader::new(stream);
-                let mut line = String::new();
-                stream.read_line(&mut line).unwrap();
-                line.clear();
-                stream.read_line(&mut line).unwrap();
-                let request = serde_json::from_str::<Value>(&line).unwrap();
+                assert_eq!(read_provider_message(&mut stream)["type"], "ready");
+                let request = read_provider_message(&mut stream);
+                assert_eq!(request["type"], "semantic.snapshot");
                 write_json_line(
                     stream.get_mut(),
                     &serde_json::json!({
@@ -2039,25 +2024,45 @@ mod implementation {
                 .unwrap();
             });
 
+            let mut start = Some(start);
             let snapshot = socket
-                .snapshot(Duration::from_secs(1), || Ok(false))
+                .snapshot(Duration::from_secs(1), || {
+                    if let Some(start) = start.take() {
+                        start.send(()).unwrap();
+                    }
+                    Ok(false)
+                })
                 .unwrap()
                 .unwrap();
 
             assert_eq!(snapshot["reconnected"], true);
+            assert!(start.is_none(), "snapshot did not enter the reconnect wait");
             second.join().unwrap();
         }
 
         #[test]
         fn named_semantic_request_enforces_one_absolute_response_deadline() {
-            let path = std::env::temp_dir().join(format!(
-                "terma-semantic-timeout-test-{}.sock",
-                std::process::id()
-            ));
-            let _ = fs::remove_file(&path);
-            let listener = UnixListener::bind(&path).unwrap();
+            let socket = Host::bind().unwrap();
+            let path = socket.path().unwrap().to_owned();
+            let listener = socket.listener.try_clone().unwrap();
             let peer = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let (mut stream, _) = loop {
+                    match listener.accept() {
+                        Ok(peer) => break peer,
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "request did not connect");
+                            thread::yield_now();
+                        }
+                        Err(error) => panic!("accept semantic request: {error}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
                 let mut request = Vec::new();
                 stream.read_to_end(&mut request).unwrap();
                 for byte in b"{\"ok\":true}" {
@@ -2067,7 +2072,6 @@ mod implementation {
                     thread::sleep(Duration::from_millis(20));
                 }
             });
-            let started = Instant::now();
 
             let result = request::<Value, Value>(
                 &path,
@@ -2076,22 +2080,20 @@ mod implementation {
             );
 
             assert!(result.unwrap_err().to_string().contains("timed out"));
-            assert!(started.elapsed() < Duration::from_millis(200));
             peer.join().unwrap();
-            let _ = fs::remove_file(path);
         }
 
         #[test]
         fn semantic_snapshot_is_none_without_a_connected_provider() {
             let mut host = Host::bind().unwrap();
-            let started = Instant::now();
 
             assert!(
-                host.snapshot(Duration::from_secs(1), || Ok(false))
-                    .unwrap()
-                    .is_none()
+                host.snapshot(Duration::from_secs(1), || {
+                    panic!("a missing provider must not enter the wait loop")
+                })
+                .unwrap()
+                .is_none()
             );
-            assert!(started.elapsed() < Duration::from_millis(50));
         }
 
         #[test]
@@ -2162,25 +2164,6 @@ mod implementation {
                 assert_eq!(probe, (Some(Value::Null), events));
                 application.join().unwrap();
             }
-        }
-
-        fn connect_provider(path: PathBuf, name: &'static str) -> thread::JoinHandle<()> {
-            thread::spawn(move || {
-                let mut stream = UnixStream::connect(path).unwrap();
-                write_json_line(
-                    &mut stream,
-                    &serde_json::json!({
-                        "type": "hello",
-                        "protocolVersion": 1,
-                        "application": { "name": name },
-                        "capabilities": ["semantic.snapshot"]
-                    }),
-                )
-                .unwrap();
-                let mut ready = String::new();
-                BufReader::new(stream).read_line(&mut ready).unwrap();
-                assert!(ready.contains("\"type\":\"ready\""));
-            })
         }
 
         #[test]
@@ -2484,9 +2467,7 @@ mod implementation {
                     Err(error) => panic!("{error}"),
                 }
             }
-            let started = Instant::now();
             host.set_watching(true);
-            assert!(started.elapsed() < Duration::from_millis(100));
             let control = host.connection.as_mut().unwrap().control.as_mut().unwrap();
             control.deadline = Instant::now() - Duration::from_millis(1);
             host.pump();

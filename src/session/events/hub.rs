@@ -415,11 +415,27 @@ fn deliver(
 mod tests {
     use super::*;
     use std::io::{ErrorKind, Read};
+    use std::net::Shutdown;
+
+    fn socket_pair() -> (UnixStream, UnixStream) {
+        let (stream, reader) = UnixStream::pair().unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        (stream, reader)
+    }
+
+    fn shutdown_clients(clients: &[Subscriber]) {
+        // PTY tests can fork with these descriptors before the child reaches exec.
+        for client in clients {
+            client.stream.shutdown(Shutdown::Write).unwrap();
+        }
+    }
 
     #[test]
     fn semantic_and_activity_listeners_share_lifecycle_but_not_payloads() {
-        let (activity, plain_reader) = UnixStream::pair().unwrap();
-        let (semantic, ui_reader) = UnixStream::pair().unwrap();
+        let (activity, plain_reader) = socket_pair();
+        let (semantic, ui_reader) = socket_pair();
         let mut clients = vec![
             Subscriber {
                 stream: activity,
@@ -455,6 +471,7 @@ mod tests {
             &[SemanticChange::Opened],
         );
         notify(&mut clients, &mut buffer, 3, &pane, EventKind::Exit);
+        shutdown_clients(&clients);
         drop(clients);
 
         for (reader, kind) in [
@@ -477,7 +494,7 @@ mod tests {
 
     #[test]
     fn a_full_subscriber_cannot_stall_or_discard_another_subscribers_events() {
-        let (mut blocked, _idle) = UnixStream::pair().unwrap();
+        let (mut blocked, _idle) = socket_pair();
         blocked.set_nonblocking(true).unwrap();
         let error = loop {
             if let Err(error) = blocked.write(&[0; 4096]) {
@@ -485,7 +502,7 @@ mod tests {
             }
         };
         assert_eq!(error.kind(), ErrorKind::WouldBlock);
-        let (open, mut reader) = UnixStream::pair().unwrap();
+        let (open, mut reader) = socket_pair();
         let mut clients = [blocked, open]
             .map(|stream| Subscriber {
                 stream,
@@ -507,6 +524,7 @@ mod tests {
         };
         notify(&mut clients, &mut Vec::new(), 0, &pane, EventKind::Bell);
         assert_eq!(clients.len(), 1);
+        shutdown_clients(&clients);
         drop(clients);
         let mut line = String::new();
         reader.read_to_string(&mut line).unwrap();
@@ -535,7 +553,7 @@ mod tests {
         changes: Vec<SemanticChange>,
         control: Option<&str>,
     ) -> (Subscriber, UnixStream) {
-        let (stream, reader) = UnixStream::pair().unwrap();
+        let (stream, reader) = socket_pair();
         (
             Subscriber {
                 stream,
@@ -585,6 +603,7 @@ mod tests {
         }
         notify(&mut clients, &mut buffer, 3, &pane, EventKind::Exit);
         notify(&mut clients, &mut buffer, 4, &pane, EventKind::Removed);
+        shutdown_clients(&clients);
         drop(clients);
 
         let expected = [
@@ -661,6 +680,10 @@ mod tests {
             .into_iter()
             .map(|scope| semantic_listener(scope, Vec::new(), None))
             .unzip();
+        let writers = clients
+            .iter()
+            .map(|client| client.stream.try_clone().unwrap())
+            .collect::<Vec<_>>();
         let mut pane = semantic_pane();
         pane.window = Some("renamed".into());
         pane.layout = Some(Layout {
@@ -682,6 +705,9 @@ mod tests {
         hub.publish(&mut NoVisits);
         assert_eq!(hub.subscribers.len(), 1);
         assert!(matches!(hub.subscribers[0].scope, Scope::All));
+        for stream in writers {
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
         drop(hub);
 
         for (index, reader) in readers.into_iter().enumerate() {
@@ -724,7 +750,7 @@ mod tests {
             None,
             &[SemanticChange::Updated],
         );
-        let (stream, reader) = UnixStream::pair().unwrap();
+        let (stream, reader) = socket_pair();
         hub.subscribe(
             &stream,
             &mut NoVisits,
@@ -736,7 +762,6 @@ mod tests {
             }),
         )
         .unwrap();
-        drop(stream);
         deliver_semantic(
             &mut hub.subscribers,
             &mut hub.buffer,
@@ -754,6 +779,7 @@ mod tests {
             &[SemanticChange::Updated, SemanticChange::Removed],
         );
         hub.close();
+        stream.shutdown(Shutdown::Write).unwrap();
         let events: Vec<Event> = serde_json::Deserializer::from_reader(reader)
             .into_iter::<Event>()
             .map(|event| event.unwrap())

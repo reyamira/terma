@@ -209,3 +209,51 @@ impl EmbeddedWaits {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::conditions::selector::MatchTrace;
+    use std::sync::mpsc::{TryRecvError, channel};
+
+    #[test]
+    fn expiry_keeps_other_waits_and_failure_replies_to_each_wait_once() {
+        let (send, replies) = channel();
+        let now = Instant::now();
+        let mut waits = EmbeddedWaits::default();
+        for (index, deadline) in [(0, now), (1, now + Duration::from_secs(30))] {
+            let send = send.clone();
+            waits.pending.push(Pending {
+                query: SemanticQuery::Control("private-control".into()),
+                expected: WaitFor::Count(0),
+                deadline,
+                last: Last::Count(2, MatchTrace::default()),
+                reply: Box::new(move |result| {
+                    send.send((index, result.err().unwrap().to_string()))
+                        .unwrap();
+                }),
+            });
+        }
+        drop(send);
+
+        waits.expire();
+        let (index, error) = replies.try_recv().unwrap();
+        assert_eq!(index, 0);
+        assert!(error.contains("timed out waiting"));
+        assert!(error.contains("last observed count 2"));
+        assert!(!error.contains("private-control"));
+        assert!(matches!(replies.try_recv(), Err(TryRecvError::Empty)));
+
+        waits.fail_all("provider failed");
+        waits.expire();
+        waits.fail_all("another failure");
+        assert_eq!(
+            replies.try_recv().unwrap(),
+            (1, "provider failed".to_owned())
+        );
+        assert!(matches!(
+            replies.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+    }
+}

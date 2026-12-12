@@ -3,6 +3,12 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+env:
+  # Keep debug symbols out of the native tarballs used by consumer tests.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  TERMA_PROFILE: ${{ (github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && 'release' || 'debug' }}
 
 jobs:
   rust:
@@ -19,19 +25,22 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo build --release
+      - if: env.TERMA_PROFILE == 'release'
+        run: cargo build --release
       - uses: actions/setup-node@v6
         with:
           node-version: 26
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run --cwd packages/test typecheck
-      - run: TERMA_TEST_BINARY="$PWD/target/release/terma" bun test packages/test/src/index.test.ts
+      - run: TERMA_TEST_BINARY="$PWD/target/$TERMA_PROFILE/terma" bun test packages/test/src/index.test.ts
       - run: bun run --cwd packages/opentui typecheck
       - run: bun run --cwd packages/opentui test
-      - run: bun run --cwd packages/opentui release:check
+      - if: env.TERMA_PROFILE == 'release'
+        run: bun run --cwd packages/opentui release:check
       - name: Validate packed consumers with npm 11
-        run: npm exec --yes --package=npm@11 -- bun run validate:npm "$PWD/target/release/terma"
+        run: npm exec --yes --package=npm@11 -- bun run validate:npm "$PWD/target/$TERMA_PROFILE/terma"
       - name: Validate packed consumers with npm 12
-        run: npm exec --yes --package=npm@12 -- bun run validate:npm "$PWD/target/release/terma"
-      - run: cargo package
+        run: npm exec --yes --package=npm@12 -- bun run validate:npm "$PWD/target/$TERMA_PROFILE/terma"
+      - if: env.TERMA_PROFILE == 'release'
+        run: cargo package

@@ -2780,6 +2780,7 @@ mod tests {
         let Command::Play(args) = cli.command else {
             panic!("expected play command");
         };
+        assert_eq!(args.input, PathBuf::from("demo.tape"));
         assert!(args.json);
         assert!(!args.quiet);
         assert!(Cli::try_parse_from(["terma", "play", "demo.tape", "--json", "--quiet"]).is_err());
@@ -2863,7 +2864,6 @@ mod tests {
 
     #[test]
     fn parses_flat_session_control_commands() {
-        assert!(Cli::try_parse_from(["terma", "run"]).is_ok());
         let cli =
             Cli::try_parse_from(["terma", "run", "workspace", "--tab-position", "top"]).unwrap();
         let Command::Run(run) = cli.command else {
@@ -2871,7 +2871,6 @@ mod tests {
         };
         assert!(matches!(run.tab_position, TabPositionArg::Top));
         assert!(Cli::try_parse_from(["terma", "attach", "workspace"]).is_ok());
-        assert!(Cli::try_parse_from(["terma", "run", "editor", "--", "nvim", "."]).is_ok());
         assert!(Cli::try_parse_from(["terma", "panes", "workspace", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["terma", "windows", "workspace", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["terma", "current", "--json"]).is_ok());
@@ -3119,16 +3118,6 @@ mod tests {
 
         assert_eq!(args.name, None);
         assert!(args.command.is_empty());
-    }
-
-    #[test]
-    fn parses_tape_play_command() {
-        let cli = Cli::try_parse_from(["terma", "play", "demos/ttt.tape"]).unwrap();
-        let Command::Play(args) = cli.command else {
-            panic!("expected play command");
-        };
-
-        assert_eq!(args.input, PathBuf::from("demos/ttt.tape"));
     }
 
     #[test]

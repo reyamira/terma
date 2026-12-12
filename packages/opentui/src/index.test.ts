@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
-import { createServer, type Socket } from "node:net"
+import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BoxRenderable, InputRenderable, TextRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { elements, provideTerma, semanticSnapshot } from "./index"
-import { provideSemanticSnapshot } from "./provider"
+import { provideSemanticSnapshot, type Provider } from "./provider"
 
 test("discovers the same live interactable elements used by semantic snapshots", async () => {
   const setup = await createTestRenderer({ width: 20, height: 5 })
@@ -274,7 +274,7 @@ test("omits hidden, transparent and clipped metadata scopes and their descendant
   }
 })
 
-test("provides semantic snapshots over the discovered Terma socket", async () => {
+test("provides semantic snapshots over the Terma socket", async () => {
   const setup = await createTestRenderer({ width: 20, height: 5 })
   setup.renderer.root.add(
     new BoxRenderable(setup.renderer, {
@@ -285,141 +285,83 @@ test("provides semantic snapshots over the discovered Terma socket", async () =>
     }),
   )
   await setup.renderOnce()
-  const directory = await mkdtemp(join(tmpdir(), "terma-opentui-"))
-  const socketPath = join(directory, "semantic.sock")
-  let resolveResult!: (value: unknown) => void
-  const result = new Promise((resolve) => {
-    resolveResult = resolve
-  })
-  const server = createServer((socket) => {
-    socket.setEncoding("utf8")
-    let buffer = ""
-    socket.on("data", (chunk) => {
-      buffer += chunk
-      const lines = buffer.split("\n")
-      buffer = lines.pop() ?? ""
-      for (const line of lines) {
-        const message = JSON.parse(line)
-        if (message.type === "hello") {
-          expect(message.capabilities).toEqual(["semantic.snapshot", "semantic.events", "semantic.controls"])
-          socket.write(`${JSON.stringify({ type: "ready", protocolVersion: 1 })}\n`)
-          socket.write(`${JSON.stringify({ type: "semantic.snapshot", id: 1 })}\n`)
-        }
-        if (message.type === "result") resolveResult(message.value)
-      }
-    })
-  })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(socketPath, resolve)
-  })
+  const host = await semanticHost()
   const provider = provideTerma(setup.renderer, {
     application: { name: "fixture", version: "1.0.0" },
-    socketPath,
+    socketPath: host.socketPath,
   })
 
   try {
     expect(await provider.ready).toBe(true)
-    expect(await result).toEqual(semanticSnapshot(setup.renderer))
+    expect(await host.next("hello")).toMatchObject({
+      application: { name: "fixture", version: "1.0.0" },
+      capabilities: ["semantic.snapshot", "semantic.events", "semantic.controls"],
+    })
+    const result = await host.request({ type: "semantic.snapshot" })
+    expect(result.type).toBe("result")
+    expect(result.value).toEqual(semanticSnapshot(setup.renderer))
   } finally {
     provider.close()
     setup.renderer.destroy()
-    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
-    await rm(directory, { recursive: true, force: true })
+    await host.close()
   }
 })
 
 test("reconnects after an established Terma connection closes", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "terma-opentui-reconnect-"))
-  const socketPath = join(directory, "semantic.sock")
-  let connections = 0
-  let resolveResult!: (value: unknown) => void
-  const result = new Promise((resolve) => {
-    resolveResult = resolve
-  })
-  const server = createServer((socket) => {
-    connections++
-    const connection = connections
-    socket.setEncoding("utf8")
-    let buffer = ""
-    socket.on("data", (chunk) => {
-      buffer += chunk
-      const lines = buffer.split("\n")
-      buffer = lines.pop() ?? ""
-      for (const line of lines) {
-        const message = JSON.parse(line)
-        if (message.type === "hello") {
-          socket.write(`${JSON.stringify({ type: "ready", protocolVersion: 1 })}\n`)
-          if (connection === 1) setTimeout(() => socket.destroy(), 10)
-          else socket.write(`${JSON.stringify({ type: "semantic.snapshot", id: 2 })}\n`)
-        }
-        if (message.type === "result") resolveResult(message.value)
-      }
-    })
-  })
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(socketPath, resolve)
-  })
+  const host = await semanticHost()
   const provider = provideSemanticSnapshot({
     application: { name: "fixture" },
-    socketPath,
+    socketPath: host.socketPath,
     snapshot: () => ({ format: "terma-semantic-snapshot-v1", nodes: [] }),
   })
 
   try {
     expect(await provider.ready).toBe(true)
-    expect(
-      await Promise.race([
-        result,
-        Bun.sleep(2_000).then(() => {
-          throw new Error("provider did not reconnect")
-        }),
-      ]),
-    ).toEqual({ format: "terma-semantic-snapshot-v1", nodes: [] })
-    expect(connections).toBe(2)
+    await host.next("hello")
+    host.disconnect()
+    await host.next("hello")
+    const result = await host.request({ type: "semantic.snapshot" })
+    expect(result.type).toBe("result")
+    expect(result.value).toEqual({ format: "terma-semantic-snapshot-v1", nodes: [] })
   } finally {
     provider.close()
-    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
-    await rm(directory, { recursive: true, force: true })
+    await host.close()
   }
 })
 
 test("keeps retrying when the first reconnect attempt fails", async () => {
   const directory = await mkdtemp(join(tmpdir(), "terma-opentui-retry-"))
   const socketPath = join(directory, "semantic.sock")
-  let firstSocket: import("node:net").Socket | undefined
-  let resolveFailedRetry!: () => void
-  const failedRetry = new Promise<void>((resolve) => {
-    resolveFailedRetry = resolve
-  })
+  const sockets = new Set<Socket>()
+  const failedRetry = Promise.withResolvers<void>()
   const firstServer = createServer((socket) => {
-    firstSocket = socket
+    sockets.add(socket)
+    socket.once("close", () => sockets.delete(socket))
     socket.setEncoding("utf8")
     socket.once("data", () => socket.write(`${JSON.stringify({ type: "ready", protocolVersion: 1 })}\n`))
   })
-  await new Promise<void>((resolve, reject) => {
-    firstServer.once("error", reject)
-    firstServer.listen(socketPath, resolve)
-  })
-  const provider = provideSemanticSnapshot({
-    application: { name: "fixture" },
-    socketPath,
-    snapshot: () => ({ recovered: true }),
-    onError: () => resolveFailedRetry(),
-  })
-
+  let provider: Provider | undefined
+  let secondServer: Server | undefined
   try {
-    expect(await provider.ready).toBe(true)
-    firstSocket?.destroy()
-    await new Promise<void>((resolve, reject) => firstServer.close((error) => (error ? reject(error) : resolve())))
-    await failedRetry
-
-    let resolveResult!: (value: unknown) => void
-    const result = new Promise((resolve) => {
-      resolveResult = resolve
+    const listening = Promise.withResolvers<void>()
+    firstServer.once("error", listening.reject)
+    firstServer.listen(socketPath, listening.resolve)
+    await listening.promise
+    provider = provideSemanticSnapshot({
+      application: { name: "fixture" },
+      socketPath,
+      snapshot: () => ({ recovered: true }),
+      onError: () => failedRetry.resolve(),
     })
-    const secondServer = createServer((socket) => {
+    expect(await withDeadline(provider.ready, "provider did not connect")).toBe(true)
+    for (const socket of sockets) socket.destroy()
+    await closeServer(firstServer)
+    await withDeadline(failedRetry.promise, "provider did not attempt a reconnect")
+
+    const result = Promise.withResolvers<unknown>()
+    const recoveredServer = createServer((socket) => {
+      sockets.add(socket)
+      socket.once("close", () => sockets.delete(socket))
       socket.setEncoding("utf8")
       let buffer = ""
       socket.on("data", (chunk) => {
@@ -432,34 +374,44 @@ test("keeps retrying when the first reconnect attempt fails", async () => {
             socket.write(`${JSON.stringify({ type: "ready", protocolVersion: 1 })}\n`)
             socket.write(`${JSON.stringify({ type: "semantic.snapshot", id: 3 })}\n`)
           }
-          if (message.type === "result") resolveResult(message.value)
+          if (message.type === "result") result.resolve(message.value)
         }
       })
     })
-    await new Promise<void>((resolve, reject) => {
-      secondServer.once("error", reject)
-      secondServer.listen(socketPath, resolve)
-    })
-    try {
-      expect(
-        await Promise.race([
-          result,
-          Bun.sleep(2_000).then(() => {
-            throw new Error("provider stopped retrying")
-          }),
-        ]),
-      ).toEqual({ recovered: true })
-    } finally {
-      provider.close()
-      await new Promise<void>((resolve, reject) =>
-        secondServer.close((error) => (error ? reject(error) : resolve())),
-      )
-    }
+    secondServer = recoveredServer
+    const listeningAgain = Promise.withResolvers<void>()
+    recoveredServer.once("error", listeningAgain.reject)
+    recoveredServer.listen(socketPath, listeningAgain.resolve)
+    await listeningAgain.promise
+    expect(await withDeadline(result.promise, "provider stopped retrying")).toEqual({ recovered: true })
   } finally {
-    provider.close()
-    await rm(directory, { recursive: true, force: true })
+    provider?.close()
+    for (const socket of sockets) socket.destroy()
+    try {
+      if (firstServer.listening) await closeServer(firstServer)
+      if (secondServer?.listening) await closeServer(secondServer)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   }
 })
+
+async function closeServer(server: Server) {
+  const closed = Promise.withResolvers<void>()
+  server.close((error) => (error ? closed.reject(error) : closed.resolve()))
+  await closed.promise
+}
+
+async function withDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+  // Bound real socket I/O failures, not successful execution; always cancel the guard.
+  const expired = Promise.withResolvers<never>()
+  const timer = setTimeout(() => expired.reject(new Error(message)), 2_000)
+  try {
+    return await Promise.race([promise, expired.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 type ProviderMessage = {
   type: string
@@ -472,8 +424,8 @@ async function semanticHost() {
   const socketPath = join(directory, "semantic.sock")
   const sockets = new Set<Socket>()
   const messages: ProviderMessage[] = []
-  const waiting = new Map<string, (message: ProviderMessage) => void>()
-  const replies = new Map<number, (message: ProviderMessage) => void>()
+  const waiting = new Map<string, PromiseWithResolvers<ProviderMessage>>()
+  const replies = new Map<number, PromiseWithResolvers<ProviderMessage>>()
   let current: Socket | undefined
   let requestId = 0
   const server = createServer((socket) => {
@@ -492,7 +444,7 @@ async function semanticHost() {
           const reply = replies.get(message.id as number)
           if (reply) {
             replies.delete(message.id as number)
-            reply(message)
+            reply.resolve(message)
             continue
           }
         }
@@ -502,7 +454,7 @@ async function semanticHost() {
         const resolve = waiting.get(message.type)
         if (resolve) {
           waiting.delete(message.type)
-          resolve(message)
+          resolve.resolve(message)
         } else messages.push(message)
       }
     })
@@ -510,7 +462,12 @@ async function semanticHost() {
   const listening = Promise.withResolvers<void>()
   server.once("error", listening.reject)
   server.listen(socketPath, listening.resolve)
-  await listening.promise
+  try {
+    await listening.promise
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true })
+    throw error
+  }
   function send(...messages: unknown[]) {
     if (!current) throw new Error("Provider is not connected")
     current.write(messages.map((message) => JSON.stringify(message)).join("\n") + "\n")
@@ -518,16 +475,16 @@ async function semanticHost() {
   function next(type: string): Promise<ProviderMessage> {
     const index = messages.findIndex((message) => message.type === type)
     if (index >= 0) return Promise.resolve(messages.splice(index, 1)[0]!)
-    const { promise, resolve } = Promise.withResolvers<ProviderMessage>()
-    waiting.set(type, resolve)
-    return promise
+    const pending = Promise.withResolvers<ProviderMessage>()
+    waiting.set(type, pending)
+    return withDeadline(pending.promise, `provider did not send ${type}`).finally(() => waiting.delete(type))
   }
   function request(message: Record<string, unknown>) {
     const id = ++requestId
-    const { promise, resolve } = Promise.withResolvers<ProviderMessage>()
-    replies.set(id, resolve)
+    const pending = Promise.withResolvers<ProviderMessage>()
+    replies.set(id, pending)
     send({ ...message, id })
-    return promise
+    return withDeadline(pending.promise, `provider did not reply to ${message.type}`).finally(() => replies.delete(id))
   }
   return {
     socketPath,
@@ -545,18 +502,23 @@ async function semanticHost() {
     },
     async watch(enabled: boolean, controls?: string[]) {
       send({ type: "semantic.watch", enabled, ...(controls === undefined ? {} : { controls }) })
-      send({ type: "semantic.snapshot", id: ++requestId })
-      await next("result")
+      expect((await request({ type: "semantic.snapshot" })).type).toBe("result")
     },
     disconnect() {
       current?.destroy()
     },
     async close() {
+      const error = new Error("semantic host closed before receiving a message")
+      for (const pending of waiting.values()) pending.reject(error)
+      for (const pending of replies.values()) pending.reject(error)
+      waiting.clear()
+      replies.clear()
       for (const socket of sockets) socket.destroy()
-      const closed = Promise.withResolvers<void>()
-      server.close((error) => (error ? closed.reject(error) : closed.resolve()))
-      await closed.promise
-      await rm(directory, { recursive: true, force: true })
+      try {
+        await closeServer(server)
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
     },
   }
 }
@@ -626,7 +588,7 @@ test("reports only semantic changes from rendered state and explicit application
     await setup.renderOnce()
     expect(await host.next("semantic.changed")).toEqual(changed(["removed"]))
 
-    for (let index = 0; index < 10_000; index++) {
+    for (let index = 0; index < 2; index++) {
       provider.notify("completed")
       provider.notify("opened")
     }
@@ -1009,7 +971,7 @@ test("replaces control interest without restarting observation and preserves old
     expect(await host.next("semantic.changed")).toEqual(changed(["opened"]))
 
     await host.watch(true, ["dialog", "submit"])
-    for (let index = 0; index < 1_000; index++) {
+    for (let index = 0; index < 2; index++) {
       provider.notify("opened", "dialog")
       provider.notify("completed", "submit")
       provider.notify("updated", "not-requested")

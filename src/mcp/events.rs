@@ -291,6 +291,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscription_handles_are_isolated_between_servers() {
+        let first = Terma::default();
+        let second = Terma::default();
+        let (first_reader, _first_writer) = tokio::net::UnixStream::pair().unwrap();
+        let (second_reader, mut second_writer) = tokio::net::UnixStream::pair().unwrap();
+        let id = register(&first.events, first_reader);
+        register(&second.events, second_reader);
+
+        first
+            .unsubscribe_events(Parameters(UnsubscribeRequest {
+                subscription: id.clone(),
+            }))
+            .await
+            .unwrap();
+        assert!(first.events.next(request(&id)).await.is_err());
+        second_writer
+            .write_all(b"{\"seq\":1,\"kind\":\"closed\"}\n")
+            .await
+            .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(1), second.events.next(request(&id)))
+            .await
+            .unwrap()
+            .unwrap()
+            .event
+            .unwrap();
+        assert_eq!(event.kind, EventKind::Closed);
+        assert!(second.events.next(request(&id)).await.is_err());
+        assert_eq!(first.events.capacity.available_permits(), MAX_SUBSCRIPTIONS);
+        assert_eq!(
+            second.events.capacity.available_permits(),
+            MAX_SUBSCRIPTIONS
+        );
+    }
+
+    #[tokio::test]
     async fn cancelled_reads_resume_partial_events_and_unsubscribe_releases_the_stream() {
         let events = EventSubscriptions::default();
         let (reader, mut writer) = tokio::net::UnixStream::pair().unwrap();

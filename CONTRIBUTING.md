@@ -34,6 +34,7 @@ Connection handles, stream delivery, cancellation, and background task managemen
 
 Run `zig version` before the first Rust build. The pinned Ghostty core requires **0.15.2**, not the latest Zig release.
 If another version appears, put the directory containing Zig 0.15.2 first on `PATH` in your build shell.
+The CLI integration tests use `python3` to start a detached process on Linux and macOS.
 
 Run commands from the repository root. Select the affected module or test while working:
 
@@ -48,6 +49,10 @@ bun run --cwd packages/opentui test
 
 The TypeScript client test command builds the local Rust binary first. Both TypeScript packages also provide a `typecheck` script.
 Use the full checks in [AGENTS.md](AGENTS.md) before finishing code changes; this list does not replace them.
+
+Pull requests and branch pushes run Rust and TypeScript tests and install packed consumers with npm 11 and 12.
+Pull requests and non-default branches use the debug binary.
+Default-branch pushes, tags, and manual CI runs use a release build and also check Cargo packaging and the OpenTUI publish dry run.
 
 ## Issues and pull requests
 

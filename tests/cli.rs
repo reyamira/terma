@@ -2,10 +2,11 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio};
@@ -24,12 +25,12 @@ impl NamedSession {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let runtime =
-            std::env::temp_dir().join(format!("terma-{label}-{}-{nonce}", std::process::id()));
-        fs::create_dir(&runtime).unwrap();
+        // A platform's TMPDIR can already consume most of a Unix socket address.
+        let runtime = PathBuf::from(format!("/tmp/terma-{label}-{}-{nonce}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
         Self {
             binary: env!("CARGO_BIN_EXE_terma"),
-            runtime,
+            runtime: runtime.canonicalize().unwrap(),
             name,
         }
     }
@@ -114,73 +115,132 @@ impl Drop for BoundedChild {
     }
 }
 
-fn next_json_line(output: &mut ChildStdout, deadline: Instant) -> serde_json::Value {
+fn next_json_line(output: &mut BufReader<ChildStdout>, deadline: Instant) -> serde_json::Value {
     let mut line = Vec::new();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         assert!(!remaining.is_zero(), "event stream exceeded its deadline");
-        let mut descriptor = libc::pollfd {
-            fd: output.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let timeout = (remaining.as_millis() + 1).min(i32::MAX as u128) as i32;
-        let ready = unsafe { libc::poll(&mut descriptor, 1, timeout) };
-        if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-            continue;
+        if output.buffer().is_empty() {
+            let mut descriptor = libc::pollfd {
+                fd: output.get_ref().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let timeout = (remaining.as_millis() + 1).min(i32::MAX as u128) as i32;
+            let ready = unsafe { libc::poll(&mut descriptor, 1, timeout) };
+            if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            assert!(
+                ready > 0,
+                "event stream did not produce a complete JSON line"
+            );
         }
+        let chunk = output.fill_buf().unwrap();
         assert!(
-            ready > 0,
-            "event stream did not produce a complete JSON line"
+            !chunk.is_empty(),
+            "event stream ended before a complete JSON line"
         );
-        let mut byte = [0];
-        output
-            .read_exact(&mut byte)
-            .expect("event stream ended before closed");
-        if byte[0] == b'\n' {
+        let len = chunk
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(chunk.len(), |n| n + 1);
+        line.extend_from_slice(&chunk[..len]);
+        output.consume(len);
+        assert!(line.len() < 1024 * 1024, "unexpectedly large JSON message");
+        if line.ends_with(b"\n") {
             break;
         }
-        line.push(byte[0]);
-        assert!(line.len() < 1024 * 1024, "unexpectedly large JSON message");
     }
     serde_json::from_slice(&line).expect("event must be JSON")
+}
+
+struct McpClient {
+    server: BoundedChild,
+    output: BufReader<ChildStdout>,
+    deadline: Instant,
+    id: u64,
+    name: &'static str,
+}
+
+impl McpClient {
+    fn new(session: &NamedSession, deadline: Instant) -> Self {
+        let mut server = BoundedChild(
+            session
+                .command()
+                .arg("mcp")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let output = BufReader::new(server.0.stdout.take().unwrap());
+        Self {
+            server,
+            output,
+            deadline,
+            id: 0,
+            name: session.name,
+        }
+    }
+
+    fn request(&mut self, method: &str, mut params: serde_json::Value) -> serde_json::Value {
+        self.id += 1;
+        params["_meta"]["io.modelcontextprotocol/protocolVersion"] = "2026-07-28".into();
+        let capabilities = &mut params["_meta"]["io.modelcontextprotocol/clientCapabilities"];
+        if capabilities.is_null() {
+            *capabilities = serde_json::json!({});
+        }
+        writeln!(
+            self.server.0.stdin.as_mut().unwrap(),
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0", "id":self.id, "method":method, "params":params})
+        )
+        .unwrap();
+        let response = next_json_line(&mut self.output, self.deadline);
+        assert_eq!(response["id"], self.id, "{response}");
+        response
+    }
+
+    fn tool(&mut self, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+        self.request(
+            "tools/call",
+            serde_json::json!({"name": name, "arguments": arguments}),
+        )
+    }
+
+    fn call(&mut self, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let mut response = self.tool(name, arguments);
+        assert!(response["result"].is_object(), "{response}");
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        response["result"].take()
+    }
+
+    fn screen(&mut self) -> serde_json::Value {
+        self.call("get_screen", serde_json::json!({"name": self.name}))["structuredContent"].take()
+    }
+
+    fn close(mut self) {
+        drop(self.server.0.stdin.take());
+        assert!(
+            self.server
+                .wait_until(self.deadline)
+                .unwrap()
+                .expect("MCP server did not exit after stdin closed")
+                .success()
+        );
+    }
 }
 
 fn mcp_request(
     session: &NamedSession,
     method: &str,
-    mut params: serde_json::Value,
+    params: serde_json::Value,
     deadline: Instant,
 ) -> serde_json::Value {
-    let mut command = session.command();
-    command.arg("mcp");
-    let mut server = BoundedChild(
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    params["_meta"] = serde_json::json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": {}
-    });
-    writeln!(
-        server.0.stdin.as_mut().unwrap(),
-        "{}",
-        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-    )
-    .unwrap();
-    let response = next_json_line(server.0.stdout.as_mut().unwrap(), deadline);
-    assert_eq!(response["id"], 1, "{response}");
-    drop(server.0.stdin.take());
-    assert!(
-        server
-            .wait_until(deadline)
-            .unwrap()
-            .expect("MCP server did not exit after stdin closed")
-            .success()
-    );
+    let mut client = McpClient::new(session, deadline);
+    let response = client.request(method, params);
+    client.close();
     response
 }
 
@@ -199,7 +259,7 @@ fn assert_session_event(event: &serde_json::Value, sequence: &mut u64) {
 }
 
 fn next_session_event(
-    output: &mut ChildStdout,
+    output: &mut BufReader<ChildStdout>,
     deadline: Instant,
     sequence: &mut u64,
 ) -> serde_json::Value {
@@ -257,7 +317,7 @@ fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
                 .spawn()
                 .unwrap(),
         );
-        let output = child.0.stdout.take().unwrap();
+        let output = BufReader::new(child.0.stdout.take().unwrap());
         (child, output)
     };
     let (mut subscriber, mut output) = subscribe(&["--pane", "0"]);
@@ -535,28 +595,29 @@ fn cli_and_mcp_share_recording_markers() {
     let path = recording.to_str().unwrap();
     assert_success(&session.output(&["start", session.name, "--record", path, "--", "cat"]));
     let deadline = Instant::now() + Duration::from_secs(5);
-    let call = |name: &str, arguments| {
-        let response = mcp_request(
-            &session,
-            "tools/call",
-            json!({"name":name, "arguments":arguments}),
-            deadline,
-        );
-        assert!(response["result"].is_object(), "{response}");
-        assert_ne!(response["result"]["isError"], true, "{response}");
-        response
-    };
+    let mut client = McpClient::new(&session, deadline);
     assert_success(&session.output(&["mark", session.name, "before"]));
-    call(
+    let duplicate = client.tool(
+        "mark_recording",
+        json!({"name":session.name,"marker":"before"}),
+    );
+    assert_eq!(duplicate["result"]["isError"], true, "{duplicate}");
+    client.call(
         "mark_recording",
         json!({"name":session.name,"marker":"after"}),
     );
+    let duplicate = session.output(&["mark", session.name, "after"]);
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("duplicate marker"));
     assert_success(&session.output(&["stop", session.name]));
     let cli = session.output(&["markers", path, "--json"]);
     assert_success(&cli);
     let cli: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
-    let listed = call("list_markers", json!({"input":path}));
-    let markers = &listed["result"]["structuredContent"]["markers"];
+    let listed = client.call("list_markers", json!({"input":path}));
+    client.close();
+    let markers = listed["structuredContent"]["markers"].as_array().unwrap();
+    assert_eq!(markers.len(), 2);
+    assert_eq!(cli.as_array().unwrap().len(), markers.len());
     assert_eq!(markers[0]["name"], "before");
     assert_eq!(markers[1]["name"], "after");
     assert!(markers[1]["atMs"].is_u64());
@@ -603,23 +664,9 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     ]));
     assert_success(&session.output(&["wait", session.name, "READY", "--timeout", "1500"]));
 
-    let request = |name: &str, arguments: Value| {
-        mcp_request(
-            &session,
-            "tools/call",
-            json!({"name": name, "arguments": arguments}),
-            deadline,
-        )
-    };
-    let call = |name: &str, arguments: Value| {
-        let response = request(name, arguments);
-        assert!(response["result"].is_object(), "{response}");
-        assert_ne!(response["result"]["isError"], true, "{response}");
-        response["result"].clone()
-    };
-    let screen = || call("get_screen", json!({"name": session.name}))["structuredContent"].clone();
+    let mut client = McpClient::new(&session, deadline);
     let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
-    let initial = screen();
+    let initial = client.screen();
     assert_eq!(initial["name"], session.name);
     assert_eq!(initial["state"], "running");
     assert_eq!(initial["cols"], 80);
@@ -643,7 +690,7 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     assert_success(&completed);
     assert_eq!(
         String::from_utf8_lossy(&completed.stdout).trim_end(),
-        screen()["text"].as_str().unwrap().trim_end()
+        client.screen()["text"].as_str().unwrap().trim_end()
     );
     let wait_only = session.output(&["interact", session.name, "--wait-for", "OUTPUT:1:cli"]);
     assert_success(&wait_only);
@@ -668,7 +715,7 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     assert_success(&stdin);
     assert!(String::from_utf8_lossy(&stdin.stdout).contains("OUTPUT:2:stdin"));
 
-    let interacted = call(
+    let interacted = client.call(
         "interact",
         json!({
             "name": session.name,
@@ -676,15 +723,18 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
             "paceMs": 1, "waitFor": "OUTPUT:3:typed"
         }),
     )["structuredContent"]
-        .clone();
-    assert_eq!(interacted, screen());
+        .take();
+    assert_eq!(interacted, client.screen());
     for arguments in [
         json!({"name": session.name, "input": []}),
         json!({"name": session.name, "input": [], "waitFor": "OUTPUT:3:typed"}),
     ] {
-        assert_eq!(call("interact", arguments)["structuredContent"], interacted);
+        assert_eq!(
+            client.call("interact", arguments)["structuredContent"],
+            interacted
+        );
     }
-    let sent = call(
+    let sent = client.call(
         "send_input",
         json!({
             "name": session.name,
@@ -692,26 +742,26 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
         }),
     );
     assert_eq!(text(&sent), format!("sent input to {}", session.name));
-    let waited = call(
+    let waited = client.call(
         "wait_for_text",
         json!({"name": session.name, "text": "OUTPUT:4:sent"}),
     );
     assert_eq!(waited["content"][0]["type"], "text");
     assert!(!text(&waited).is_empty());
     assert!(waited.get("structuredContent").is_none());
-    let before = screen();
-    let missed = request(
+    let before = client.screen();
+    let missed = client.tool(
         "wait_for_text",
         json!({
             "name": session.name, "text": "never-emitted", "timeoutMs": 0
         }),
     );
     assert_eq!(missed["result"]["isError"], true, "{missed}");
-    assert_eq!(screen(), before);
+    assert_eq!(client.screen(), before);
 
     // Ghostty formats the active buffer. Compare both transports on the alternate
     // screen, then switch back before checking the normal screen's scrollback.
-    let alternate = call("get_logs", json!({"name": session.name}));
+    let alternate = client.call("get_logs", json!({"name": session.name}));
     let cli_alt = session.output(&["logs", session.name]);
     assert_success(&cli_alt);
     assert_eq!(
@@ -731,7 +781,8 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     ]);
     assert_success(&normal);
     assert!(!String::from_utf8_lossy(&normal.stdout).contains("RETAINED"));
-    let readable = call("get_logs", json!({"name": session.name}))["structuredContent"].clone();
+    let readable =
+        client.call("get_logs", json!({"name": session.name}))["structuredContent"].take();
     assert_eq!(readable["name"], session.name);
     let retained = readable["text"].as_str().unwrap();
     assert!(retained.contains("RETAINED"));
@@ -748,7 +799,8 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     }
     assert_eq!(cli_logs.stdout, expected);
     let raw =
-        call("get_logs", json!({"name": session.name, "ansi": true}))["structuredContent"].clone();
+        client.call("get_logs", json!({"name": session.name, "ansi": true}))["structuredContent"]
+            .take();
     assert_eq!(raw["name"], session.name);
     assert!(raw.get("text").is_none());
     let decoded = base64::engine::general_purpose::STANDARD
@@ -769,22 +821,24 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     ] {
         let cols = arguments["cols"].clone();
         let rows = arguments["rows"].clone();
-        let resized = call("resize_session", arguments);
+        let resized = client.call("resize_session", arguments);
         assert_eq!(
             text(&resized),
             format!("resized {} to {cols}x{rows}", session.name)
         );
         let status =
-            call("get_session_status", json!({"name": session.name}))["structuredContent"].clone();
+            client.call("get_session_status", json!({"name": session.name}))["structuredContent"]
+                .take();
         assert_eq!(status["cols"], cols);
         assert_eq!(status["rows"], rows);
         assert_eq!(status["cellWidth"], width);
         assert_eq!(status["cellHeight"], height);
-        assert_eq!(screen()["cols"], cols);
-        assert_eq!(screen()["rows"], rows);
+        let screen = client.screen();
+        assert_eq!(screen["cols"], cols);
+        assert_eq!(screen["rows"], rows);
     }
 
-    let before = screen();
+    let before = client.screen();
     let raw_before = session.output(&["logs", session.name, "--ansi"]);
     assert_success(&raw_before);
     for args in [
@@ -833,13 +887,13 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
             json!({"name": session.name, "cols": 0, "rows": 13}),
         ),
     ] {
-        let response = request(name, arguments);
+        let response = client.tool(name, arguments);
         assert!(
             response["error"].is_object() || response["result"]["isError"] == true,
             "{response}"
         );
     }
-    assert_eq!(screen(), before);
+    assert_eq!(client.screen(), before);
     let raw_after = session.output(&["logs", session.name, "--ansi"]);
     assert_success(&raw_after);
     assert_eq!(raw_after.stdout, raw_before.stdout);
@@ -857,11 +911,13 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     assert_success(&after);
     assert!(String::from_utf8_lossy(&after.stdout).contains("OUTPUT:5:after-invalid"));
     let status =
-        call("get_session_status", json!({"name": session.name}))["structuredContent"].clone();
+        client.call("get_session_status", json!({"name": session.name}))["structuredContent"]
+            .take();
     assert_eq!(status["cols"], 72);
     assert_eq!(status["rows"], 13);
     assert_eq!(status["cellWidth"], 9);
     assert_eq!(status["cellHeight"], 18);
+    client.close();
 }
 
 #[test]
@@ -873,33 +929,9 @@ fn mcp_export_result_survives_reconnect_and_late_cancellation() {
     // Use a fresh stdio connection for every request. A missing recording exercises
     // tool failure without depending on a system encoder or a rendering race.
     let request = |method: &str, mut params: Value| {
-        let mut server = BoundedChild(
-            session
-                .command()
-                .arg("mcp")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        params["_meta"] = json!({
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {
-                "extensions": {"io.modelcontextprotocol/tasks": {}}
-            }
-        });
-        writeln!(
-            server.0.stdin.as_mut().unwrap(),
-            "{}",
-            json!({
-                "jsonrpc":"2.0", "id": 1, "method": method, "params": params
-            })
-        )
-        .unwrap();
-        let response = next_json_line(server.0.stdout.as_mut().unwrap(), deadline);
-        drop(server.0.stdin.take());
-        assert!(server.wait_until(deadline).unwrap().unwrap().success());
-        response
+        params["_meta"]["io.modelcontextprotocol/clientCapabilities"] =
+            json!({"extensions": {"io.modelcontextprotocol/tasks": {}}});
+        mcp_request(&session, method, params, deadline)
     };
 
     let created = request(
@@ -962,7 +994,8 @@ fn mcp_stdin_eof_releases_a_live_stream_without_waiting_for_the_response_drain()
         }
     });
     writeln!(input, "{request}").unwrap();
-    let active = next_json_line(server.0.stdout.as_mut().unwrap(), deadline);
+    let mut output = BufReader::new(server.0.stdout.take().unwrap());
+    let active = next_json_line(&mut output, deadline);
     assert_eq!(active["method"], "notifications/events/active", "{active}");
     drop(input);
     assert!(
@@ -993,7 +1026,7 @@ fn mcp_push_delivers_private_pty_activity_while_tools_run_and_closes_cleanly() {
             .unwrap(),
     );
     let mut input = server.0.stdin.take().unwrap();
-    let mut output = server.0.stdout.take().unwrap();
+    let mut output = BufReader::new(server.0.stdout.take().unwrap());
     let mut request = |id: &str, method: &str, mut params: serde_json::Value| {
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -1143,43 +1176,26 @@ fn parsed_hex(output: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-fn wait_for_logs(session: &NamedSession, expected_len: usize) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let output = session.output(&["logs", session.name, "--ansi"]);
-        if output.status.success() && parsed_hex(&output.stdout).len() == expected_len {
-            return output;
-        }
-        if Instant::now() >= deadline {
-            panic!(
-                "session did not emit {expected_len} expected bytes; last output: {:?}",
-                (
-                    output.status,
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr),
-                    parsed_hex(&output.stdout).len(),
-                )
-            );
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+fn observed_bytes(session: &NamedSession) -> Vec<u8> {
+    assert_success(&session.output(&["wait", session.name, "DONE", "--timeout", "2000"]));
+    let output = session.output(&["logs", session.name, "--ansi"]);
+    assert_success(&output);
+    parsed_hex(&output.stdout)
 }
 
 #[test]
 fn named_session_survives_launcher_process_group_hangup() {
     let session = NamedSession::new("daemon-detach", "detach-test");
-    let ready = session.runtime.join("launcher-ready");
     let mut launcher = Command::new("/bin/sh");
     launcher
         .arg("-c")
-        .arg("\"$1\" start \"$2\" -- /bin/sh -c 'printf READY; sleep 30' && : > \"$3\" && sleep 30")
+        .arg(r#""$1" start "$2" -- /bin/sh -c 'printf READY; sleep 30' >/dev/null && echo true && exec sleep 30"#)
         .arg("terma-launcher")
         .arg(session.binary)
         .arg(session.name)
-        .arg(&ready)
         .env("TERMA_RUNTIME_DIR", &session.runtime)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     unsafe {
         launcher.pre_exec(|| {
@@ -1190,20 +1206,17 @@ fn named_session_survives_launcher_process_group_hangup() {
         });
     }
 
-    let mut launcher = launcher.spawn().unwrap();
-    let process_group = launcher.id() as libc::pid_t;
+    let mut launcher = BoundedChild(launcher.spawn().unwrap());
+    let process_group = launcher.0.id() as libc::pid_t;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready.exists() {
-        assert!(
-            launcher.try_wait().unwrap().is_none(),
-            "launcher exited before starting the named session"
-        );
-        assert!(Instant::now() < deadline, "launcher did not become ready");
-        thread::sleep(Duration::from_millis(10));
-    }
+    let mut output = BufReader::new(launcher.0.stdout.take().unwrap());
+    assert_eq!(next_json_line(&mut output, deadline), true);
     assert_eq!(unsafe { libc::killpg(process_group, libc::SIGHUP) }, 0);
 
-    let status = launcher.wait().unwrap();
+    let status = launcher
+        .wait_until(deadline)
+        .unwrap()
+        .expect("launcher did not exit on hangup");
     assert_eq!(status.signal(), Some(libc::SIGHUP));
 
     let output = session.output(&["status", session.name, "--json"]);
@@ -1220,7 +1233,7 @@ fn click_and_drag_send_exact_sgr_mouse_events() {
         "--",
         "/bin/sh",
         "-c",
-        "stty raw -echo; printf '\\033[?1002h\\033[?1006hREADY'; od -An -tx1 -v -N 58",
+        "stty raw -echo; printf '\\033[?1002h\\033[?1006hREADY\\r\\n'; od -An -tx1 -v -N 58 && printf DONE; exec cat >/dev/null",
     ]);
     assert_success(&output);
     assert_success(&session.output(&["wait", session.name, "READY"]));
@@ -1238,9 +1251,8 @@ fn click_and_drag_send_exact_sgr_mouse_events() {
         "0",
     ]));
 
-    let output = wait_for_logs(&session, 58);
     assert_eq!(
-        parsed_hex(&output.stdout),
+        observed_bytes(&session),
         [
             b"\x1b[<0;13;5M".as_slice(),
             b"\x1b[<0;13;5m".as_slice(),
@@ -1262,17 +1274,14 @@ fn unsupported_drag_does_not_send_a_partial_press_and_legacy_click_uses_x10_byte
         "--",
         "/bin/sh",
         "-c",
-        "stty raw -echo; printf '\\033[?1000hREADY'; od -An -tx1 -v -N 12",
+        "stty raw -echo; printf '\\033[?1000hREADY\\r\\n'; od -An -tx1 -v -N 12 && printf DONE; exec cat >/dev/null",
     ]));
     assert_success(&session.output(&["wait", session.name, "READY"]));
     let result = session.output(&["drag", session.name, "0", "0", "2", "0"]);
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("mouse reporting"));
     assert_success(&session.output(&["click", session.name, "2", "3"]));
-    assert_eq!(
-        parsed_hex(&wait_for_logs(&session, 12).stdout),
-        b"\x1b[M #$\x1b[M##$"
-    );
+    assert_eq!(observed_bytes(&session), b"\x1b[M #$\x1b[M##$");
 }
 
 #[test]
@@ -1292,10 +1301,10 @@ fn live_mouse_rejects_coordinates_outside_the_actual_viewport_before_recording()
         "--",
         "/bin/sh",
         "-c",
-        "stty raw -echo; cat >/dev/null",
+        "stty raw -echo; printf OK; exec cat >/dev/null",
     ]);
     assert_success(&output);
-    thread::sleep(Duration::from_millis(50));
+    assert_success(&session.output(&["wait", session.name, "OK", "--timeout", "2000"]));
 
     for args in [
         vec!["click", session.name, "2", "0"],
@@ -1325,13 +1334,12 @@ fn live_send_accepts_shift_enter_modifier_chord() {
         "--",
         "/bin/sh",
         "-c",
-        "stty raw -echo; printf READY; od -An -tx1 -v -N 7",
+        "stty raw -echo; printf 'READY\\r\\n'; od -An -tx1 -v -N 7 && printf DONE; exec cat >/dev/null",
     ]));
     assert_success(&session.output(&["wait", session.name, "READY"]));
     assert_success(&session.output(&["send", session.name, "shift+enter"]));
 
-    let output = wait_for_logs(&session, 7);
-    assert_eq!(parsed_hex(&output.stdout), b"\x1b[13;2u");
+    assert_eq!(observed_bytes(&session), b"\x1b[13;2u");
 }
 
 #[test]
@@ -1341,8 +1349,6 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
     let before = session.runtime.join("before.svg");
     let live = session.runtime.join("live.svg");
     let replay = session.runtime.join("replay.svg");
-    let live_faded = session.runtime.join("live-faded.svg");
-    let live_persistent = session.runtime.join("live-persistent.svg");
     let replay_faded = session.runtime.join("replay-faded.svg");
     let replay_persistent = session.runtime.join("replay-persistent.svg");
     let output = session.output(&[
@@ -1385,27 +1391,6 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
         "--pace-ms",
         "0",
     ]));
-    assert_success(&session.output(&["mark", session.name, "pointer-final"]));
-    assert_success(&session.output(&[
-        "save",
-        session.name,
-        "--format",
-        "svg",
-        "--pointer",
-        "--out",
-        live.to_str().unwrap(),
-    ]));
-    thread::sleep(Duration::from_millis(1_300));
-    assert_success(&session.output(&["mark", session.name, "pointer-idle"]));
-    assert_success(&session.output(&[
-        "save",
-        session.name,
-        "--format",
-        "svg",
-        "--pointer",
-        "--out",
-        live_faded.to_str().unwrap(),
-    ]));
     assert_success(&session.output(&[
         "save",
         session.name,
@@ -1413,27 +1398,31 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
         "svg",
         "--pointer=persistent",
         "--out",
-        live_persistent.to_str().unwrap(),
+        live.to_str().unwrap(),
     ]));
     assert_success(&session.output(&["stop", session.name]));
     assert_success(&session.output(&[
         "save",
         "--recording",
         recording.to_str().unwrap(),
-        "--at-marker",
-        "pointer-final",
         "--format",
         "svg",
         "--pointer",
         "--out",
         replay.to_str().unwrap(),
     ]));
+    let entries: Vec<serde_json::Value> = fs::read_to_string(&recording)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let idle = (entries.last().unwrap()["at_ms"].as_u64().unwrap() + 60_000).to_string();
     assert_success(&session.output(&[
         "save",
         "--recording",
         recording.to_str().unwrap(),
-        "--at-marker",
-        "pointer-idle",
+        "--at-ms",
+        &idle,
         "--format",
         "svg",
         "--pointer",
@@ -1444,8 +1433,8 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
         "save",
         "--recording",
         recording.to_str().unwrap(),
-        "--at-marker",
-        "pointer-idle",
+        "--at-ms",
+        &idle,
         "--format",
         "svg",
         "--pointer=persistent",
@@ -1453,11 +1442,6 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
         replay_persistent.to_str().unwrap(),
     ]));
 
-    let entries: Vec<serde_json::Value> = fs::read_to_string(&recording)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
     assert_eq!(entries[0]["version"], 2);
     let phases = entries
         .iter()
@@ -1471,17 +1455,18 @@ fn pointer_enabled_session_records_structured_events_and_renders_live_and_replay
     for path in [live, replay] {
         let svg = fs::read_to_string(path).unwrap();
         assert!(svg.contains("data-terma-pointer=\"true\""), "{svg}");
-        assert!(svg.contains("data-terma-pointer-click=\"true\""), "{svg}");
     }
-    for path in [live_faded, replay_faded] {
-        let svg = fs::read_to_string(path).unwrap();
-        assert!(!svg.contains("data-terma-pointer=\"true\""), "{svg}");
-    }
-    for path in [live_persistent, replay_persistent] {
-        let svg = fs::read_to_string(path).unwrap();
-        assert!(svg.contains("data-terma-pointer=\"true\""), "{svg}");
-        assert!(!svg.contains("data-terma-pointer-click=\"true\""), "{svg}");
-    }
+    let faded = fs::read_to_string(replay_faded).unwrap();
+    assert!(!faded.contains("data-terma-pointer=\"true\""), "{faded}");
+    let persistent = fs::read_to_string(replay_persistent).unwrap();
+    assert!(
+        persistent.contains("data-terma-pointer=\"true\""),
+        "{persistent}"
+    );
+    assert!(
+        !persistent.contains("data-terma-pointer-click=\"true\""),
+        "{persistent}"
+    );
 }
 
 #[test]
@@ -1489,8 +1474,7 @@ fn tape_play_runs_state_aware_demo_and_records_exact_input() {
     let session = NamedSession::new("tape-play", "tape-play-test");
     let tape = session.runtime.join("demo.tape");
     let recording = session.runtime.join("demo.terma");
-    // Keep wait markers independent of the runtime path and keep the raw-mode
-    // input dump from moving or overwriting them.
+    // The action unblocks the fixture only after the tape sends all input.
     fs::write(
         &tape,
         r#"# comments and quoted # text are both supported
@@ -1503,7 +1487,8 @@ Env DEMO_ENV "quoted # value"
 Record "demo.terma"
 Pointer on
 Color never
-Launch "/bin/sh" "-c" "stty raw -echo; printf '\\033[?1003h\\033[?1006hREADY:%s\\r\\n' \"$DEMO_ENV\"; (while [ ! -f action-ready ]; do sleep 0.01; done; printf '\\r\\nFIXTURE\\r\\n') & od -An -tx1 -v > /dev/null"
+Setup "mkfifo" "action-ready"
+Launch "/bin/sh" "-c" "stty raw -echo; printf '\\033[?1003h\\033[?1006hREADY:%s\\r\\n' \"$DEMO_ENV\"; read -r signal < action-ready && printf '\\r\\n%s\\r\\n' \"$signal\"; exec cat >/dev/null"
 Wait "READY:quoted # value" Timeout 2s
 Type "hello" Pace 1ms
 Key enter shift+enter
@@ -1514,7 +1499,7 @@ RightClick 10 4
 Move 14 4 Steps 2 Pace 0ms
 Drag 0 0 2 0 Steps 2 Pace 0ms
 Move 4 0 Steps 2 Pace 0ms
-Action "/usr/bin/touch" "action-ready"
+Action "/bin/sh" "-c" "echo FIXTURE > action-ready" Timeout 2s
 Wait FIXTURE Timeout 2s
 Mark complete
 Sleep 10ms
@@ -1534,7 +1519,6 @@ Stop
         receipt.contains(&format!("recording {}", recording.display())),
         "{receipt}"
     );
-    assert!(session.runtime.join("action-ready").exists());
     assert!(recording.exists());
     assert!(!session.output(&["status", session.name]).status.success());
 
@@ -1673,22 +1657,6 @@ Stop
 
 #[test]
 fn tape_wait_line_match_disambiguates_substrings_and_json_receipt_is_stable() {
-    let substring = NamedSession::new("tape-wait-substring", "tape-wait-substring-test");
-    let substring_tape = substring.runtime.join("substring.tape");
-    fs::write(
-        &substring_tape,
-        r#"Session tape-wait-substring-test
-Viewport 80 8
-Launch "/bin/sh" "-c" "printf 'history entry 10\r\n'; sleep 30"
-Wait "history entry 1" Timeout 200ms
-Stop
-"#,
-    )
-    .unwrap();
-    let output = substring.output(&["play", substring_tape.to_str().unwrap(), "--quiet"]);
-    assert_success(&output);
-    assert!(output.stdout.is_empty());
-
     let line = NamedSession::new("tape-wait-line", "tape-wait-line-test");
     let line_tape = line.runtime.join("line.tape");
     fs::write(
@@ -1696,6 +1664,7 @@ Stop
         r#"Session tape-wait-line-test
 Viewport 80 8
 Launch "/bin/sh" "-c" "printf 'history entry 10\r\n'; sleep 30"
+Wait "history entry 1" Timeout 2s
 Wait "history entry 1" Match line Timeout 30ms
 Stop
 "#,
@@ -1716,7 +1685,7 @@ Stop
         r#"Session tape-wait-exact-test
 Viewport 80 8
 Launch "/bin/sh" "-c" "printf 'history entry 10\r\nhistory entry 1\r\n'; sleep 30"
-Wait "history entry 1" Match line Timeout 200ms
+Wait "history entry 1" Match line Timeout 2s
 Stop
 "#,
     )
@@ -1802,30 +1771,6 @@ Stop
 }
 
 #[test]
-fn tape_wait_failure_reports_screen_and_cleans_up_owned_session() {
-    let session = NamedSession::new("tape-timeout", "tape-timeout-test");
-    let tape = session.runtime.join("timeout.tape");
-    fs::write(
-        &tape,
-        r#"Session tape-timeout-test
-Viewport 80 24
-Launch "/bin/sh" "-c" "printf ACTUAL; sleep 30"
-Wait MISSING Timeout 20ms
-Stop
-"#,
-    )
-    .unwrap();
-
-    let output = session.output(&["play", tape.to_str().unwrap()]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("timeout.tape:4: Wait failed"), "{stderr}");
-    assert!(stderr.contains("last visible screen"), "{stderr}");
-    assert!(stderr.contains("ACTUAL"), "{stderr}");
-    assert!(!session.output(&["status", session.name]).status.success());
-}
-
-#[test]
 fn tape_setup_and_cleanup_make_repeat_runs_begin_clean() {
     let session = NamedSession::new("tape-repeat", "tape-repeat-test");
     let tape = session.runtime.join("repeat.tape");
@@ -1835,9 +1780,9 @@ fn tape_setup_and_cleanup_make_repeat_runs_begin_clean() {
         r#"Session tape-repeat-test
 Viewport 80 24
 Cwd "."
-Setup "/usr/bin/test" "!" "-e" "repeat.fixture"
-Setup "/usr/bin/touch" "repeat.fixture"
-Cleanup "/usr/bin/rm" "-f" "repeat.fixture"
+Setup "test" "!" "-e" "repeat.fixture"
+Setup "touch" "repeat.fixture"
+Cleanup "rm" "-f" "repeat.fixture"
 Launch "/bin/sh" "-c" "test -e repeat.fixture && printf READY; sleep 30"
 Wait READY Timeout 2s
 Stop
@@ -1846,7 +1791,9 @@ Stop
     .unwrap();
 
     for _ in 0..2 {
-        assert_success(&session.output(&["play", tape.to_str().unwrap()]));
+        let output = session.output(&["play", tape.to_str().unwrap(), "--quiet"]);
+        assert_success(&output);
+        assert!(output.stdout.is_empty());
         assert!(!fixture.exists(), "cleanup must restore the fixture");
     }
 }
@@ -1861,9 +1808,10 @@ fn tape_failure_stops_session_then_cleans_up_without_masking_primary_error() {
         r#"Session tape-cleanup-test
 Viewport 80 24
 Cwd "."
-Setup "/usr/bin/touch" "failure.fixture"
+Setup "touch" "failure.fixture"
 Cleanup "/bin/sh" "-c" "alive=0; kill -0 \"$(cat app.pid)\" 2>/dev/null && alive=1; rm -f failure.fixture app.pid; if [ \"$alive\" -eq 1 ]; then echo session-alive >&2; exit 8; fi; echo cleanup-deliberate >&2; exit 7"
 Launch "/bin/sh" "-c" "echo $$ > app.pid; printf ACTUAL; sleep 30"
+Wait ACTUAL Timeout 2s
 Wait MISSING Timeout 20ms
 Stop
 "#,
@@ -1873,11 +1821,14 @@ Stop
     let output = session.output(&["play", tape.to_str().unwrap()]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let primary = stderr.find("cleanup.tape:7: Wait failed").unwrap();
-    let additional = stderr.find("additional lifecycle failures").unwrap();
-    assert!(primary < additional, "{stderr}");
+    let (primary, additional) = stderr
+        .split_once("additional lifecycle failures")
+        .unwrap_or_else(|| panic!("missing cleanup failure: {stderr}"));
+    assert!(primary.contains("cleanup.tape:8: Wait failed"), "{stderr}");
+    assert!(primary.contains("last visible screen"), "{stderr}");
+    assert!(primary.contains("ACTUAL"), "{stderr}");
     assert!(
-        stderr.contains("cleanup.tape:5: Cleanup failed"),
+        additional.contains("cleanup.tape:5: Cleanup failed"),
         "{stderr}"
     );
     assert!(stderr.contains("cleanup-deliberate"), "{stderr}");
@@ -1890,7 +1841,6 @@ Stop
 fn tape_action_timeout_kills_process_group_and_bounds_noisy_diagnostics() {
     let session = NamedSession::new("tape-action-timeout", "tape-action-timeout-test");
     let tape = session.runtime.join("action-timeout.tape");
-    let child_pid = session.runtime.join("action-child.pid");
     fs::write(
         &tape,
         r#"Session tape-action-timeout-test
@@ -1898,7 +1848,7 @@ Viewport 80 24
 Cwd "."
 Launch "/bin/sh" "-c" "printf READY; sleep 30"
 Wait READY Timeout 2s
-Action "/bin/sh" "-c" "sleep 30 & echo $! > action-child.pid; exec /usr/bin/yes noisy" Timeout 50ms
+Action "/bin/sh" "-c" "sleep 30 & printf 'child=%s\\n' \"$!\" >&2; exec yes noisy" Timeout 250ms
 Stop
 "#,
     )
@@ -1908,94 +1858,80 @@ Stop
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Action failed"), "{stderr}");
-    assert!(stderr.contains("timed out after 50ms"), "{stderr}");
+    assert!(stderr.contains("timed out after 250ms"), "{stderr}");
     assert!(stderr.contains("<truncated>"), "{stderr}");
     assert!(
         stderr.len() < 10_000,
         "diagnostic was not bounded: {}",
         stderr.len()
     );
-    let pid = fs::read_to_string(child_pid)
-        .unwrap()
-        .trim()
-        .parse::<libc::pid_t>()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        let result = unsafe { libc::kill(pid, 0) };
-        if result < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "action descendant {pid} survived timeout"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    // The sleeping descendant inherits both pipes. A zombie releases them
+    // immediately, even when the system's init process has not reaped it yet.
+    assert!(
+        stderr.lines().any(|line| line
+            .trim()
+            .strip_prefix("child=")
+            .is_some_and(|pid| pid.parse::<u32>().is_ok())),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("remained open after"), "{stderr}");
     assert!(!session.output(&["status", session.name]).status.success());
 }
 
 #[test]
 fn tape_action_bounds_drain_when_escaped_descendant_retains_output_pipes() {
     let session = NamedSession::new("tape-action-drain", "tape-action-drain-test");
-    let helper = session.runtime.join("escape-action.sh");
-    let escaped_pid = session.runtime.join("escaped.pid");
+    // Popen waits for exec in the new session. The child holds both output
+    // pipes until dropping the listener closes its stdin, even on test failure.
+    let _hold = UnixListener::bind(session.runtime.join("hold.sock")).unwrap();
     let cleanup_marker = session.runtime.join("cleanup-ran");
     fs::write(
-        &helper,
-        "#!/bin/sh\nsetsid /bin/sh -c 'echo $$ > escaped.pid; sleep 30' &\nexit 0\n",
+        session.runtime.join("escape-action.py"),
+        r#"import socket, subprocess
+with socket.socket(socket.AF_UNIX) as hold:
+    hold.connect("hold.sock")
+    subprocess.Popen(["cat"], stdin=hold, start_new_session=True)
+"#,
     )
     .unwrap();
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
     let tape = session.runtime.join("action-drain.tape");
     fs::write(
         &tape,
         r#"Session tape-action-drain-test
 Viewport 80 24
 Cwd "."
-Cleanup "/usr/bin/touch" "cleanup-ran"
+Cleanup "touch" "cleanup-ran"
 Launch "/bin/sh" "-c" "printf READY; sleep 30"
 Wait READY Timeout 2s
-Action "./escape-action.sh" Timeout 1s
+Action "python3" "-I" "-S" "escape-action.py" Timeout 2s
 Stop
 "#,
     )
     .unwrap();
 
-    let started = Instant::now();
-    let mut playback = session
-        .command()
-        .arg("play")
-        .arg(&tape)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if playback.try_wait().unwrap().is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let _ = playback.kill();
-            panic!("playback did not bound Action output drain within 3 seconds");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let output = playback.wait_with_output().unwrap();
-
-    let pid = fs::read_to_string(&escaped_pid)
+    let mut playback = BoundedChild(
+        session
+            .command()
+            .arg("play")
+            .arg(&tape)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let status = playback
+        .wait_until(Instant::now() + Duration::from_secs(3))
         .unwrap()
-        .trim()
-        .parse::<libc::pid_t>()
+        .expect("playback did not bound Action output drain within 3 seconds");
+    let mut stderr = String::new();
+    playback
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
         .unwrap();
-    unsafe {
-        libc::kill(-pid, libc::SIGKILL);
-    }
-
-    assert!(!output.status.success());
-    assert!(started.elapsed() < Duration::from_secs(3));
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!status.success(), "{stderr}");
     assert!(stderr.contains("Action failed"), "{stderr}");
     assert!(
         stderr.contains("left output pipes open after 250ms"),

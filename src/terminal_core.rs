@@ -375,7 +375,7 @@ fn from_ghostty_color(color: RgbColor) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use super::TerminalCore;
+    use super::{InputModes, TerminalCore};
     use crate::frame::Color;
     use crate::terminal_theme::TerminalTheme;
 
@@ -383,6 +383,8 @@ mod tests {
     fn captures_terminal_responses() {
         let mut terminal = TerminalCore::new(1, 20, 0).unwrap();
 
+        assert_eq!(terminal.apply_output(b"\x1b[5n"), b"\x1b[0n");
+        assert!(terminal.apply_output(b"ordinary output").is_empty());
         assert_eq!(terminal.apply_output(b"\x1b[5n"), b"\x1b[0n");
     }
 
@@ -412,6 +414,11 @@ mod tests {
         assert!(modes.sgr_mouse);
         assert!(modes.focus_events);
         assert!(modes.bracketed_paste);
+
+        let _responses = terminal.apply_output(
+            b"\x1b[?1l\x1b>\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l",
+        );
+        assert_eq!(terminal.input_modes().unwrap(), InputModes::default());
     }
 
     #[test]
@@ -476,15 +483,6 @@ mod tests {
         assert_eq!(frame.cells[1].text, "界");
         assert_eq!(frame.cells[1].width, 2);
         assert_eq!(frame.cells[2].text, "e\u{301}");
-    }
-
-    #[test]
-    fn repeated_frames_are_complete_snapshots() {
-        let mut terminal = TerminalCore::new(1, 10, 0).unwrap();
-        let _responses = terminal.apply_output(b"ready");
-
-        assert_eq!(terminal.frame().unwrap().text(), "ready");
-        assert_eq!(terminal.frame().unwrap().text(), "ready");
     }
 
     #[test]

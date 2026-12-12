@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -164,6 +164,7 @@ pub struct Writer {
     file: fs::File,
     started: Instant,
     version: u8,
+    marker_names: HashSet<String>,
     poisoned: bool,
 }
 
@@ -255,6 +256,7 @@ impl Writer {
             file,
             started,
             version,
+            marker_names: HashSet::new(),
             poisoned: false,
         })
     }
@@ -298,6 +300,9 @@ impl Writer {
     pub fn marker(&mut self, name: &str) -> Result<()> {
         if name.is_empty() {
             bail!("marker name must not be empty");
+        }
+        if self.marker_names.contains(name) {
+            bail!("duplicate marker {name:?}");
         }
         self.write(Entry::Marker {
             at_ms: self.started.elapsed().as_millis() as u64,
@@ -351,6 +356,9 @@ impl Writer {
                 return Err(error).context("recording append failed and could not be rolled back");
             }
             return Err(error);
+        }
+        if let Entry::Marker { name, .. } = entry {
+            self.marker_names.insert(name);
         }
         Ok(())
     }
@@ -537,14 +545,16 @@ pub fn shot_at(path: &Path, at_ms: Option<u64>, marker: Option<&str>) -> Result<
     let recording = read(path)?;
     let at_ms = match (at_ms, marker) {
         (Some(_), Some(_)) => bail!("use --at-ms or --at-marker, not both"),
-        (Some(at_ms), None) => at_ms,
-        (None, Some(marker)) => *marker_times(&recording.events)?
-            .get(marker)
-            .with_context(|| format!("recording does not contain marker {marker:?}"))?,
-        (None, None) => u64::MAX,
+        (Some(at_ms), None) => Some(at_ms),
+        (None, Some(marker)) => Some(
+            *marker_times(&recording.events)?
+                .get(marker)
+                .with_context(|| format!("recording does not contain marker {marker:?}"))?,
+        ),
+        (None, None) => None,
     };
     let mut ansi = Vec::new();
-    let replay = replay(&recording, Some(at_ms), |_, _, bytes, _| {
+    let replay = replay(&recording, at_ms, |_, _, bytes, _| {
         ansi.extend_from_slice(bytes);
         Ok(())
     })?;
@@ -1279,6 +1289,23 @@ fn format_timecode(elapsed_ms: u64) -> String {
 mod tests {
     use super::*;
 
+    struct TestDirectory(PathBuf);
+
+    impl TestDirectory {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("terma-recording-test-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn frame(text: &str) -> Frame {
         Frame {
             version: 1,
@@ -1581,8 +1608,8 @@ mod tests {
 
     #[test]
     fn preserves_input_origin_and_binary_output() {
-        let temp =
-            std::env::temp_dir().join(format!("terma-recording-test-{}", std::process::id()));
+        let directory = TestDirectory::new();
+        let temp = directory.0.join("binary.terma");
         let mut writer = Writer::new(&temp, Instant::now(), 2, 1, 9, 18).unwrap();
         writer.output(1, &[0, 255, b'A']).unwrap();
         writer.input(InputOrigin::Host, b"reply").unwrap();
@@ -1590,7 +1617,6 @@ mod tests {
         drop(writer);
 
         let recording = read(&temp).unwrap();
-        let _ = fs::remove_file(temp);
         assert!(matches!(
             &recording.events[0],
             Entry::Output { at_ms: 1, bytes } if bytes == &[0, 255, b'A']
@@ -1607,7 +1633,8 @@ mod tests {
 
     #[test]
     fn default_writer_remains_version_one_byte_for_byte() {
-        let temp = std::env::temp_dir().join(format!("terma-recording-v1-{}", std::process::id()));
+        let directory = TestDirectory::new();
+        let temp = directory.0.join("v1.terma");
         let mut writer = Writer::new(&temp, Instant::now(), 2, 1, 9, 18).unwrap();
         writer.output(1, b"A").unwrap();
         drop(writer);
@@ -1616,12 +1643,12 @@ mod tests {
             fs::read_to_string(&temp).unwrap(),
             "{\"type\":\"header\",\"version\":1,\"cols\":2,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n{\"type\":\"output\",\"at_ms\":1,\"bytes\":[65]}\n"
         );
-        let _ = fs::remove_file(temp);
     }
 
     #[test]
     fn pointer_writer_uses_version_two_and_round_trips_structured_phases() {
-        let temp = std::env::temp_dir().join(format!("terma-recording-v2-{}", std::process::id()));
+        let directory = TestDirectory::new();
+        let temp = directory.0.join("v2.terma");
         let mut writer = Writer::new_with_pointer(&temp, Instant::now(), 20, 10, 9, 18).unwrap();
         writer.pointer(2, 3, PointerPhase::Press).unwrap();
         writer.pointer(4, 5, PointerPhase::Move).unwrap();
@@ -1631,7 +1658,6 @@ mod tests {
         assert!(!fs::read_to_string(&temp).unwrap().contains("\"button\""));
 
         let recording = read(&temp).unwrap();
-        let _ = fs::remove_file(temp);
         assert_eq!(recording.version, POINTER_FORMAT_VERSION);
         assert!(matches!(
             recording.events.as_slice(),
@@ -1660,10 +1686,8 @@ mod tests {
 
     #[test]
     fn secondary_pointer_events_retain_button_evidence() {
-        let temp = std::env::temp_dir().join(format!(
-            "terma-recording-secondary-v2-{}",
-            std::process::id()
-        ));
+        let directory = TestDirectory::new();
+        let temp = directory.0.join("secondary.terma");
         let mut writer = Writer::new_with_pointer(&temp, Instant::now(), 20, 10, 9, 18).unwrap();
         writer
             .pointer_with_button(6, 7, PointerPhase::Press, PointerButton::Secondary)
@@ -1676,7 +1700,6 @@ mod tests {
         let text = fs::read_to_string(&temp).unwrap();
         assert_eq!(text.matches("\"button\":\"secondary\"").count(), 2);
         let recording = read(&temp).unwrap();
-        let _ = fs::remove_file(temp);
         assert!(matches!(
             recording.events.as_slice(),
             [
@@ -1696,10 +1719,8 @@ mod tests {
 
     #[test]
     fn version_one_rejects_pointer_events_and_unknown_versions_are_clear() {
-        let temp = std::env::temp_dir().join(format!(
-            "terma-recording-invalid-version-{}",
-            std::process::id()
-        ));
+        let directory = TestDirectory::new();
+        let temp = directory.0.join("invalid-version.terma");
         fs::write(
             &temp,
             "{\"type\":\"header\",\"version\":1,\"cols\":2,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n{\"type\":\"pointer\",\"at_ms\":0,\"x\":0,\"y\":0,\"phase\":\"press\"}\n",
@@ -1718,7 +1739,6 @@ mod tests {
             read(&temp).err().unwrap().to_string(),
             "unsupported recording version 3"
         );
-        let _ = fs::remove_file(temp);
     }
 
     #[test]
@@ -1748,21 +1768,32 @@ mod tests {
                     at_ms: 1000,
                     name: "later".to_owned(),
                 },
+                Entry::Marker {
+                    at_ms: 2000,
+                    name: "idle".to_owned(),
+                },
             ],
         };
 
-        let replay = replay(&recording, Some(1000), |_, _, _, _| Ok(())).unwrap();
-        let pointer = replay.pointer.unwrap();
-        assert_eq!((pointer.x, pointer.y), (4, 5));
-        assert_eq!(pointer.age_ms, 980);
-        assert_eq!(pointer.click_age_ms, Some(990));
-        assert!(!pointer.pressed);
+        for (cutoff, age_ms, click_age_ms) in [
+            (Some(20), 0, 10),
+            (Some(1000), 980, 990),
+            (Some(2000), 1980, 1990),
+            (None, 1980, 1990),
+        ] {
+            let replay = replay(&recording, cutoff, |_, _, _, _| Ok(())).unwrap();
+            let pointer = replay.pointer.unwrap();
+            assert_eq!((pointer.x, pointer.y), (4, 5));
+            assert_eq!(pointer.age_ms, age_ms);
+            assert_eq!(pointer.click_age_ms, Some(click_age_ms));
+            assert!(!pointer.pressed);
+        }
     }
 
     #[test]
     fn single_shots_match_incremental_frames_across_cutoffs_and_resizes() {
-        let path =
-            std::env::temp_dir().join(format!("terma-final-shot-{}.terma", std::process::id()));
+        let directory = TestDirectory::new();
+        let path = directory.0.join("final-shot.terma");
         for version in [FORMAT_VERSION, POINTER_FORMAT_VERSION] {
             let mut entries = vec![
                 Entry::Header {
@@ -1874,7 +1905,26 @@ mod tests {
                 shot_at(&path, None, Some("end")).unwrap().frame,
                 shot_at(&path, None, None).unwrap().frame
             );
+            let final_at_ms = if version == POINTER_FORMAT_VERSION {
+                45
+            } else {
+                40
+            };
+            assert_eq!(
+                shot_at(&path, None, None).unwrap().pointer,
+                shot_at(&path, Some(final_at_ms), None).unwrap().pointer
+            );
             if version == POINTER_FORMAT_VERSION {
+                assert_eq!(
+                    shot_at(&path, Some(2000), None).unwrap().pointer,
+                    Some(PointerSnapshot {
+                        x: 3,
+                        y: 2,
+                        age_ms: 1955,
+                        pressed: false,
+                        click_age_ms: Some(1983),
+                    })
+                );
                 let shot = shot_at(&path, Some(18), None).unwrap();
                 let pointer = shot.pointer.unwrap();
                 assert_eq!((pointer.x, pointer.y), (2, 1));
@@ -1888,7 +1938,6 @@ mod tests {
                 assert!(!last.pointer.unwrap().pressed);
             }
         }
-        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2063,12 +2112,11 @@ mod tests {
 
     #[test]
     fn rejects_invalid_geometry_and_repeated_headers() {
-        let invalid =
-            std::env::temp_dir().join(format!("terma-invalid-recording-{}", std::process::id()));
+        let directory = TestDirectory::new();
+        let invalid = directory.0.join("invalid.terma");
         fs::write(&invalid, "{\"type\":\"header\",\"version\":1,\"cols\":0,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n").unwrap();
         assert!(read(&invalid).is_err());
         fs::write(&invalid, "{\"type\":\"header\",\"version\":1,\"cols\":1,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n{\"type\":\"header\",\"version\":1,\"cols\":1,\"rows\":1,\"cell_width\":9,\"cell_height\":18}\n").unwrap();
         assert!(read(&invalid).is_err());
-        let _ = fs::remove_file(invalid);
     }
 }

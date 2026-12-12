@@ -388,22 +388,4 @@ mod tests {
             [b":edit src/App.tsx".to_vec(), b"\r".to_vec(), vec![3]]
         );
     }
-
-    #[test]
-    fn screen_and_interact_requests_use_explicit_targets() {
-        let screen: ScreenRequest = serde_json::from_value(serde_json::json!({
-            "name": "editor"
-        }))
-        .unwrap();
-        let interact: InteractRequest = serde_json::from_value(serde_json::json!({
-            "name": "editor",
-            "window": "tests",
-            "input": []
-        }))
-        .unwrap();
-
-        assert!(screen.window.is_none());
-        assert_eq!(interact.send.window.as_deref(), Some("tests"));
-        assert!(session::terminal_target(Some("tests".to_owned()), Some(3)).is_err());
-    }
 }

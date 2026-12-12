@@ -83,6 +83,28 @@ mod implementation {
             let error = require_absolute(Path::new("runtime")).unwrap_err();
             assert!(error.to_string().contains("must be an absolute path"));
         }
+
+        #[test]
+        fn runtime_path_rejects_regular_files_and_directory_symlinks() {
+            let root = std::env::temp_dir().join(format!("terma-runtime-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            let file = root.join("file");
+            let link = root.join("link");
+            fs::write(&file, b"not a directory").unwrap();
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+
+            let directory_result =
+                require_private_directory(&root, &fs::symlink_metadata(&root).unwrap());
+            let file_result =
+                require_private_directory(&file, &fs::symlink_metadata(&file).unwrap());
+            let link_result =
+                require_private_directory(&link, &fs::symlink_metadata(&link).unwrap());
+            fs::remove_dir_all(root).unwrap();
+
+            directory_result.unwrap();
+            assert!(file_result.is_err());
+            assert!(link_result.is_err());
+        }
     }
 }
 

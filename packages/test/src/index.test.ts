@@ -37,7 +37,7 @@ describe("isolated terminal sessions", () => {
       command: [
         "sh",
         "-c",
-        "printf ready; IFS= read -r line; printf '\\r\\ngot:%s' \"$line\"; sleep 1",
+        "printf ready; IFS= read -r line; printf '\\r\\ngot:%s' \"$line\"; IFS= read -r line",
       ],
       viewport: { cols: 20, rows: 4 },
     })
@@ -115,7 +115,7 @@ describe("isolated terminal sessions", () => {
 
   test("exposes current screen separately from logs", async () => {
     await using session = await terminal.launch({
-      command: ["sh", "-c", "printf 'one\\r\\ntwo\\r\\nthree\\r\\nfour\\r\\nfive\\r\\n'; sleep 1"],
+      command: ["sh", "-c", "printf 'one\\r\\ntwo\\r\\nthree\\r\\nfour\\r\\nfive\\r\\n'; IFS= read -r line"],
       viewport: { cols: 20, rows: 2 },
     })
 
@@ -127,8 +127,9 @@ describe("isolated terminal sessions", () => {
 
   test("refuses to treat a deadline capture as stable by default", async () => {
     await using session = await terminal.launch({
-      command: ["sh", "-c", "while :; do printf x; sleep 0.01; done"],
+      command: ["sh", "-c", "IFS= read -r line"],
     })
+    // With no output, each capture measures settling from its own start.
 
     await expect(
       session.screen.capture({ settleMs: 1_000, deadlineMs: 50 }),
@@ -143,13 +144,16 @@ describe("isolated terminal sessions", () => {
   })
 
   test("reports a completed command status and exit code", async () => {
-    await using session = await terminal.launch({ command: ["sh", "-c", "exit 7"] })
+    await using session = await terminal.launch({ command: ["sh", "-c", "printf finished; exit 7"] })
     const result = await session.waitForExit({ timeoutMs: 2_000 })
     const status = await session.status()
 
     expect(result).toMatchObject({ reason: "exited", exit: { code: 7 } })
     expect(status.state).toBe("exited")
     expect(status.exit?.code).toBe(7)
+    const capture = await session.screen.capture({ settleMs: 10, deadlineMs: 2_000 })
+    expect(capture.reason).toBe("exited")
+    expect(capture.text).toBe("finished")
   })
 
   test("accepts implemented control chords as typed key strings", async () => {
@@ -157,7 +161,7 @@ describe("isolated terminal sessions", () => {
       command: [
         "sh",
         "-c",
-        "stty -echo -icanon -isig; printf ready; byte=$(dd bs=1 count=1 2>/dev/null | od -An -tu1); printf ' key:%s' \"$byte\"; sleep 1",
+        "stty -echo -icanon -isig; printf ready; byte=$(dd bs=1 count=1 2>/dev/null | od -An -tu1); printf ' key:%s' \"$byte\"; IFS= read -r line",
       ],
     })
 
@@ -173,7 +177,7 @@ describe("isolated terminal sessions", () => {
       env: { TERMA_PARENT_ONLY: "leak" },
     })
     await using session = await isolated.launch({
-      command: ["/bin/sh", "-c", "printf '%s:%s' \"${TERMA_PARENT_ONLY-unset}\" \"$VISIBLE\""],
+      command: ["/bin/sh", "-c", "printf '%s:%s' \"${TERMA_PARENT_ONLY-unset}\" \"$VISIBLE\"; IFS= read -r line"],
       inheritEnv: false,
       env: { VISIBLE: "set" },
     })
@@ -181,61 +185,81 @@ describe("isolated terminal sessions", () => {
     expect(await session.screen.text({ settleMs: 10, deadlineMs: 2_000 })).toBe("unset:set")
   })
 
-  test("waits for regular expressions and client predicates", async () => {
+  test("waits for stateful regular expressions and async client predicates", async () => {
     await using session = await terminal.launch({
-      command: ["sh", "-c", "printf 'saved 12 files'; sleep 1"],
+      command: ["sh", "-c", "stty -echo; printf ready; IFS= read -r line; printf '\\r\\nsaved 12 files'; IFS= read -r line"],
     })
-
-    await session.screen.waitForText(/saved \d+ files/, { timeoutMs: 2_000 })
-    const snapshot = await session.screen.waitUntil((screen) => screen.text.endsWith("files"))
-    expect(snapshot.text).toBe("saved 12 files")
+    await session.screen.waitForText("ready", { timeoutMs: 2_000 })
+    const checked = Promise.withResolvers<void>()
+    const pending = session.screen.waitUntil(async (screen) => {
+      if (screen.text === "ready") {
+        checked.resolve()
+        return false
+      }
+      return screen.text.endsWith("files")
+    }, { timeoutMs: 2_000 })
+    await checked.promise
+    await session.keyboard.press("Enter")
+    const snapshot = await pending
+    expect(snapshot.text).toBe("ready\nsaved 12 files")
+    const pattern = /^ready\nsaved \d+ files$/g
+    pattern.lastIndex = 1
+    await session.screen.waitForText(pattern, { timeoutMs: 0 })
   })
 
   test("records resized sessions and saves their timelines", async () => {
     const directory = await mkdtemp(join(tmpdir(), "terma-recording-test-"))
-    const path = join(directory, "resize.terma")
-    await using session = await terminal.launch({
-      command: ["sh", "-c", "printf ready; sleep 1"],
-      record: true,
-    })
-    await session.screen.waitForText("ready", { timeoutMs: 2_000 })
-    await session.resize({ cols: 100, rows: 32 })
-    await session.saveRecording(path)
+    try {
+      const path = join(directory, "resize.terma")
+      await using session = await terminal.launch({
+        command: ["sh", "-c", "printf ready; IFS= read -r line"],
+        record: true,
+      })
+      await session.screen.waitForText("ready", { timeoutMs: 2_000 })
+      await session.resize({ cols: 100, rows: 32 })
+      await session.saveRecording(path)
 
-    const recording = await readFile(path, "utf8")
-    expect(recording).toContain('"type":"resize"')
+      const recording = await readFile(path, "utf8")
+      expect(recording).toContain('"type":"resize"')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test("writes explicit failure artifacts with snapshot and recording evidence", async () => {
     const directory = await mkdtemp(join(tmpdir(), "terma-artifacts-test-"))
-    await using reporting = await Terma.make({
-      binaryPath,
-      artifacts: { directory, includeTranscript: true, includeRecording: true },
-    })
-    await using session = await reporting.launch({
-      command: ["sh", "-c", "printf evidence; sleep 1"],
-      record: "on-failure",
-      env: { API_TOKEN: "sensitive" },
-    })
-    await session.screen.waitForText("evidence", { timeoutMs: 2_000 })
+    try {
+      await using reporting = await Terma.make({
+        binaryPath,
+        artifacts: { directory, includeTranscript: true, includeRecording: true },
+      })
+      await using session = await reporting.launch({
+        command: ["sh", "-c", "printf evidence; IFS= read -r line"],
+        record: "on-failure",
+        env: { API_TOKEN: "sensitive" },
+      })
+      await session.screen.waitForText("evidence", { timeoutMs: 2_000 })
 
-    const result = await termaMatchers.toHaveScreenText(session, "different")
-    expect(result.pass).toBe(false)
-    expect(await readFile(join(directory, "screen-text", "screen.txt"), "utf8")).toBe("evidence")
-    expect((await readFile(join(directory, "screen-text", "screen.svg"), "utf8")).startsWith("<svg")).toBe(true)
-    expect(await readFile(join(directory, "screen-text", "transcript.ansi"), "utf8")).toContain("evidence")
-    expect(await readFile(join(directory, "screen-text", "recording.terma"), "utf8")).toContain("output")
-    const metadata = await readFile(join(directory, "screen-text", "metadata.json"), "utf8")
-    expect(metadata).toContain('"API_TOKEN": "[redacted]"')
-    expect(metadata).not.toContain("sensitive")
+      const result = await termaMatchers.toHaveScreenText(session, "different")
+      expect(result.pass).toBe(false)
+      expect(await readFile(join(directory, "screen-text", "screen.txt"), "utf8")).toBe("evidence")
+      expect((await readFile(join(directory, "screen-text", "screen.svg"), "utf8")).startsWith("<svg")).toBe(true)
+      expect(await readFile(join(directory, "screen-text", "transcript.ansi"), "utf8")).toContain("evidence")
+      expect(await readFile(join(directory, "screen-text", "recording.terma"), "utf8")).toContain("output")
+      const metadata = await readFile(join(directory, "screen-text", "metadata.json"), "utf8")
+      expect(metadata).toContain('"API_TOKEN": "[redacted]"')
+      expect(metadata).not.toContain("sensitive")
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test("drives an alternate-screen terminal workflow and snapshots its selected view", async () => {
     await using session = await terminal.launch({
       command: [
-        "bash",
+        "sh",
         "-c",
-        "stty -echo -icanon; printf '\\033[?1049h\\033[2J\\033[HMenu\\r\\n> First\\r\\n  Second'; IFS= read -r -n 3 key; printf '\\033[2J\\033[HMenu\\r\\n  First\\r\\n> Second'; IFS= read -r -n 1 key; printf '\\033[2J\\033[HSelected: Second'; sleep 1",
+        "stty -echo -icanon; printf '\\033[?1049h\\033[2J\\033[HMenu\\r\\n> First\\r\\n  Second'; dd bs=1 count=3 >/dev/null 2>&1; printf '\\033[2J\\033[HMenu\\r\\n  First\\r\\n> Second'; dd bs=1 count=1 >/dev/null 2>&1; printf '\\033[2J\\033[HSelected: Second'; IFS= read -r line",
       ],
       viewport: { cols: 24, rows: 5 },
     })

@@ -290,8 +290,8 @@ mod raster_tests {
             )
             .unwrap();
         let original = base.pixmap.data().to_vec();
-        let path =
-            std::env::temp_dir().join(format!("terma-pointer-overlay-{}.png", std::process::id()));
+        let temp = super::tests::TestDirectory::new();
+        let path = temp.0.join("overlay.png");
         renderer
             .render_overlay(
                 &base,
@@ -313,7 +313,6 @@ mod raster_tests {
             resvg::tiny_skia::Pixmap::load_png(&path).unwrap().data(),
             original
         );
-        std::fs::remove_file(path).unwrap();
     }
 }
 
@@ -544,6 +543,23 @@ fn xml(value: &str) -> String {
 mod tests {
     use super::*;
 
+    pub(super) struct TestDirectory(pub(super) std::path::PathBuf);
+
+    impl TestDirectory {
+        pub(super) fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("terma-render-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn pointer_overlay_fades_and_click_feedback_expires() {
         let fresh = PointerOverlay::from_snapshot_with_mode(
@@ -594,6 +610,21 @@ mod tests {
             )
             .is_none()
         );
+
+        let held = PointerOverlay::from_snapshot_with_mode(
+            PointerSnapshot {
+                x: 2,
+                y: 3,
+                age_ms: 60_000,
+                pressed: true,
+                click_age_ms: Some(60_000),
+            },
+            PointerMode::Fading,
+        )
+        .unwrap();
+        assert_eq!(held.opacity, u8::MAX);
+        assert_eq!(held.click, 0);
+        assert!(held.pressed);
     }
 
     #[test]
@@ -679,7 +710,8 @@ mod tests {
 
     #[test]
     fn rejects_png_allocations_above_the_pixel_limit() {
-        let path = std::env::temp_dir().join("terma-oversized-png-test.png");
+        let temp = TestDirectory::new();
+        let path = temp.0.join("oversized.png");
         let error = PngRenderer::new()
             .render(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#,

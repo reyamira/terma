@@ -4920,10 +4920,11 @@ mod implementation {
             let mut child = command.spawn().unwrap();
             let pid = child.id() as libc::pid_t;
 
-            assert_eq!(unsafe { libc::getsid(pid) }, pid);
-
-            child.kill().unwrap();
+            let session_id = unsafe { libc::getsid(pid) };
+            let killed = child.kill();
             child.wait().unwrap();
+            assert_eq!(session_id, pid);
+            killed.unwrap();
         }
 
         #[test]
@@ -5127,6 +5128,12 @@ mod implementation {
 
         #[test]
         fn prune_dry_run_preserves_and_prune_removes_a_trusted_stale_socket() {
+            if let Some(socket) = std::env::var_os("TERMA_STALE_SOCKET_FIXTURE") {
+                let listener = UnixListener::bind(&socket).unwrap();
+                fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+                drop(listener);
+                return;
+            }
             let runtime = std::env::temp_dir().join(format!(
                 "terma-prune-test-{}-{:?}",
                 std::process::id(),
@@ -5134,22 +5141,17 @@ mod implementation {
             ));
             fs::create_dir_all(&runtime).unwrap();
             let socket = runtime.join("stale.sock");
-            let listener = UnixListener::bind(&socket).unwrap();
-            fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-            drop(listener);
-            let deadline = Instant::now() + Duration::from_secs(1);
-            loop {
-                match request(&socket, &Request::Ping) {
-                    Err(error) if stale_socket_error(&error) => break,
-                    Err(_) => {}
-                    Ok(_) => panic!("closed test socket unexpectedly returned a response"),
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "test socket did not become stale"
-                );
-                thread::sleep(Duration::from_millis(1));
-            }
+            // A separate process prevents concurrent PTY forks from inheriting this listener.
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::implementation::tests::prune_dry_run_preserves_and_prune_removes_a_trusted_stale_socket",
+                    "--nocapture",
+                ])
+                .env("TERMA_STALE_SOCKET_FIXTURE", &socket)
+                .status()
+                .unwrap();
+            assert!(status.success());
 
             assert_eq!(
                 prune_in(&runtime, "stale", true).unwrap(),
@@ -5272,6 +5274,7 @@ mod implementation {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn output_readiness_preserves_order_and_leaves_parsing_to_the_pump() {
         let mut session = Session::start(
@@ -5316,6 +5319,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn text_readiness_preserves_exit_and_timeout_errors() {
         let mut exited = Session::start(
@@ -6136,6 +6140,7 @@ mod tests {
                         .unwrap(),
                     )
                     .unwrap();
+                stream.shutdown(std::net::Shutdown::Both).unwrap();
                 listener
             });
             let selector = serde_json::from_value(selector).unwrap();
@@ -6205,13 +6210,12 @@ mod tests {
             &Options {
                 cols: 40,
                 rows: 4,
+                env: std::collections::BTreeMap::from([("PS1".to_owned(), "READY> ".to_owned())]),
                 ..Options::default()
             },
         )
         .unwrap();
 
-        session.wait_for_text("%", Duration::from_secs(2)).unwrap();
-        session.send(b"PS1='READY> '\r").unwrap();
         session
             .wait_for_text("READY>", Duration::from_secs(2))
             .unwrap();
@@ -6229,7 +6233,7 @@ mod tests {
             &[
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "printf ready; IFS= read -r line; printf '\\r\\ngot:%s' \"$line\"; sleep 1"
+                "printf ready; IFS= read -r line; printf '\\r\\ngot:%s' \"$line\"; IFS= read -r line"
                     .to_owned(),
             ],
             None,
@@ -6275,7 +6279,7 @@ mod tests {
                 "sh".to_owned(),
                 "-c".to_owned(),
                 format!(
-                    "if [ -S \"${}\" ]; then printf semantic-ready; else printf semantic-missing; fi; sleep 10",
+                    "if [ -S \"${}\" ]; then printf semantic-ready; else printf semantic-missing; fi; IFS= read -r line",
                     semantic::SOCKET_ENV
                 ),
             ],
@@ -6310,7 +6314,11 @@ mod tests {
         use std::os::unix::net::UnixStream;
 
         let mut session = Session::start(
-            &["sh".to_owned(), "-c".to_owned(), "sleep 10".to_owned()],
+            &[
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "IFS= read -r line".to_owned(),
+            ],
             None,
             None,
             &Options {
@@ -6329,6 +6337,9 @@ mod tests {
         let (connected, ready) = mpsc::channel();
         let application = thread::spawn(move || {
             let mut stream = UnixStream::connect(path).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             stream
                 .write_all(
                     b"{\"type\":\"hello\",\"protocolVersion\":1,\"application\":{\"name\":\"fixture\"},\"capabilities\":[\"semantic.snapshot\"]}\n",
@@ -6351,8 +6362,9 @@ mod tests {
             serde_json::to_writer(stream.get_mut(), &response).unwrap();
             stream.get_mut().write_all(b"\n").unwrap();
             stream.get_mut().flush().unwrap();
+            stream.get_mut().shutdown(std::net::Shutdown::Both).unwrap();
         });
-        ready.recv().unwrap();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
 
         let result = session.semantic_snapshot(Duration::from_secs(2)).unwrap();
 
@@ -6368,17 +6380,19 @@ mod tests {
             &[
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "while :; do printf xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; sleep 0.001; done"
-                    .to_owned(),
+                "printf READY; IFS= read -r line".to_owned(),
             ],
             None,
             None,
             &Options::default(),
         )
         .unwrap();
+        session
+            .wait_for_text("READY", Duration::from_secs(2))
+            .unwrap();
 
         let capture = session
-            .capture(Duration::from_secs(1), Duration::from_millis(50))
+            .capture(Duration::from_secs(1), Duration::ZERO)
             .unwrap();
 
         assert_eq!(capture.reason, CaptureReason::Deadline);
@@ -6415,7 +6429,7 @@ mod tests {
             &[
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "printf '123456789'; sleep 1".to_owned(),
+                "printf '123456789'; IFS= read -r line".to_owned(),
             ],
             None,
             None,
@@ -6465,16 +6479,23 @@ mod tests {
     #[test]
     fn status_retains_canonical_launch_details() {
         let mut session = Session::start(
-            &["/bin/sh".to_owned(), "-c".to_owned(), "sleep 1".to_owned()],
-            Some(Path::new("/tmp")),
+            &[
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "IFS= read -r line".to_owned(),
+            ],
+            Some(&std::env::temp_dir()),
             None,
             &Options::default(),
         )
         .unwrap();
 
         let status = session.status().unwrap();
-        assert_eq!(status.launch.command, ["/bin/sh", "-c", "sleep 1"]);
-        assert_eq!(status.launch.cwd, std::fs::canonicalize("/tmp").unwrap());
+        assert_eq!(status.launch.command, ["sh", "-c", "IFS= read -r line"]);
+        assert_eq!(
+            status.launch.cwd,
+            std::fs::canonicalize(std::env::temp_dir()).unwrap()
+        );
         session.stop().unwrap();
     }
 
@@ -6514,7 +6535,11 @@ mod tests {
             std::process::id()
         ));
         let mut session = Session::start(
-            &["sh".to_owned(), "-c".to_owned(), "sleep 1".to_owned()],
+            &[
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "IFS= read -r line".to_owned(),
+            ],
             None,
             Some(&record),
             &Options::default(),
@@ -6563,7 +6588,7 @@ mod tests {
             &[
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "printf 'one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n'; sleep 1".to_owned(),
+                "printf 'one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n'; IFS= read -r line".to_owned(),
             ],
             None,
             None,
@@ -6623,67 +6648,59 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stopping_after_pty_eof_terminates_still_running_process() {
-        let pid_path = std::env::temp_dir().join(format!(
-            "terma-pty-eof-owner-test-{}.pid",
-            std::process::id()
-        ));
-        let script = format!(
-            "printf '%s' $$ > '{}'; exec >/dev/null 2>&1; sleep 30",
-            pid_path.display()
-        );
         let mut session = Session::start(
-            &["sh".to_owned(), "-c".to_owned(), script],
+            &[
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "exec </dev/null >/dev/null 2>&1; exec sleep 30".to_owned(),
+            ],
             None,
             None,
             &Options::default(),
         )
         .unwrap();
+        let pid = session.child.process_id().unwrap() as libc::pid_t;
         let deadline = Instant::now() + Duration::from_secs(2);
-        let pid = loop {
-            if let Ok(pid) = std::fs::read_to_string(&pid_path) {
-                break pid.parse::<i32>().unwrap();
-            }
-            assert!(Instant::now() < deadline, "child did not write its pid");
-            thread::sleep(Duration::from_millis(10));
-        };
-        thread::sleep(Duration::from_millis(20));
+        while !session.output_closed {
+            assert!(Instant::now() < deadline, "child did not close its PTY");
+            session.wait_for_output(deadline).unwrap();
+            session.pump().unwrap();
+        }
 
         assert_eq!(session.status().unwrap().state, SessionState::Running);
         session.stop().unwrap();
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        let _ = std::fs::remove_file(pid_path);
     }
 
     #[cfg(unix)]
     #[test]
     fn natural_parent_exit_terminates_pty_holding_descendants() {
-        let pid_path = std::env::temp_dir().join(format!(
-            "terma-exited-owner-test-{}.pid",
-            std::process::id()
-        ));
-        let script = format!(
-            "sleep 30 & printf '%s' $! > '{}'; exit 0",
-            pid_path.display()
-        );
+        let sentinel = crate::test_fifo::Fifo::new();
+        let reader = sentinel.reader();
+        let options = Options {
+            env: std::collections::BTreeMap::from([(
+                "SENTINEL".to_owned(),
+                sentinel.path().to_owned(),
+            )]),
+            ..Options::default()
+        };
         let mut session = Session::start(
-            &["sh".to_owned(), "-c".to_owned(), script],
+            &[
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "exec 3> \"$SENTINEL\"; trap '' HUP; sleep 30 & printf READY; exit 0".to_owned(),
+            ],
             None,
             None,
-            &Options::default(),
+            &options,
         )
         .unwrap();
 
-        session
-            .wait_for_exit(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
-        let pid = std::fs::read_to_string(&pid_path)
-            .unwrap()
-            .parse::<i32>()
-            .unwrap();
+        let exit = session.wait_for_exit(Duration::from_secs(2));
+        assert!(exit.unwrap().is_some());
+        assert_eq!(session.terminal.text().unwrap(), "READY");
 
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        let _ = std::fs::remove_file(pid_path);
+        crate::test_fifo::assert_writers_closed(&reader);
     }
 
     #[cfg(unix)]

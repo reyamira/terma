@@ -242,13 +242,13 @@ mod tests {
             .write_all(b"\n{\"seq\":1,\"kind\":\"semantic\",\"pane\":3,\"changes\":[\"up")
             .await
             .unwrap();
-        subscription
-            .lines
-            .get_ref()
-            .get_ref()
-            .readable()
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            subscription.lines.get_ref().get_ref().readable(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let mut pending = Box::pin(subscription.next_event());
         poll_fn(|cx| {
             assert!(pending.as_mut().poll(cx).is_pending());
@@ -270,7 +270,11 @@ mod tests {
         assert_eq!(event.changes, [SemanticChange::Updated]);
 
         writer.shutdown().await.unwrap();
-        let error = subscription.next_event().await.unwrap_err();
+        let error =
+            tokio::time::timeout(std::time::Duration::from_secs(1), subscription.next_event())
+                .await
+                .unwrap()
+                .unwrap_err();
         assert!(error.to_string().contains("subscribe again and refresh"));
     }
 
