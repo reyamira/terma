@@ -225,12 +225,12 @@ Reconnect with the same private runtime directory within 24 hours. Without Tasks
 
 ## Semantic UI tree
 
-The `show` command takes an option `--format semantic` which returns a semantic tree representing the
-interactable UI elements. This requires direct support from the application to work; once the app is ready
-you can run this and see if it returns anything. An empty tree means no provider was connected at that
-moment. If the application is still starting, wait for visible readiness and retry once; otherwise use
-the visible screen instead. Treat protocol and provider errors as actionable failures rather than retrying
-them blindly.
+`terma show app --format semantic` reads application-provided structured UI state.
+An empty tree can mean no controls or no connected provider.
+It does not prove that a control is absent.
+If the application is still starting, wait for visible readiness before another read.
+Otherwise, use the visible screen when no provider is available.
+Treat protocol and provider errors as actionable failures rather than retrying blindly.
 The application must be launched with `--host opentui`; the full read command is
 `terma show app --format semantic`.
 The `@terma/opentui` adapter supports OpenTUI 0.4.x from 0.4.1 and 0.9.x from 0.9.17.
@@ -254,6 +254,53 @@ Focus does not switch the selected workspace pane. Activation can have side effe
 Both actions require application support. Neither sends a key or click.
 Check the receipt's `action`, `control`, and `element`. Verify the outcome with `show` or a fresh snapshot.
 After a timeout or disconnect, do not automatically retry. The application may already have performed the action.
+
+### Wait for or assert control state
+
+Use semantic conditions instead of sleeping or repeatedly reading snapshots:
+
+```bash
+terma wait-semantic app enabled submit
+terma assert-semantic app focused editor
+terma wait-semantic workspace enabled submit --pane 3 --element 42
+```
+
+Use an exact snapshot `id` of 1–256 UTF-8 bytes.
+`present` includes disabled controls. `absent` requires a real provider snapshot without the control.
+`enabled`, `disabled`, `focused`, and `unfocused` require the control to exist with the requested state.
+An unavailable provider's empty fallback cannot satisfy `absent`.
+Optional `--element N` rejects replacement controls and accepts a nonnegative JavaScript safe integer.
+Do not combine `--element` with `absent`.
+
+Use either `--pane ID` or `--window NAME`, with the same target used for discovery.
+Without a selector, the check binds the current active pane. Direct sessions use pane 0.
+The resolved pane stays bound across workspace selection changes and pane moves.
+These checks are read-only: they send no input, invoke no action, and do not change workspace selection.
+
+Launch with `--host opentui` and a `semantic.snapshot` provider.
+A snapshot-only provider can satisfy the initial check.
+Waiting for later changes requires `semantic.events`; a late provider can establish state through its baseline event.
+The wait checks state, subscribes, and checks again before waiting.
+Later semantic changes trigger fresh snapshots without polling.
+Use existing text `wait` when visible text, rather than a semantic condition, is the required evidence.
+
+`wait-semantic` defaults to 5000 ms; set `--timeout` only for a different limit.
+`assert-semantic` checks once with a 1000 ms default read deadline; use `--deadline-ms` to change it.
+Both limits accept 1–30000 ms and cover all operation phases.
+A false assertion, timeout, provider error, target loss, or subscription loss fails.
+Do not treat those errors as successful absence.
+Errors omit labels and snapshot contents.
+Success contains `control`, `state`, `pane`, and `element`; `absent` omits `element`.
+
+| MCP tool | Arguments |
+| --- | --- |
+| `wait_semantic` | `{name, state, control, element?, pane?, window?, timeoutMs?}` |
+| `assert_semantic` | `{name, state, control, element?, pane?, window?, deadlineMs?}` |
+
+For example, call `wait_semantic` with `{"name":"app","state":"enabled","control":"submit"}`.
+Call `assert_semantic` with `{"name":"app","state":"focused","control":"editor"}`.
+MCP uses the same state meanings, limits, selectors, and success fields.
+Rust callers use [`session::conditions`](../../docs/rust-library.md#semantic-conditions).
 
 ## Drive Input Precisely
 

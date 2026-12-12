@@ -17,6 +17,7 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod conditions;
 pub mod events;
 
 pub use crate::workspace::{ActivityKind, WorkspaceContext};
@@ -39,7 +40,9 @@ const EVENTS_PROTOCOL_VERSION: u8 = 11;
 const SEMANTIC_EVENTS_PROTOCOL_VERSION: u8 = 12;
 const SEMANTIC_FILTERS_PROTOCOL_VERSION: u8 = 13;
 const SEMANTIC_ACTIONS_PROTOCOL_VERSION: u8 = 14;
-const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_ACTIONS_PROTOCOL_VERSION;
+const SEMANTIC_CONDITIONS_PROTOCOL_VERSION: u8 = 15;
+const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_CONDITIONS_PROTOCOL_VERSION;
+pub(crate) const MAX_SEMANTIC_ELEMENT: u64 = 9_007_199_254_740_991;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
 fn attachment_rejection(name: &str, error: &str) -> anyhow::Error {
@@ -75,17 +78,22 @@ pub struct SemanticActionResult {
     pub element: u64,
 }
 
+pub(crate) fn validate_semantic_identity(control: &str, element: Option<u64>) -> Result<()> {
+    if control.is_empty() || control.len() > 256 {
+        bail!("semantic control id must contain 1 to 256 UTF-8 bytes");
+    }
+    if element.is_some_and(|element| element > MAX_SEMANTIC_ELEMENT) {
+        bail!("semantic element must be a nonnegative JavaScript-safe integer");
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_semantic_action(
     control: &str,
     element: Option<u64>,
     timeout: Duration,
 ) -> Result<()> {
-    if control.is_empty() || control.len() > 256 {
-        bail!("semantic control id must contain 1 to 256 UTF-8 bytes");
-    }
-    if element.is_some_and(|element| element > 9_007_199_254_740_991) {
-        bail!("semantic element must be a nonnegative JavaScript-safe integer");
-    }
+    validate_semantic_identity(control, element)?;
     if timeout.is_zero() || timeout > Duration::from_secs(30) {
         bail!("semantic action timeout must be greater than zero and at most 30 seconds");
     }
@@ -98,11 +106,7 @@ pub(crate) fn validate_semantic_action_result(
     control: &str,
     element: Option<u64>,
 ) -> Result<()> {
-    validate_semantic_action(
-        &result.control,
-        Some(result.element),
-        Duration::from_secs(1),
-    )?;
+    validate_semantic_identity(&result.control, Some(result.element))?;
     if result.action != action || result.control != control {
         bail!("semantic action result does not match the requested action and control");
     }
@@ -758,6 +762,33 @@ impl Session {
         result
     }
 
+    pub(crate) fn semantic_probe(&mut self, pane: u32, timeout: Duration) -> Result<SemanticProbe> {
+        self.consume_output_batch()?;
+        if self.has_exited()? || self.stopped {
+            bail!("semantic condition target pane {pane} has exited");
+        }
+        let mut semantic = self.semantic.take().context(
+            "semantic conditions require an application semantic host; start with --host opentui",
+        )?;
+        let result = semantic.snapshot_probe(timeout, || {
+            self.consume_output_batch()?;
+            Ok(self.has_exited()? || self.stopped)
+        });
+        let ended = self.has_exited()?;
+        if !ended && !self.stopped {
+            self.semantic = Some(semantic);
+        }
+        if ended || self.stopped {
+            bail!("semantic condition target pane {pane} has exited");
+        }
+        let (snapshot, events) = result?;
+        Ok(SemanticProbe {
+            pane,
+            snapshot,
+            events,
+        })
+    }
+
     /// Perform one exact-ID semantic operation without terminal input or retries.
     ///
     /// A timeout or disconnect after dispatch can leave the outcome unknown.
@@ -1337,6 +1368,13 @@ enum Request {
         #[serde(default)]
         window: Option<String>,
     },
+    SemanticProbe {
+        deadline_unix_ms: u64,
+        #[serde(default)]
+        pane: Option<crate::workspace::PaneId>,
+        #[serde(default)]
+        window: Option<String>,
+    },
     SemanticAction {
         action: SemanticAction,
         control: String,
@@ -1366,6 +1404,7 @@ enum ProtocolCapability {
     SemanticEvents,
     SemanticFilters,
     SemanticActions,
+    SemanticConditions,
 }
 
 impl ProtocolCapability {
@@ -1384,6 +1423,7 @@ impl ProtocolCapability {
             Self::SemanticEvents => SEMANTIC_EVENTS_PROTOCOL_VERSION,
             Self::SemanticFilters => SEMANTIC_FILTERS_PROTOCOL_VERSION,
             Self::SemanticActions => SEMANTIC_ACTIONS_PROTOCOL_VERSION,
+            Self::SemanticConditions => SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
         }
     }
 
@@ -1427,6 +1467,9 @@ impl ProtocolCapability {
             }
             Self::SemanticActions => {
                 "running session predates semantic actions; restart it with the current terma"
+            }
+            Self::SemanticConditions => {
+                "running session predates semantic conditions; restart it with the current terma"
             }
         }
     }
@@ -1483,6 +1526,7 @@ impl Request {
             Self::Attach { .. } | Self::ResizeAttachment { .. } => ProtocolCapability::Attachment,
             Self::SemanticSnapshot { .. } => ProtocolCapability::Semantic,
             Self::SemanticAction { .. } => ProtocolCapability::SemanticActions,
+            Self::SemanticProbe { .. } => ProtocolCapability::SemanticConditions,
             Self::Mouse { input, .. }
                 if input
                     .iter()
@@ -1534,6 +1578,8 @@ struct Response {
     semantic_snapshot: Option<SemanticSnapshotResult>,
     #[serde(default)]
     semantic_action: Option<SemanticActionResult>,
+    #[serde(default)]
+    semantic_probe: Option<SemanticProbe>,
 }
 
 impl Default for Response {
@@ -1549,6 +1595,7 @@ impl Default for Response {
             context: None,
             semantic_snapshot: None,
             semantic_action: None,
+            semantic_probe: None,
         }
     }
 }
@@ -1556,6 +1603,24 @@ impl Default for Response {
 #[derive(Serialize, Deserialize)]
 struct SemanticSnapshotResult {
     value: Value,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SemanticProbe {
+    pub(super) pane: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_snapshot"
+    )]
+    pub(super) snapshot: Option<Value>,
+    pub(super) events: bool,
+}
+
+fn deserialize_present_snapshot<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 impl Response {
@@ -1843,29 +1908,74 @@ pub fn semantic_snapshot_in(
     pane: Option<crate::workspace::PaneId>,
     timeout: Duration,
 ) -> Result<Value> {
+    semantic_snapshot_response(name, window, pane, timeout, false)?
+        .semantic_snapshot
+        .map(|snapshot| snapshot.value)
+        .context("session did not return a semantic snapshot")
+}
+
+fn semantic_probe_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    timeout: Duration,
+) -> Result<SemanticProbe> {
+    semantic_snapshot_response(name, window, pane, timeout, true)?
+        .semantic_probe
+        .context("session did not return a semantic condition probe")
+}
+
+fn semantic_snapshot_response(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    timeout: Duration,
+    probe: bool,
+) -> Result<Response> {
+    let deadline_unix_ms = semantic::deadline_unix_ms(timeout)?;
     validate_name(name)?;
     let (window, pane) = match terminal_target(window, pane)? {
         TerminalTarget::Selected => (None, None),
         TerminalTarget::Window(window) => (Some(window), None),
         TerminalTarget::Pane(pane) => (None, Some(pane)),
     };
-    let response = semantic::request(
-        &socket_path(name)?,
-        &Request::SemanticSnapshot {
-            deadline_unix_ms: semantic::deadline_unix_ms(timeout)?,
+    let socket = socket_path(name)?;
+    let capability = if probe {
+        ProtocolCapability::SemanticConditions
+    } else {
+        ProtocolCapability::Semantic
+    };
+    if probe {
+        let response: Response = semantic::request(
+            &socket,
+            &Request::Ping,
+            semantic::remaining(deadline_unix_ms)?,
+        )?;
+        capability.require(&response)?;
+        if let Some(error) = response.error {
+            bail!(error);
+        }
+    }
+    let request = if probe {
+        Request::SemanticProbe {
+            deadline_unix_ms,
             pane,
             window,
-        },
-        timeout,
-    )?;
-    ProtocolCapability::Semantic.require(&response)?;
+        }
+    } else {
+        Request::SemanticSnapshot {
+            deadline_unix_ms,
+            pane,
+            window,
+        }
+    };
+    let response: Response =
+        semantic::request(&socket, &request, semantic::remaining(deadline_unix_ms)?)?;
+    capability.require(&response)?;
     if let Some(error) = response.error {
         bail!(error);
     }
-    response
-        .semantic_snapshot
-        .map(|snapshot| snapshot.value)
-        .context("session did not return a semantic snapshot")
+    Ok(response)
 }
 
 /// Perform one semantic operation in a named session or workspace target.
@@ -3614,6 +3724,20 @@ mod implementation {
                         .semantic_snapshot(crate::semantic::remaining(deadline_unix_ms)?)?,
                 });
             }
+            Request::SemanticProbe {
+                deadline_unix_ms,
+                pane,
+                window,
+            } => {
+                if window.is_some() {
+                    bail!("only workspaces support named windows");
+                }
+                if pane.is_some_and(|pane| pane != 0) {
+                    bail!("single sessions only contain pane 0");
+                }
+                response.semantic_probe =
+                    Some(session.semantic_probe(0, crate::semantic::remaining(deadline_unix_ms)?)?);
+            }
             Request::SemanticAction {
                 action,
                 control,
@@ -3763,6 +3887,17 @@ mod implementation {
                         crate::semantic::remaining(deadline_unix_ms)?,
                     )?,
                 });
+            }
+            Request::SemanticProbe {
+                deadline_unix_ms,
+                pane,
+                window,
+            } => {
+                response.semantic_probe = Some(workspace.semantic_probe_in(
+                    window.as_deref(),
+                    pane,
+                    crate::semantic::remaining(deadline_unix_ms)?,
+                )?);
             }
             Request::SemanticAction {
                 action,
@@ -4801,10 +4936,39 @@ mod tests {
                 .to_string()
                 .contains("restart it with the current terma")
         );
+        let before_semantic_conditions = Response {
+            protocol_version: SEMANTIC_ACTIONS_PROTOCOL_VERSION,
+            ..Response::default()
+        };
+        ProtocolCapability::SemanticActions
+            .require(&before_semantic_conditions)
+            .unwrap();
+        assert!(
+            ProtocolCapability::SemanticConditions
+                .require(&before_semantic_conditions)
+                .unwrap_err()
+                .to_string()
+                .contains("restart it with the current terma")
+        );
         assert_eq!(
             Response::default().protocol_version,
-            SEMANTIC_ACTIONS_PROTOCOL_VERSION
+            SEMANTIC_CONDITIONS_PROTOCOL_VERSION
         );
+    }
+
+    #[test]
+    fn semantic_probe_preserves_null_snapshots_across_the_daemon_protocol() {
+        for snapshot in [None, Some(Value::Null)] {
+            let probe = SemanticProbe {
+                pane: 7,
+                snapshot: snapshot.clone(),
+                events: true,
+            };
+            let encoded = serde_json::to_value(probe).unwrap();
+            assert_eq!(encoded.get("snapshot").is_some(), snapshot.is_some());
+            let decoded: SemanticProbe = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded.snapshot, snapshot);
+        }
     }
 
     #[test]

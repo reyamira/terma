@@ -194,3 +194,37 @@ MCP `get_semantic_snapshot {name, window?, pane?, deadlineMs?}` returns `{snapsh
 `semantic_action {name, action, control, element?, window?, pane?, deadlineMs?}` returns `{action, control, element}`.
 The action deadline is 1000 ms by default, with a 30000 ms maximum.
 No action falls back to a key or click. After a timeout or disconnect, verify state before another attempt.
+
+### Semantic Condition
+
+A read-only check of an exact control ID in a named session or workspace.
+CLI `wait-semantic NAME STATE ID` waits; `assert-semantic NAME STATE ID` checks once.
+For example, use `terma wait-semantic app enabled submit` or `terma assert-semantic app focused editor`.
+Neither sends input, invokes an action, or changes workspace selection.
+Existing text waits and public event fields stay unchanged.
+
+States are `present`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
+`present` includes disabled controls. All states except `absent` require the control to exist.
+`absent` requires a real provider snapshot without that ID; the unavailable-provider empty fallback cannot establish absence.
+Control IDs contain 1–256 UTF-8 bytes.
+An optional nonnegative JavaScript safe integer `element` rejects replacement nodes and cannot accompany `absent`.
+
+Each check binds the initially resolved pane, not later workspace selection.
+Choose either an exact window name or a stable pane ID; omit both for the active pane.
+Direct sessions use pane 0. Pane movement does not retarget the check.
+Waits check initially, subscribe, and check again before waiting.
+After that, semantic changes trigger fresh snapshots without polling.
+The OpenTUI host and `semantic.snapshot` are required.
+A snapshot-only provider can satisfy the initial check; later changes require `semantic.events`.
+A late provider can establish state through a baseline event.
+
+The wait timeout defaults to 5000 ms; the assertion read deadline defaults to 1000 ms.
+Both accept 1–30000 ms and cover all operation phases.
+A false assertion, timeout, provider error, target loss, or subscription loss fails.
+Errors contain no labels or snapshot contents.
+Success contains `{control, state, pane, element?}`; `absent` omits `element`.
+
+MCP exposes `wait_semantic {name, state, control, element?, pane?, window?, timeoutMs?}` and
+`assert_semantic {name, state, control, element?, pane?, window?, deadlineMs?}`.
+Rust exposes asynchronous `session::conditions::wait_semantic_in` and synchronous `assert_semantic_in`.
+See [the Rust API](docs/rust-library.md#semantic-conditions) for arguments and result types.

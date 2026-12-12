@@ -825,8 +825,19 @@ impl Workspace {
         pane: Option<PaneId>,
         timeout: Duration,
     ) -> Result<serde_json::Value> {
-        self.semantic_target_session(name, pane)?
+        self.semantic_target(name, pane)?
+            .1
             .semantic_snapshot(timeout)
+    }
+
+    pub(crate) fn semantic_probe_in(
+        &mut self,
+        name: Option<&str>,
+        pane: Option<PaneId>,
+        timeout: Duration,
+    ) -> Result<crate::session::SemanticProbe> {
+        let (pane, session) = self.semantic_target(name, pane)?;
+        session.semantic_probe(pane, timeout)
     }
 
     pub(crate) fn semantic_action_in(
@@ -839,30 +850,35 @@ impl Workspace {
         timeout: Duration,
     ) -> Result<crate::session::SemanticActionResult> {
         crate::session::validate_semantic_action(control, element, timeout)?;
-        self.semantic_target_session(name, pane)?
+        self.semantic_target(name, pane)?
+            .1
             .semantic_action(action, control, element, timeout)
     }
 
-    fn semantic_target_session(
+    fn semantic_target(
         &mut self,
         name: Option<&str>,
         pane: Option<PaneId>,
-    ) -> Result<&mut Session> {
+    ) -> Result<(PaneId, &mut Session)> {
         if name.is_some() && pane.is_some() {
             bail!("window and pane cannot be combined; pane ids are already globally stable");
         }
-        let index = pane
-            .and_then(|pane| self.pane_window_index(pane))
-            .map_or_else(|| self.window_index_or_active(name), Ok)?;
+        let index = match pane {
+            Some(pane) => self
+                .pane_window_index(pane)
+                .with_context(|| format!("workspace has no pane {pane}"))?,
+            None => self.window_index_or_active(name)?,
+        };
         let pane = pane
             .or(self.windows[index].active)
             .context("workspace target has no active pane")?;
-        Ok(&mut self.windows[index]
+        let session = &mut self.windows[index]
             .panes
             .iter_mut()
             .find(|candidate| candidate.id == pane)
             .with_context(|| format!("workspace has no pane {pane}"))?
-            .session)
+            .session;
+        Ok((pane, session))
     }
 
     pub(crate) fn create_window(

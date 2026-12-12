@@ -74,6 +74,79 @@ let result = semantic_action_in(
 `None` selects by ID alone. A `SemanticActionResult` contains `action`, `control`, and the actual `element`.
 After a timeout or disconnect, inspect application state before retrying. The mutation may have completed.
 
+## Semantic Conditions
+
+`terma::session::conditions` checks named sessions and workspaces without input or actions.
+It exposes these functions:
+
+```rust
+pub async fn wait_semantic_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    state: SemanticState,
+    control: &str,
+    element: Option<u64>,
+    timeout: Duration,
+) -> anyhow::Result<SemanticMatch>;
+
+pub fn assert_semantic_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    state: SemanticState,
+    control: &str,
+    element: Option<u64>,
+    timeout: Duration,
+) -> anyhow::Result<SemanticMatch>;
+```
+
+For example, wait for an enabled control, then check application focus once:
+
+```rust
+use std::time::Duration;
+use terma::session::conditions::{SemanticState, assert_semantic_in, wait_semantic_in};
+
+let matched = wait_semantic_in(
+    "app", None, None, SemanticState::Enabled, "submit", None, Duration::from_secs(5),
+).await?;
+let focused = assert_semantic_in(
+    "app", None, Some(matched.pane), SemanticState::Focused, "editor", None, Duration::from_secs(1),
+)?;
+```
+
+`SemanticState` variants are `Present`, `Absent`, `Enabled`, `Disabled`, `Focused`, and `Unfocused`.
+They serialize as lowercase names.
+`Present` includes disabled controls. All variants except `Absent` require a present control.
+`Absent` requires a real provider snapshot without the ID, not the unavailable-provider empty fallback.
+`SemanticState` implements `clap::ValueEnum`, `Serialize`, `Deserialize`, `JsonSchema`, `Clone`, `Copy`, `Debug`, `Eq`, and `PartialEq`.
+
+`control` contains an exact snapshot node ID of 1–256 UTF-8 bytes.
+`Some(element)` requires that live element and rejects replacements with the same ID.
+Elements must be nonnegative JavaScript safe integers; `Absent` forbids an element guard.
+`SemanticMatch` contains `control: String`, `state: SemanticState`, `pane: u32`, and `element: Option<u64>`.
+An absent match omits `element` when serialized.
+
+Choose either `window` or `pane`; omit both to resolve the current active pane.
+The operation binds that pane once and follows its stable ID across moves.
+Later workspace selection changes do not retarget it. Direct sessions use pane 0.
+Neither function changes workspace selection.
+
+Both functions require the OpenTUI host and `semantic.snapshot`.
+A snapshot-only provider can satisfy the initial check.
+`wait_semantic_in` checks initially, subscribes, and checks again before waiting.
+Later changes require `semantic.events`; a late provider can establish state through a baseline event.
+Fresh snapshots follow semantic changes only, without polling.
+`assert_semantic_in` performs one bounded check and fails if the condition is false.
+Durations must be 1–30000 ms and cover the complete operation.
+Timeouts, provider errors, target loss, and subscription loss return errors without labels or snapshot contents.
+
+CLI examples are `terma wait-semantic app enabled submit` and `terma assert-semantic app focused editor`.
+The CLI defaults are 5000 ms (`--timeout`) and 1000 ms (`--deadline-ms`), respectively.
+MCP exposes `wait_semantic {name, state, control, element?, pane?, window?, timeoutMs?}` and
+`assert_semantic {name, state, control, element?, pane?, window?, deadlineMs?}` with the same defaults and match fields.
+Existing text waits and the public event schema stay unchanged.
+
 ## Named Session Events
 
 `terma::session::events` provides asynchronous daemon push subscriptions, without polling or embedded-session changes.

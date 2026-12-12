@@ -22,6 +22,8 @@ Examples:
   terma run
   terma attach workspace
   terma wait demo '/connect' && terma send demo text:/connect enter
+  terma wait-semantic demo enabled submit
+  terma assert-semantic demo focused editor --element 42
   terma click demo 12 4
   terma drag demo 12 4 30 4
   terma show demo
@@ -159,6 +161,28 @@ Examples:
   terma act demo focus editor
   terma act demo activate submit --element 42
   terma act workspace focus search --window docs";
+
+const SEMANTIC_CONDITION_HELP: &str = "\
+Start the application with --host opentui. Use an exact control ID from `show NAME --format semantic`.
+IDs must contain 1 to 256 UTF-8 bytes. Labels do not match.
+
+States: present, absent, enabled, disabled, focused, unfocused. Present includes disabled controls.
+Enabled, disabled, focused and unfocused require the control to be present.
+Absent requires a real provider snapshot. No host or provider is not proof of absence.
+Pass --element from the snapshot to reject a replacement control. Do not combine it with absent.
+Element IDs must be JavaScript-safe integers.
+
+Wait checks the current state, then waits for semantic changes without polling.
+It keeps the resolved pane even if workspace selection changes. Target loss fails the wait.
+The provider must support semantic.events to report later changes. A snapshot-only provider can
+satisfy the initial check. Assert checks one fresh snapshot without subscribing.
+Both time limits include all provider requests and must be between 1 and 30000 milliseconds.
+Success prints one JSON object with control, state, pane and element (omitted for absent).
+
+Examples:
+  terma wait-semantic demo enabled submit
+  terma wait-semantic workspace absent loading --window editor --timeout 10000
+  terma assert-semantic demo focused editor --element 42 --deadline-ms 1000";
 
 const EVENTS_HELP: &str = "\
 Events subscribes to live daemon notifications and writes one JSON object per line.
@@ -316,6 +340,12 @@ enum Command {
     Attach(AttachArgs),
     /// Wait until a named session includes visible text.
     Wait(WaitArgs),
+    /// Wait until an exact semantic control has the requested state.
+    #[command(after_help = SEMANTIC_CONDITION_HELP)]
+    WaitSemantic(WaitSemanticArgs),
+    /// Check one fresh semantic snapshot for an exact control state.
+    #[command(after_help = SEMANTIC_CONDITION_HELP)]
+    AssertSemantic(AssertSemanticArgs),
     /// Stream live session notifications as JSON Lines.
     #[command(after_help = EVENTS_HELP)]
     Events(EventsArgs),
@@ -389,7 +419,7 @@ enum Command {
     Driver,
     /// Serve named sessions, live events and video exports over MCP stdio.
     #[command(
-        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nClients that declare MCP Tasks can track export_video with tasks/get and request cancellation with tasks/cancel. Other clients wait for the export result.\n\nUse get_semantic_snapshot to find control IDs and supported actions. Use semantic_action for explicit focus or activation.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
+        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nClients that declare MCP Tasks can track export_video with tasks/get and request cancellation with tasks/cancel. Other clients wait for the export result.\n\nUse get_semantic_snapshot to find control IDs and supported actions. Use semantic_action for explicit focus or activation. Use wait_semantic to wait for a control state, or assert_semantic to check one fresh snapshot. Both require application-provided semantics.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
     )]
     Mcp,
     #[command(name = "__video-task", hide = true)]
@@ -642,6 +672,45 @@ struct WaitArgs {
     /// Maximum time to wait before returning an error.
     #[arg(long, default_value_t = 5000, value_name = "MS")]
     timeout: u64,
+}
+
+#[derive(Args)]
+struct SemanticConditionArgs {
+    /// Name of a running session or workspace.
+    name: String,
+    /// State required for the exact control ID.
+    #[arg(value_enum)]
+    state: session::conditions::SemanticState,
+    /// Exact semantic node ID, not a label (1 to 256 UTF-8 bytes).
+    #[arg(value_name = "ID")]
+    control: String,
+    /// Require the snapshot's numeric element; cannot be used with absent.
+    #[arg(long)]
+    element: Option<u64>,
+    /// Target this stable workspace pane ID.
+    #[arg(long)]
+    pane: Option<u32>,
+    /// Target the active pane of this exact window.
+    #[arg(long, conflicts_with = "pane")]
+    window: Option<String>,
+}
+
+#[derive(Args)]
+struct WaitSemanticArgs {
+    #[command(flatten)]
+    condition: SemanticConditionArgs,
+    /// Maximum time in milliseconds for the complete wait.
+    #[arg(long, default_value_t = 5000, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..=30_000))]
+    timeout: u64,
+}
+
+#[derive(Args)]
+struct AssertSemanticArgs {
+    #[command(flatten)]
+    condition: SemanticConditionArgs,
+    /// Maximum time in milliseconds for the fresh snapshot and its reply.
+    #[arg(long, default_value_t = 1000, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..=30_000))]
+    deadline_ms: u64,
 }
 
 #[derive(Args)]
@@ -1247,6 +1316,35 @@ fn main() -> Result<()> {
                 args.text,
                 Duration::from_millis(args.timeout),
             )?;
+        }
+        Command::WaitSemantic(args) => {
+            let condition = args.condition;
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(session::conditions::wait_semantic_in(
+                    &condition.name,
+                    condition.window,
+                    condition.pane,
+                    condition.state,
+                    &condition.control,
+                    condition.element,
+                    Duration::from_millis(args.timeout),
+                ))?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::AssertSemantic(args) => {
+            let condition = args.condition;
+            let result = session::conditions::assert_semantic_in(
+                &condition.name,
+                condition.window,
+                condition.pane,
+                condition.state,
+                &condition.control,
+                condition.element,
+                Duration::from_millis(args.deadline_ms),
+            )?;
+            println!("{}", serde_json::to_string(&result)?);
         }
         Command::Events(args) => events(args)?,
         Command::Act(args) => {
@@ -2292,6 +2390,62 @@ fn rendered_svg(captured: &shot_engine::Shot, args: &RenderArgs) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semantic_conditions_reject_wrong_limits_and_conflicting_selectors() {
+        for (command, flag, wrong_flag) in [
+            ("wait-semantic", "--timeout", "--deadline-ms"),
+            ("assert-semantic", "--deadline-ms", "--timeout"),
+        ] {
+            let cli = Cli::try_parse_from([
+                "terma",
+                command,
+                "app",
+                "enabled",
+                "submit",
+                flag,
+                "30000",
+                "--element",
+                "42",
+                "--window",
+                "editor",
+            ])
+            .unwrap();
+            let (condition, limit) = match cli.command {
+                Command::WaitSemantic(args) => (args.condition, args.timeout),
+                Command::AssertSemantic(args) => (args.condition, args.deadline_ms),
+                _ => panic!("expected semantic condition"),
+            };
+            assert_eq!(limit, 30_000);
+            assert_eq!(condition.name, "app");
+            assert_eq!(condition.state, session::conditions::SemanticState::Enabled);
+            assert_eq!(condition.control, "submit");
+            assert_eq!(condition.element, Some(42));
+            assert_eq!(condition.window.as_deref(), Some("editor"));
+            assert!(condition.pane.is_none());
+            for limit in ["0", "30001"] {
+                assert!(
+                    Cli::try_parse_from([
+                        "terma", command, "app", "enabled", "submit", flag, limit
+                    ])
+                    .is_err()
+                );
+            }
+            assert!(
+                Cli::try_parse_from([
+                    "terma", command, "app", "enabled", "submit", wrong_flag, "10"
+                ])
+                .is_err()
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "terma", command, "app", "enabled", "submit", "--pane", "1", "--window",
+                    "editor"
+                ])
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn preserves_ordered_input_events() {

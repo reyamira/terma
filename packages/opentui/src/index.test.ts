@@ -920,10 +920,12 @@ test("rejects malformed, stale, unavailable and unsupported actions without disp
     expect(semanticSnapshot(setup.renderer, { actions }).nodes[0]?.actions).toEqual([])
     Reflect.set(button, "disabled", false)
     Reflect.set(group, "enabled", false)
+    expect(semanticSnapshot(setup.renderer, { actions }).nodes[0]).toMatchObject({ disabled: true, actions: [] })
     expect(await host.action("focus", "submit")).toMatchObject({
       type: "error", error: { code: "CONTROL_DISABLED" },
     })
     Reflect.set(group, "enabled", true)
+    expect(semanticSnapshot(setup.renderer, { actions }).nodes[0]?.disabled).toBe(false)
     group.visible = false
     expect(await host.action("activate", "submit")).toMatchObject({
       type: "error", error: { code: "CONTROL_NOT_FOUND" },

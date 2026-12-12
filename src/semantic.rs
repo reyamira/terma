@@ -475,20 +475,63 @@ mod implementation {
         pub(crate) fn snapshot(
             &mut self,
             timeout: Duration,
-            mut pump_session: impl FnMut() -> Result<bool>,
+            pump_session: impl FnMut() -> Result<bool>,
         ) -> Result<Option<Value>> {
+            self.snapshot_with_mode(timeout, pump_session, false)
+                .map(|(snapshot, _)| snapshot)
+        }
+
+        pub(crate) fn snapshot_probe(
+            &mut self,
+            timeout: Duration,
+            pump_session: impl FnMut() -> Result<bool>,
+        ) -> Result<(Option<Value>, bool)> {
+            self.snapshot_with_mode(timeout, pump_session, true)
+        }
+
+        fn snapshot_with_mode(
+            &mut self,
+            timeout: Duration,
+            mut pump_session: impl FnMut() -> Result<bool>,
+            probe: bool,
+        ) -> Result<(Option<Value>, bool)> {
             if timeout.is_zero() {
                 bail!("semantic snapshot timeout must be greater than zero");
             }
             let deadline = Instant::now() + timeout;
-            if !self.wait_for_provider(deadline, &mut pump_session)? {
-                return Ok(None);
+            if probe {
+                self.pump();
+                if pump_session()? {
+                    bail!("semantic condition target has exited");
+                }
+                if Instant::now() >= deadline {
+                    bail!("application semantic snapshot timed out");
+                }
+                if !self.is_ready() {
+                    if !self.recoverable_failure
+                        && let Some(failure) = self.failure()
+                    {
+                        bail!("application semantic provider is unavailable: {failure}");
+                    }
+                    return Ok((None, false));
+                }
+            } else if !self.wait_for_provider(deadline, &mut pump_session)? {
+                return Ok((None, false));
             }
+            let events = self
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.capabilities.contains("semantic.events"));
             if !self.supports_snapshot() {
-                return Ok(None);
+                if probe {
+                    bail!(
+                        "application semantic provider does not support semantic.snapshot; use a provider with semantic snapshot support"
+                    );
+                }
+                return Ok((None, events));
             }
             self.request_value(Operation::Snapshot, deadline, &mut pump_session)
-                .map(Some)
+                .map(|snapshot| (Some(snapshot), events))
         }
 
         pub(crate) fn action(
@@ -1939,6 +1982,76 @@ mod implementation {
             assert!(started.elapsed() < Duration::from_millis(50));
         }
 
+        #[test]
+        fn semantic_probe_returns_disconnected_without_waiting_for_reconnect() {
+            let mut host = Host::bind().unwrap();
+            let peer = capability_peer(&mut host, &["semantic.snapshot", "semantic.events"]);
+            // Signal EOF even if another test briefly holds the socket across fork.
+            peer.get_ref().shutdown(std::net::Shutdown::Both).unwrap();
+            drop(peer);
+            let mut pumps = 0;
+
+            let probe = host
+                .snapshot_probe(Duration::from_secs(1), || {
+                    pumps += 1;
+                    Ok(false)
+                })
+                .unwrap();
+
+            assert_eq!(probe, (None, false));
+            assert_eq!(pumps, 1);
+            assert!(host.recoverable_failure);
+        }
+
+        #[test]
+        fn semantic_probe_rejects_incapable_providers_without_dispatch() {
+            let mut host = Host::bind().unwrap();
+            let mut peer = capability_peer(&mut host, &["semantic.events"]);
+
+            let error = host
+                .snapshot_probe(Duration::from_secs(1), || Ok(false))
+                .unwrap_err();
+
+            assert!(
+                error
+                    .to_string()
+                    .contains("does not support semantic.snapshot")
+            );
+            peer.get_mut().set_nonblocking(true).unwrap();
+            assert_eq!(
+                peer.read_line(&mut String::new()).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+        }
+
+        #[test]
+        fn semantic_probe_keeps_null_results_and_provider_event_capabilities() {
+            for events in [false, true] {
+                let mut host = Host::bind().unwrap();
+                let mut peer = events_peer(&mut host, events);
+                let application = thread::spawn(move || {
+                    let request = read_provider_message(&mut peer);
+                    assert_eq!(request["type"], "semantic.snapshot");
+                    write_json_line(
+                        peer.get_mut(),
+                        &serde_json::json!({
+                            "type": "result",
+                            "id": request["id"],
+                            "value": null
+                        }),
+                    )
+                    .unwrap();
+                });
+
+                let probe = host
+                    .snapshot_probe(Duration::from_secs(1), || Ok(false))
+                    .unwrap();
+
+                assert_eq!(probe, (Some(Value::Null), events));
+                application.join().unwrap();
+            }
+        }
+
         fn connect_provider(path: PathBuf, name: &'static str) -> thread::JoinHandle<()> {
             thread::spawn(move || {
                 let mut stream = UnixStream::connect(path).unwrap();
@@ -2650,6 +2763,14 @@ impl Host {
         _: impl FnMut() -> anyhow::Result<bool>,
     ) -> anyhow::Result<Option<serde_json::Value>> {
         Ok(None)
+    }
+
+    pub(crate) fn snapshot_probe(
+        &mut self,
+        _: std::time::Duration,
+        _: impl FnMut() -> anyhow::Result<bool>,
+    ) -> anyhow::Result<(Option<serde_json::Value>, bool)> {
+        anyhow::bail!("application semantic conditions require Unix sockets")
     }
 
     pub(crate) fn action(

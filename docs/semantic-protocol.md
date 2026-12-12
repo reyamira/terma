@@ -57,6 +57,58 @@ session request and application response; the default is 1000 ms. A timeout clos
 connection so a late reply cannot be mistaken for a later request. Providers should reconnect after
 an established connection closes. The official OpenTUI adapter does this automatically.
 
+## Semantic Conditions
+
+Conditions are read-only client operations over snapshots and existing semantic events.
+They add no application socket messages, capabilities, or public event fields.
+The application socket remains version 1.
+
+```bash
+terma wait-semantic app enabled submit
+terma assert-semantic app focused editor
+```
+
+`STATE` is `present`, `absent`, `enabled`, `disabled`, `focused`, or `unfocused`.
+`present` includes disabled controls.
+`absent` requires an actual provider snapshot without the control.
+The unavailable-provider empty fallback cannot establish absence.
+The other four states require a present control with the requested disabled or focus state.
+Control matching uses the exact node `id` of 1–256 UTF-8 bytes.
+Optional `--element N` requires a matching nonnegative JavaScript safe integer and rejects replacements with the same ID.
+An element guard cannot accompany `absent`.
+
+Both commands accept `--window NAME` or `--pane ID`, but not both.
+They resolve and bind one stable pane before checking state.
+Without a selector, they bind the current active pane; direct sessions use pane 0.
+Later selection changes or pane moves do not retarget the check.
+Neither command sends input, performs semantic actions, or changes workspace selection.
+
+Conditions require the OpenTUI host and `semantic.snapshot`.
+A snapshot-only provider can satisfy the initial check.
+Waiting for later changes requires `semantic.events`.
+A late provider can establish state through a baseline event.
+The wait checks state, subscribes, and checks again before waiting.
+It then reads fresh snapshots only after semantic changes, without polling.
+Control-specific `semantic.controls` notifications are not required.
+Existing text waits remain unchanged.
+
+`wait-semantic` uses `--timeout`, defaulting to 5000 ms.
+`assert-semantic` checks once with `--deadline-ms`, defaulting to 1000 ms.
+Both accept 1–30000 ms and include all operation phases in that deadline.
+A false assertion, timeout, provider error, target loss, or subscription loss fails with an actionable error.
+Errors contain no labels or snapshot contents.
+Success contains `{control, state, pane, element?}` and omits `element` for `absent`.
+
+MCP exposes these read-only tools with the same limits and success fields:
+
+| Tool | Arguments |
+| --- | --- |
+| `wait_semantic` | `{name, state, control, element?, pane?, window?, timeoutMs?}` |
+| `assert_semantic` | `{name, state, control, element?, pane?, window?, deadlineMs?}` |
+
+Rust exposes asynchronous `session::conditions::wait_semantic_in` and synchronous `assert_semantic_in`.
+See [the Rust API](rust-library.md#semantic-conditions) for their signatures and match types.
+
 ## Semantic Actions
 
 Applications opt in by adding `semantic.actions` alongside `semantic.snapshot` in the version 1 hello.

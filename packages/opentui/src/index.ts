@@ -91,13 +91,13 @@ export function elements(renderer: CliRenderer): InteractableElement[] {
 }
 
 function disabled(renderable: Renderable) {
-  return Reflect.get(renderable, "disabled") === true || Reflect.get(renderable, "enabled") === false
+  for (let current: Renderable | null = renderable; current; current = current.parent) {
+    if (Reflect.get(current, "disabled") === true || Reflect.get(current, "enabled") === false) return true
+  }
+  return false
 }
 
 function supportedActions(renderable: Renderable, id: string, actions: SemanticActions): SemanticAction[] {
-  for (let current: Renderable | null = renderable; current; current = current.parent) {
-    if (disabled(current)) return []
-  }
   if (Buffer.byteLength(id, "utf8") > 256) return []
   const supported: SemanticAction[] = []
   if (actions.focus === true && renderable.focusable) supported.push("focus")
@@ -118,14 +118,15 @@ function semanticEntries(renderer: CliRenderer, actions?: SemanticActions) {
     let id = preferred
     for (let suffix = element.num; ids.has(id); suffix++) id = `${preferred}-${suffix}`
     ids.add(id)
+    const isDisabled = disabled(renderable)
     const node: SemanticNode = {
       id,
       role: element.editor ? "textbox" : element.clickable ? "button" : "control",
       label: label(renderer, renderable, element),
       element: element.num,
       focused: element.focused || element.editor,
-      disabled: disabled(renderable),
-      ...(actions === undefined ? {} : { actions: supportedActions(renderable, id, actions) }),
+      disabled: isDisabled,
+      ...(actions === undefined ? {} : { actions: isDisabled ? [] : supportedActions(renderable, id, actions) }),
     }
     return { renderable, node }
   })
@@ -200,9 +201,7 @@ export function provideTerma(
             if (request.element !== undefined && request.element !== node.element) {
               throw semanticError("STALE_ELEMENT", "The semantic control has been replaced")
             }
-            for (let current: Renderable | null = renderable; current; current = current.parent) {
-              if (disabled(current)) throw semanticError("CONTROL_DISABLED", "The semantic control is disabled")
-            }
+            if (node.disabled) throw semanticError("CONTROL_DISABLED", "The semantic control is disabled")
             if (!node.actions?.includes(request.action)) {
               throw semanticError("ACTION_UNSUPPORTED", "The semantic control does not support this action")
             }

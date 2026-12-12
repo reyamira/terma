@@ -48,6 +48,7 @@ named window, or one stable pane.
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
 | Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
 | Inspect and use application controls | `get_semantic_snapshot`, `semantic_action` |
+| Check application controls | `wait_semantic`, `assert_semantic` |
 | Watch activity | Native `events/list` and `events/stream`, or `subscribe_events`, `next_event`, `unsubscribe_events` tools |
 | Export a recording | `export_video` (supports [MCP Tasks](#mcp-video-export-tasks)) |
 | Arrange | `create_workspace_window`, `select_workspace_window`, `rename_workspace_window`, `move_workspace_window`, `set_workspace_tab_position`, `set_workspace_layout` |
@@ -147,6 +148,7 @@ terma stop demo
   deleting recording artifacts.
 - `show --format semantic` reads optional structured UI semantics provided by the application.
 - `act NAME focus ID` and `act NAME activate ID` use [opt-in semantic actions](#semantic-actions), not keyboard or mouse input.
+- `wait-semantic NAME STATE ID` waits for a semantic condition. `assert-semantic NAME STATE ID` checks it once. See [semantic conditions](#semantic-conditions).
 - `resize demo --cols 132 --rows 38` tests responsive layouts.
 - `restart demo` relaunches with the stored command, cwd, viewport, and recording settings.
 - An exited session keeps its final screen for `show` until stopped.
@@ -423,6 +425,65 @@ Use the same `--pane` or `--window` (MCP `pane` or `window`) for discovery and a
 The default action deadline is 1000 ms. Set `--deadline-ms` or `deadlineMs` to 1–30000 ms.
 If the connection drops or the deadline expires, check the app before repeating an action. The handler might have run.
 Restart older daemons before using actions. Applications without `semantic.actions` remain read-only through this interface.
+
+### Semantic Conditions
+
+Check application state without sending input or performing semantic actions:
+
+```bash
+terma wait-semantic app enabled submit
+terma assert-semantic app focused editor
+terma wait-semantic workspace enabled submit --pane 3 --element 42 --timeout 10000
+```
+
+Use an exact snapshot node `id` of 1–256 UTF-8 bytes, not a label.
+
+| State | Required snapshot state |
+| --- | --- |
+| `present` | The control exists, even when disabled. |
+| `absent` | A real provider snapshot does not contain the control. |
+| `enabled` / `disabled` | The control exists and has the requested disabled state. |
+| `focused` / `unfocused` | The control exists and has the requested focus state. |
+
+Both commands accept `--window NAME` or `--pane ID`, but not both.
+They bind the resolved pane once, even when workspace selection changes or the pane moves.
+Without a selector, they bind the current active pane. Direct sessions use pane 0.
+Use the same pane for discovery and checks.
+Optional `--element N` rejects replacement controls with the same ID.
+It accepts nonnegative JavaScript safe integers and cannot accompany `absent`.
+
+`wait-semantic` defaults to 5000 ms through `--timeout`.
+`assert-semantic` checks once with a 1000 ms default read deadline through `--deadline-ms`.
+Both limits accept 1–30000 ms and cover the complete operation.
+Success prints one JSON object, for example:
+
+```json
+{"control":"submit","state":"enabled","pane":3,"element":42}
+```
+
+An `absent` match omits `element`.
+A false assertion, wait timeout, provider error, lost target, or lost subscription fails with an actionable error.
+Errors do not expose labels or snapshot contents.
+
+Launch with `--host opentui`; conditions require `semantic.snapshot`.
+An unavailable provider is not proof of absence, even when ordinary snapshot reads return an empty fallback.
+A real empty provider snapshot can prove absence.
+A snapshot-only provider can satisfy the initial check.
+Waiting for later changes requires `semantic.events`; a late provider can establish its state through a baseline event.
+The wait checks state, subscribes, and checks again before waiting.
+It then reads fresh snapshots only after semantic changes, without polling.
+These checks remain read-only and do not change workspace selection.
+Existing text `wait` behavior and public event fields stay unchanged.
+
+| MCP tool | Arguments |
+| --- | --- |
+| `wait_semantic` | `{name, state, control, element?, pane?, window?, timeoutMs?}` |
+| `assert_semantic` | `{name, state, control, element?, pane?, window?, deadlineMs?}` |
+
+For example, call `wait_semantic` with `{"name":"app","state":"enabled","control":"submit"}`.
+Call `assert_semantic` with `{"name":"app","state":"focused","control":"editor"}`.
+MCP uses the same limits, state meanings, selectors, and success fields.
+Rust callers use [`session::conditions`](docs/rust-library.md#semantic-conditions).
 
 ## Enter A Shared Workspace
 

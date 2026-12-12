@@ -65,8 +65,9 @@ It does not poll or take background snapshots when no semantic subscriber exists
 Each watch starts with one `baseline` event.
 Later events report `added`, `removed`, `focused`, `blurred`, `enabled`, `disabled`, or `updated` changes.
 Label and role changes produce `updated`.
-Boolean `disabled` or `enabled` properties provide disabled state when a renderable exposes them.
-OpenTUI controls without these properties remain enabled.
+Terma treats a control as disabled if it or an ancestor sets `disabled: true` or `enabled: false`.
+Snapshots, change notifications, actions and semantic conditions use the same effective state.
+Use `terma wait-semantic app enabled submit` to wait for that state or `terma assert-semantic app enabled submit` to check once.
 
 Send an application-specific signal when an operation completes or opens a view:
 
