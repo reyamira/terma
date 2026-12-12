@@ -25,7 +25,7 @@ The second command should print `Terma is ready`. It does not leave a session ru
 
 | For this task | You also need |
 | --- | --- |
-| Use [MCP](mcp.md) | A client that can launch a local stdio server as the same user who started the session |
+| Use [MCP](mcp.md) | A trusted client that can launch a local stdio server under your account; add `--allow-launch` only to permit app launch/restart |
 | Use the [agent skill](../skills/terma/SKILL.md) | A skill loader and shell access to `terma` |
 | Run the [picker](../site/theme.py) | Python 3, with no additional packages |
 | [Export an MP4](sessions.md#record-and-export-video) | `ffmpeg` on `PATH` |
@@ -81,4 +81,4 @@ Use `@opentui/core` 0.4.x from 0.4.1 or 0.9.x from 0.9.17. [Connect the provider
 - **Command not found:** Check `command -v terma`. Cargo normally installs into `$HOME/.cargo/bin`. If the MCP client uses a different `PATH`, set `command` to the absolute executable path.
 - **Ghostty build fails:** Check `zig version`. Put Zig 0.15.2 first on `PATH`, even if a newer version is installed. For a keg-only Homebrew install, use `export PATH="$(brew --prefix zig@0.15)/bin:$PATH"`.
 - **Bun warns about an optional `@terma` platform package:** If installation succeeds, use `TERMA_BINARY` to select your installed executable. Missing optional packages do not prevent this configuration from working.
-- **MCP lists no sessions:** Run `terma list` as the same local user. Check that the server and CLI use the same `TERMA_RUNTIME_DIR` if you set it. Start a session with `terma start` or a workspace with `terma run`.
+- **MCP lists no sessions:** Run `terma list` as the same local user. Check that server and CLI use the same `TERMA_RUNTIME_DIR` if set. Use `list_sessions {"all":true}` to include exited/stale entries. Start with `terma start`, opt-in MCP `start_session`, or `terma run` for a workspace.

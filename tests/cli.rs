@@ -141,9 +141,51 @@ fn next_json_line(output: &mut ChildStdout, deadline: Instant) -> serde_json::Va
             break;
         }
         line.push(byte[0]);
-        assert!(line.len() < 4096, "unexpectedly large event");
+        assert!(line.len() < 1024 * 1024, "unexpectedly large JSON message");
     }
     serde_json::from_slice(&line).expect("event must be JSON")
+}
+
+fn mcp_request(
+    session: &NamedSession,
+    allow_launch: bool,
+    method: &str,
+    mut params: serde_json::Value,
+    deadline: Instant,
+) -> serde_json::Value {
+    let mut command = session.command();
+    command.arg("mcp");
+    if allow_launch {
+        command.arg("--allow-launch");
+    }
+    let mut server = BoundedChild(
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    params["_meta"] = serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    });
+    writeln!(
+        server.0.stdin.as_mut().unwrap(),
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    )
+    .unwrap();
+    let response = next_json_line(server.0.stdout.as_mut().unwrap(), deadline);
+    assert_eq!(response["id"], 1, "{response}");
+    drop(server.0.stdin.take());
+    assert!(
+        server
+            .wait_until(deadline)
+            .unwrap()
+            .expect("MCP server did not exit after stdin closed")
+            .success()
+    );
+    response
 }
 
 fn assert_session_event(event: &serde_json::Value, sequence: &mut u64) {
@@ -283,6 +325,246 @@ fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
             .expect("closed subscriber did not exit")
             .success()
     );
+}
+
+#[test]
+fn mcp_without_launch_permission_cannot_create_or_replace_a_cli_session() {
+    use serde_json::json;
+
+    let session = NamedSession::new("mcp-denied", "mcp-denied-test");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let discovery = mcp_request(&session, false, "tools/list", json!({}), deadline);
+    let tools = discovery["result"]["tools"].as_array().unwrap();
+    for name in ["start_session", "restart_session"] {
+        assert!(tools.iter().all(|tool| tool["name"] != name), "{discovery}");
+    }
+
+    let marker = session.runtime.join("unauthorized-command");
+    let arguments = json!({
+        "name": session.name,
+        "command": ["/bin/sh", "-c", "printf forbidden > \"$1\"", "terma-denied", marker]
+    });
+    let call = |name| {
+        let response = mcp_request(
+            &session,
+            false,
+            "tools/call",
+            json!({"name": name, "arguments": arguments}),
+            deadline,
+        );
+        assert!(
+            response["error"].is_object() || response["result"]["isError"] == true,
+            "{response}"
+        );
+        assert!(!marker.exists(), "unauthorized tool executed its command");
+    };
+    call("start_session");
+    assert!(
+        !session
+            .output(&["status", session.name, "--json"])
+            .status
+            .success()
+    );
+
+    let control = start_event_session(&session, deadline);
+    let before = session.output(&["status", session.name, "--json"]);
+    assert_success(&before);
+    let before: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
+    call("restart_session");
+    control(&["send", session.name, "text:still-running", "enter"]);
+    control(&[
+        "wait",
+        session.name,
+        "OUTPUT:still-running",
+        "--timeout",
+        "1500",
+    ]);
+    let after = session.output(&["status", session.name, "--json"]);
+    assert_success(&after);
+    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(after["state"], "running");
+    assert_eq!(after["launch"], before["launch"]);
+}
+
+#[test]
+fn mcp_launches_persistent_cli_sessions_and_restarts_without_losing_settings() {
+    use serde_json::{Value, json};
+
+    let session = NamedSession::new("mcp-launch", "mcp-launch-test");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let discovery = mcp_request(&session, true, "tools/list", json!({}), deadline);
+    let tools = discovery["result"]["tools"].as_array().unwrap();
+    let tool = |name| tools.iter().find(|tool| tool["name"] == name).unwrap();
+    for name in ["start_session", "restart_session"] {
+        assert_eq!(
+            tool(name)["inputSchema"]["properties"]["command"]["type"],
+            "array"
+        );
+        assert_eq!(
+            tool(name)["outputSchema"],
+            tool("get_session_status")["outputSchema"]
+        );
+    }
+    let required = tool("start_session")["inputSchema"]["required"]
+        .as_array()
+        .unwrap();
+    assert!(required.contains(&json!("name")));
+    assert!(required.contains(&json!("command")));
+    assert!(
+        !tool("restart_session")["inputSchema"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("command"))
+    );
+
+    let call = |name: &str, arguments: Value| {
+        let response = mcp_request(
+            &session,
+            true,
+            "tools/call",
+            json!({"name": name, "arguments": arguments}),
+            deadline,
+        );
+        assert!(response["result"].is_object(), "{response}");
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        let details = response["result"]["structuredContent"].clone();
+        assert!(details.is_object(), "{response}");
+        details
+    };
+    let status = || {
+        let output = session.output(&["status", session.name, "--json"]);
+        assert_success(&output);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let wait = |text: &str| {
+        assert_success(&session.output(&["wait", session.name, text, "--timeout", "1500"]));
+    };
+    let command = json!([
+        "/bin/sh",
+        "-c",
+        "count=0; stty -echo; printf READY; while IFS= read -r line; do count=$((count + 1)); printf 'OUTPUT:%s:%s\\n' \"$count\" \"$line\"; done"
+    ]);
+    let recording = session.runtime.join("launch.terma");
+    let launched = call(
+        "start_session",
+        json!({
+            "name": session.name, "command": command, "cwd": session.runtime,
+            "cols": 93, "rows": 31, "cellWidth": 8, "cellHeight": 16,
+            "maxBytes": 8192, "host": "opentui", "color": "always",
+            "record": recording, "recordPointer": true
+        }),
+    );
+    assert_eq!(launched["name"], session.name);
+    assert_eq!(launched["state"], "running");
+    assert_eq!(launched["command"], command);
+    assert_eq!(launched["cwd"], json!(session.runtime));
+    assert_eq!(launched["cols"], 93);
+    assert_eq!(launched["rows"], 31);
+    assert_eq!(launched["cellWidth"], 8);
+    assert_eq!(launched["cellHeight"], 16);
+    assert_eq!(launched["recording"], true);
+    assert_eq!(launched["recordingPath"], json!(recording));
+    // Every request closes its server, so CLI input also proves disconnect persistence.
+    wait("READY");
+    assert_success(&session.output(&["send", session.name, "text:from-cli", "enter"]));
+    wait("OUTPUT:1:from-cli");
+    let original = status()["launch"].clone();
+    assert_eq!(original["max_bytes"], 8192);
+    assert_eq!(original["opentui_host"], true);
+    assert_eq!(original["color"], "always");
+    assert_eq!(original["pointer_recording"], true);
+    let observed = mcp_request(
+        &session,
+        false,
+        "tools/call",
+        json!({"name": "get_session_status", "arguments": {"name": session.name}}),
+        deadline,
+    );
+    assert_eq!(
+        observed["result"]["structuredContent"]["command"], command,
+        "{observed}"
+    );
+
+    for invalid in [
+        json!({"name": session.name, "cols": 0}),
+        json!({"name": session.name, "command": []}),
+        json!({"name": session.name, "cwd": session.runtime.join("no-such-dir")}),
+        json!({"name": session.name, "command": [session.runtime.join("missing-command")]}),
+    ] {
+        let response = mcp_request(
+            &session,
+            true,
+            "tools/call",
+            json!({"name": "restart_session", "arguments": invalid}),
+            deadline,
+        );
+        assert!(
+            response["error"].is_object() || response["result"]["isError"] == true,
+            "{response}"
+        );
+        let current = status();
+        assert_eq!(current["state"], "running");
+        assert_eq!(current["launch"], original);
+    }
+    assert_success(&session.output(&["send", session.name, "text:after-invalid", "enter"]));
+    wait("OUTPUT:2:after-invalid");
+
+    let reused = call("restart_session", json!({"name": session.name}));
+    assert_eq!(reused["command"], command);
+    wait("READY");
+    assert_eq!(status()["launch"], original);
+    // The CLI must reuse settings from an MCP-created session too.
+    assert_success(&session.output(&["restart", session.name]));
+    wait("READY");
+    assert_eq!(status()["launch"], original);
+
+    let replacement = json!([
+        "/bin/sh",
+        "-c",
+        "stty -echo; printf REPLACED; while IFS= read -r line; do [ \"$line\" = EXIT ] && exit 0; done"
+    ]);
+    let restarted = call(
+        "restart_session",
+        json!({"name": session.name, "command": replacement, "cols": 101}),
+    );
+    assert_eq!(restarted["command"], replacement);
+    assert_eq!(restarted["cols"], 101);
+    wait("REPLACED");
+    let mut expected = original;
+    expected["command"] = replacement;
+    expected["cols"] = json!(101);
+    assert_eq!(status()["launch"], expected);
+
+    assert_success(&session.output(&["send", session.name, "text:EXIT", "enter"]));
+    loop {
+        if call("get_session_status", json!({"name": session.name}))["state"] == "exited" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "session did not exit after input"
+        );
+    }
+    let running = call("list_sessions", json!({}));
+    assert!(running["sessions"].as_array().unwrap().is_empty());
+    let all = call("list_sessions", json!({"all": true}));
+    let retained = all["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == session.name)
+        .unwrap();
+    assert_eq!(retained["state"], "exited");
+    assert_eq!(retained["command"], expected["command"]);
+    let stop = mcp_request(
+        &session,
+        false,
+        "tools/call",
+        json!({"name":"stop_session", "arguments":{"name":session.name}}),
+        deadline,
+    );
+    assert_eq!(stop["result"]["isError"], false, "{stop}");
+    assert!(!session.output(&["status", session.name]).status.success());
 }
 
 #[test]

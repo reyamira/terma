@@ -4,7 +4,15 @@
 
 If the task depends on a visible terminal screen, use the [Terma skill](skills/terma/SKILL.md).
 Examples include navigating a prompt, testing a TUI, driving a REPL, or reproducing a layout bug.
-Inspect existing sessions with MCP. Launch new sessions with the CLI. Wait for a specific change and verify it on the same screen.
+Inspect existing sessions with MCP or the CLI. Launch with the CLI, or MCP when the server enables `--allow-launch`.
+Default MCP exposes no launch or restart tools, including direct calls by name.
+Opt-in `start_session` and `restart_session` affect named persistent detached single sessions, never workspaces.
+Use `list_sessions {"all":true}` to include exited/stale entries; omission defaults to false.
+MCP and CLI share named sessions across processes. Launch success is not screen readiness.
+Wait for a specific change and verify it on the same screen.
+Omit restart `command` to reuse it; an explicit empty array is invalid. Restart preserves settings unless overridden, including enabled pointer recording.
+Launch permission allows arbitrary execution with the server account and environment, not sandboxing; launch arguments offer no environment overrides.
+Use only trusted clients. Avoid secrets in argv and recordings. Get explicit approval before restarting a user's app.
 Use an ordinary shell command when its output is sufficient.
 
 ## Changing Terma

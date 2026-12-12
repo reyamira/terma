@@ -4,7 +4,7 @@ Use [one command](#read-a-screen) for a disposable process, a [named session](#d
 For output, choose a [saved frame](#save-evidence), a [recording](#record-and-export-video), or a [piped stream](#pipes-and-ansi-streams).
 
 Replace `my-terminal-app` with your application. Use a fresh session name for each example.
-Only stop sessions you started or have permission to close.
+Only stop sessions you started or have permission to close. Get explicit approval before restarting a user's app.
 
 ## Read A Screen
 
@@ -57,6 +57,10 @@ terma save demo --format png --out captures/help.png
 terma stop demo
 ```
 
+With `terma mcp --allow-launch`, agents can also [start and restart named detached sessions](mcp.md#launch-and-restart-sessions).
+Default MCP does not expose these tools. CLI and MCP share the same sessions across processes.
+Launch success is not screen readiness; wait for an app-specific cue before sending input.
+
 - `send` accepts `text:<value>`, named keys (`enter`, `escape`, arrows, `tab`, `shift-tab`, `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`), modifier chords including `shift+enter`, and `ctrl-a` through `ctrl-z`. Pipe exact bytes with `--stdin`.
 - `click NAME X Y` sends a primary-button press and release. `drag NAME FROM_X FROM_Y TO_X TO_Y`
   sends a primary press, interpolated held-button motion, and release; `--steps` controls the motion
@@ -74,6 +78,7 @@ terma stop demo
   maximum, so omit `--timeout 5000` and override only when choosing a different limit.
 - `status` reports running/exited state, command, cwd, viewport, and recording path. `list` shows
   running sessions; `list --all` also shows retained exited sessions and stale sockets.
+  MCP `list_sessions {}` matches the default; `list_sessions {"all":true}` includes exited/stale entries.
 - `prune --dry-run` previews retained exited sessions and stale sockets; `prune` removes them without
   deleting recording artifacts.
 - `show --format semantic` reads [structured controls](semantic-controls.md) from a cooperating application launched with `--host opentui`.
@@ -81,7 +86,9 @@ terma stop demo
 - `wait-semantic NAME STATE ID` waits for a semantic condition. `assert-semantic NAME STATE ID` checks it once. See [semantic conditions](semantic-controls.md#semantic-conditions).
 - `wait-count NAME COUNT [ID]` waits for an exact collection count. `assert-count NAME COUNT [ID]` checks once.
 - `resize demo --cols 132 --rows 38` tests responsive layouts.
-- `restart demo` relaunches with the stored command, cwd, viewport, and recording settings.
+- `restart demo` relaunches with stored settings unless overridden, including command, cwd, viewport, recording, and enabled pointer recording.
+  MCP `restart_session` requires `--allow-launch`; omit `command` to reuse it. An explicit empty command array is invalid.
+  Pointer recording requires a recording path. Restart applies to detached single sessions, not workspaces.
 - An exited session keeps its final screen for `show` until stopped.
 
 For [session events](mcp.md#watch-session-activity), subscribe before sending input.

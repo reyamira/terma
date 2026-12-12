@@ -9,7 +9,7 @@ An agent request enters through MCP, the CLI, or the TypeScript client. These pa
 | Area | Source and tests |
 | --- | --- |
 | CLI commands and help | [src/main.rs](src/main.rs); process-level coverage in [tests/cli.rs](tests/cli.rs). |
-| MCP requests for existing named sessions | [src/mcp.rs](src/mcp.rs), with [events](src/mcp/events.rs), [tasks](src/mcp/tasks.rs), and [video](src/mcp/video.rs) helpers; inline tests and [tests/cli.rs](tests/cli.rs). |
+| MCP requests for named sessions and workspaces, with opt-in detached session launch | [src/mcp.rs](src/mcp.rs), with [events](src/mcp/events.rs), [tasks](src/mcp/tasks.rs), and [video](src/mcp/video.rs) helpers; inline tests and [tests/cli.rs](tests/cli.rs). |
 | TypeScript requests for isolated sessions | [packages/test/src/index.ts](packages/test/src/index.ts) starts `terma driver`; [src/driver.rs](src/driver.rs) dispatches JSON Lines requests to embedded sessions. Tests live [beside the client](packages/test/src/index.test.ts) and inside the driver. [vitest.ts](packages/test/src/vitest.ts) adds the Vitest adapter. |
 | PTY lifecycle and named-session control | [src/session.rs](src/session.rs) owns embedded sessions and the named-session socket protocol; [src/workspace.rs](src/workspace.rs) owns windows, panes, layout, attachment, and composed recording. Both contain tests. |
 | Waiting, assertions, and events | [src/session/conditions.rs](src/session/conditions.rs), its [helpers](src/session/conditions), and [src/session/events.rs](src/session/events.rs); inline tests cover these contracts. |

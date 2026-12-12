@@ -82,11 +82,25 @@ pub struct Shot {
 }
 
 /// Environment policy applied to a launched command's color configuration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Deserialize,
+    Serialize,
+    clap::ValueEnum,
+    schemars::JsonSchema,
+    ts_rs::TS,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorMode {
+    /// Preserve the current process color environment.
     Auto,
+    /// Remove NO_COLOR and set common force-color environment variables.
     Always,
+    /// Set common no-color environment variables.
     Never,
 }
 

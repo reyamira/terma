@@ -2,12 +2,12 @@
 
 [Install or upgrade](install.md) · [Try the picker](../README.md#try-a-task) · [For agents](../README.md#for-agents) · [CLI skill](../skills/terma/SKILL.md)
 
-Choose an interface based on who owns the session:
+Choose an interface based on how you want to control the session:
 
 | You want to… | Use |
 | --- | --- |
 | Give an agent access to an app you started | [MCP server](../README.md#connect-over-mcp) |
-| Let the agent launch and operate the app | [CLI and agent skill](../README.md#use-the-cli-skill) |
+| Let the agent launch and operate the app | [Opt-in MCP launch](mcp.md#launch-and-restart-sessions) or [CLI and agent skill](../README.md#use-the-cli-skill) |
 | Watch or take over from your keyboard | [Shared workspace](sessions.md#enter-a-shared-workspace) |
 | Test an app in isolation | [TypeScript and Vitest](typescript-client.md) |
 

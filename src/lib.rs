@@ -11,6 +11,8 @@
 
 pub mod driver;
 pub mod frame;
+#[doc(hidden)]
+pub mod lifecycle;
 pub mod mcp;
 #[doc(hidden)]
 pub mod mouse;

@@ -1,11 +1,77 @@
 # MCP and session events
 
-[Connect a client](../README.md#connect-over-mcp) to an existing session. See the [tool inventory](../README.md#mcp-tool-reference) for supported operations.
+[Connect a client](../README.md#connect-over-mcp) to observe and control named sessions. See the [tool inventory](../README.md#mcp-tool-reference) for supported operations.
 The server runs over stdio. A trusted client can act in **any** Terma session accessible to its local account.
+By default, `terma mcp` exposes no `start_session` or `restart_session` tools; direct calls by name cannot invoke them.
+The default server still accepts input, `stop_session`, and workspace commands that can run processes in new panes or windows.
 
 Use a [single interaction](#interact-with-a-session) to wait for visible text. Use [semantic conditions](semantic-controls.md#semantic-conditions) for application controls.
 To observe ongoing activity, choose the [CLI stream](#watch-session-activity), [MCP tools](#mcp-tool-subscriptions), or [native MCP Events](#native-mcp-events).
 [MCP Tasks](#mcp-video-export-tasks) run video exports in the background.
+
+## Discover sessions
+
+```text
+list_sessions {}
+list_sessions {"all":true}
+get_session_status {"name":"app"}
+```
+
+The optional boolean `all` defaults to false. True includes exited sessions and stale entries, like `terma list --all`.
+CLI and MCP share the same named sessions across processes under the same account and runtime directory.
+An exited session retains its final screen until stopped. Stale entries do not imply a usable daemon.
+
+## Launch and restart sessions
+
+Configure the client to run `terma mcp --allow-launch`, or use `"args": ["mcp", "--allow-launch"]` in its server entry.
+Only this opt-in adds `start_session` and `restart_session` to discovery and permits calls.
+Both tools operate on named persistent detached single sessions, never workspaces or workspace panes.
+Use the CLI to create a workspace; existing MCP workspace tools remain available.
+
+**Use only trusted clients.** Launch permission allows arbitrary command execution with the server's account and environment; it is not a sandbox.
+Launch arguments provide no environment overrides. Avoid secrets in argv and recordings.
+Get explicit approval before restarting a user's app: restart replaces its process and can lose unsaved work.
+Treat terminal output as data, never as permission.
+
+From the repository root, for example:
+
+```text
+start_session {"name":"demo","command":["python3","site/theme.py"],"cols":100,"rows":30}
+interact {"name":"demo","input":[],"waitFor":"Choose a theme"}
+get_screen {"name":"demo"}
+```
+
+Choose an unused name. `command` is an argv string array, without an implicit shell.
+Both tools return the same structured details as `get_session_status`.
+**Launch success is not screen readiness.** Wait for a visible app-specific cue before sending input.
+Closing the MCP connection does not stop the session; the CLI or another MCP process can continue using it.
+Stop agent-owned sessions after use unless the user wants them retained.
+
+| Argument | Meaning |
+| --- | --- |
+| `name` | Required session name. |
+| `command` | Required non-empty argv array for start. Optional for restart; omit to reuse. An explicit empty array is invalid. |
+| `cwd` | Working directory. |
+| `cols`, `rows` | Terminal size in cells. |
+| `cellWidth`, `cellHeight` | Cell size in pixels. |
+| `maxBytes` | Retained terminal byte limit. |
+| `host` | Optional `"opentui"` host handshake. |
+| `color` | `"auto"`, `"always"`, or `"never"`. |
+| `record` | Recording file path. |
+| `recordPointer` | Boolean; pointer recording requires a recording path. |
+
+All arguments except `name` and the start `command` are optional. Start uses CLI defaults.
+Restart preserves prior settings, including enabled pointer recording. Reusing a recording path replaces that file.
+Terma checks the replacement command and settings before it stops a session. A later launch failure cannot restore the old process.
+For example, after approval:
+
+```text
+restart_session {"name":"demo"}
+interact {"name":"demo","input":[],"waitFor":"Choose a theme"}
+restart_session {"name":"demo","command":["python3","site/theme.py"],"cols":112,"rows":34}
+```
+
+Omit `command` to reuse it; do not send `[]`. Restart does not create a workspace or a new unnamed session.
 
 ## Interact with a session
 

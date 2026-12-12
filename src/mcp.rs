@@ -3,16 +3,18 @@
 use std::fs;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
+    handler::server::router::tool::{ToolRoute, ToolRouter},
     handler::server::wrapper::{Json, Parameters},
     model::{
-        CallToolResponse, CancelTaskParams, CustomRequest, CustomResult, GetTaskParams,
-        GetTaskResult, Implementation, InitializeRequestParams, InitializeResult,
-        ServerCapabilities, ServerConfig, UpdateTaskParams,
+        CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock, CustomRequest,
+        CustomResult, GetTaskParams, GetTaskResult, Implementation, InitializeRequestParams,
+        InitializeResult, ServerCapabilities, ServerConfig, Tool, UpdateTaskParams,
     },
     schemars,
     service::RequestContext,
@@ -23,7 +25,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, ReadBuf, Stdin};
 use tokio_util::sync::CancellationToken;
 
-use crate::{render, session};
+use crate::lifecycle::{Target, path_string, state};
+use crate::{lifecycle, render, session};
+use operation_contract::Surface;
 
 mod events;
 mod tasks;
@@ -36,14 +40,74 @@ use events::{
     EventSubscriptions, NextEvent, NextRequest, SubscribeRequest, Subscribed, UnsubscribeRequest,
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Terma {
     events: EventSubscriptions,
+    router: Arc<ToolRouter<Self>>,
+}
+
+impl Default for Terma {
+    fn default() -> Self {
+        Self {
+            events: EventSubscriptions::default(),
+            router: Arc::new(Self::tool_router()),
+        }
+    }
+}
+
+impl Terma {
+    fn tool_router() -> ToolRouter<Self> {
+        let mut router = Self::base_router();
+        register_lifecycle(&mut router, Surface::Mcp);
+        router
+    }
+
+    /// Allow arbitrary process launch as the server user. Only for trusted clients.
+    pub fn with_launch() -> Self {
+        let mut router = Self::tool_router();
+        register_lifecycle(&mut router, lifecycle::launch_surface());
+        Self {
+            events: EventSubscriptions::default(),
+            router: Arc::new(router),
+        }
+    }
+}
+
+fn register_lifecycle(router: &mut ToolRouter<Terma>, surface: Surface) {
+    let operations = lifecycle::registry().operations(surface.clone());
+    let tools: Vec<Tool> = serde_json::from_value(operations).expect("named session tool schemas");
+    for mut tool in tools {
+        // stop_session retains its original plain-text result.
+        if tool
+            .output_schema
+            .as_ref()
+            .is_some_and(|schema| schema["type"] == "string")
+        {
+            tool.output_schema = None;
+        }
+        let surface = surface.clone();
+        router.add_route(ToolRoute::new_dyn(tool, move |ctx| {
+            let surface = surface.clone();
+            Box::pin(async move {
+                let arguments = serde_json::Value::Object(ctx.arguments.unwrap_or_default());
+                let result =
+                    blocking(move || lifecycle::dispatch(surface, &ctx.name, arguments)).await;
+                Ok(match result {
+                    Ok(serde_json::Value::String(text)) => {
+                        CallToolResult::success(vec![ContentBlock::text(text)])
+                    }
+                    Ok(value) => CallToolResult::structured(value),
+                    Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
+                }
+                .into())
+            })
+        }));
+    }
 }
 
 type Context = RequestContext<RoleServer>;
 
-#[rmcp::tool_handler]
+#[rmcp::tool_handler(router = self.router)]
 impl ServerHandler for Terma {
     fn get_info(&self) -> ServerConfig {
         let mut capabilities = ServerCapabilities::builder()
@@ -106,12 +170,6 @@ impl ServerHandler for Terma {
         tasks::lookup(context, request.task_id, true).await?;
         Ok(())
     }
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-struct SessionName {
-    #[schemars(description = "Named Terma session")]
-    name: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -596,25 +654,6 @@ fn default_resize_cells() -> u16 {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct SessionSummary {
-    name: String,
-    state: Option<String>,
-    command: Option<Vec<String>>,
-    cwd: Option<String>,
-    cols: Option<u16>,
-    rows: Option<u16>,
-    recording: Option<bool>,
-    error: Option<String>,
-    unavailable: Option<String>,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-struct SessionList {
-    sessions: Vec<SessionSummary>,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
 struct PaneSummary {
     id: u32,
     active: bool,
@@ -670,33 +709,6 @@ struct WorkspaceContext {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-struct ProcessExit {
-    code: u32,
-    signal: Option<String>,
-    success: bool,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-struct SessionDetails {
-    name: String,
-    state: String,
-    exit: Option<ProcessExit>,
-    command: Vec<String>,
-    cwd: String,
-    cols: u16,
-    rows: u16,
-    cell_width: u16,
-    cell_height: u16,
-    idle_for_ms: Option<u64>,
-    has_visible_content: bool,
-    recording: bool,
-    recording_path: Option<String>,
-    logs_truncated: bool,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
 struct Screen {
     name: String,
     text: String,
@@ -714,7 +726,7 @@ struct ScreenArtifact {
     rows: u16,
 }
 
-#[tool_router]
+#[tool_router(router = base_router)]
 impl Terma {
     #[tool(
         description = "Export a local Terma recording to a new MP4 file with ffmpeg. Returns a task for MCP Tasks clients; otherwise waits and returns the output path. Never overwrites a file."
@@ -766,51 +778,6 @@ impl Terma {
         Ok(format!("unsubscribed {subscription}"))
     }
 
-    #[tool(description = "List running local Terma sessions")]
-    async fn list_sessions(&self) -> Result<Json<SessionList>, String> {
-        blocking(|| {
-            let sessions = session::list().map_err(format_error)?;
-            Ok(Json(SessionList {
-                sessions: sessions
-                    .into_iter()
-                    .filter(|entry| {
-                        entry
-                            .status
-                            .as_ref()
-                            .is_some_and(|status| status.state == session::SessionState::Running)
-                    })
-                    .map(|entry| {
-                        let status = entry.status;
-                        SessionSummary {
-                            name: entry.name,
-                            state: status.as_ref().map(|value| state(value.state).to_owned()),
-                            command: status.as_ref().map(|value| value.launch.command.clone()),
-                            cwd: status.as_ref().map(|value| path_string(&value.launch.cwd)),
-                            cols: status.as_ref().map(|value| value.cols),
-                            rows: status.as_ref().map(|value| value.rows),
-                            recording: status.as_ref().map(|value| value.recording),
-                            error: entry.error,
-                            unavailable: entry.unavailable.map(|reason| format!("{reason:?}")),
-                        }
-                    })
-                    .collect(),
-            }))
-        })
-        .await
-    }
-
-    #[tool(description = "Get structured status and launch details for a named terminal session")]
-    async fn get_session_status(
-        &self,
-        Parameters(SessionName { name }): Parameters<SessionName>,
-    ) -> Result<Json<SessionDetails>, String> {
-        blocking(move || {
-            let status = session::status(&name).map_err(format_error)?;
-            Ok(Json(session_details(name, status)))
-        })
-        .await
-    }
-
     #[tool(description = "List stable panes in a named Terma workspace")]
     async fn list_panes(
         &self,
@@ -827,7 +794,7 @@ impl Terma {
     #[tool(description = "List stable named windows in a Terma workspace")]
     async fn list_windows(
         &self,
-        Parameters(SessionName { name }): Parameters<SessionName>,
+        Parameters(Target { name }): Parameters<Target>,
     ) -> Result<Json<WindowList>, String> {
         blocking(move || {
             session::windows(&name)
@@ -1356,18 +1323,6 @@ impl Terma {
         })
         .await
     }
-
-    #[tool(description = "Stop a named terminal session and its child process")]
-    async fn stop_session(
-        &self,
-        Parameters(SessionName { name }): Parameters<SessionName>,
-    ) -> Result<String, String> {
-        blocking(move || {
-            session::stop(&name).map_err(format_error)?;
-            Ok(format!("stopped {name}"))
-        })
-        .await
-    }
 }
 
 // rmcp drains in-flight responses before cancelling request tokens on EOF.
@@ -1395,14 +1350,20 @@ impl AsyncRead for ClientInput {
 }
 
 pub async fn serve() -> anyhow::Result<()> {
-    let server = Terma::default();
-    let (stdin, stdout) = stdio();
-    let input = ClientInput {
-        stdin,
-        disconnected: server.events.disconnected.clone(),
-    };
-    server.serve((input, stdout)).await?.waiting().await?;
-    Ok(())
+    Terma::default().serve_stdio().await
+}
+
+impl Terma {
+    /// Serve this configuration until the client closes standard input.
+    pub async fn serve_stdio(self) -> anyhow::Result<()> {
+        let (stdin, stdout) = stdio();
+        let input = ClientInput {
+            stdin,
+            disconnected: self.events.disconnected.clone(),
+        };
+        self.serve((input, stdout)).await?.waiting().await?;
+        Ok(())
+    }
 }
 
 fn capture(request: ScreenRequest) -> Result<Screen, String> {
@@ -1506,33 +1467,6 @@ fn workspace_context(context: session::WorkspaceContext) -> WorkspaceContext {
     }
 }
 
-fn session_details(name: String, status: session::SessionStatus) -> SessionDetails {
-    SessionDetails {
-        name,
-        state: state(status.state).to_owned(),
-        exit: status.exit.map(|exit| ProcessExit {
-            code: exit.code,
-            signal: exit.signal,
-            success: exit.success,
-        }),
-        command: status.launch.command,
-        cwd: path_string(&status.launch.cwd),
-        cols: status.cols,
-        rows: status.rows,
-        cell_width: status.cell_width,
-        cell_height: status.cell_height,
-        idle_for_ms: status.idle_for_ms,
-        has_visible_content: status.has_visible_content,
-        recording: status.recording,
-        recording_path: status.launch.record.as_deref().map(path_string),
-        logs_truncated: status.logs_truncated,
-    }
-}
-
-fn path_string(path: &std::path::Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
 async fn blocking<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -1573,13 +1507,6 @@ fn key_bytes(key: Key) -> &'static [u8] {
         Key::End => b"\x1b[F",
         Key::PageUp => b"\x1b[5~",
         Key::PageDown => b"\x1b[6~",
-    }
-}
-
-fn state(value: session::SessionState) -> &'static str {
-    match value {
-        session::SessionState::Running => "running",
-        session::SessionState::Exited => "exited",
     }
 }
 
@@ -1637,6 +1564,26 @@ mod tests {
         .unwrap();
         assert_eq!(save.pane, Some(3));
         assert_eq!(save.pixel_ratio, 2.0);
+    }
+
+    #[test]
+    fn trusted_mcp_covers_the_cli_session_lifecycle() {
+        let standard = Terma::default();
+        let trusted = Terma::with_launch();
+        let cli = lifecycle::registry().operations(Surface::Cli);
+        for operation in cli.as_array().unwrap() {
+            let name = operation["operation"].as_str().unwrap();
+            let tool = trusted
+                .router
+                .get(name)
+                .expect("missing lifecycle operation");
+            let privileged = matches!(name, "start_session" | "restart_session");
+            assert_eq!(standard.router.get(name).is_none(), privileged, "{name}");
+            assert_eq!(
+                tool.input_schema.get("required"),
+                operation["inputSchema"].get("required")
+            );
+        }
     }
 
     #[test]
@@ -2355,7 +2302,7 @@ mod tests {
         let window_schema = serde_json::to_value(windows.output_schema.as_ref().unwrap()).unwrap();
         let context_schema = serde_json::to_value(context.output_schema.as_ref().unwrap()).unwrap();
 
-        let summary_properties = &list_schema["$defs"]["SessionSummary"]["properties"];
+        let summary_properties = &list_schema["properties"]["sessions"]["items"]["properties"];
         assert!(summary_properties.get("command").is_some());
         assert!(summary_properties.get("cwd").is_some());
 
@@ -2459,63 +2406,6 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|value| value == "timeoutMs")
-        );
-    }
-
-    #[test]
-    fn maps_full_session_status_to_the_mcp_contract() {
-        let details = session_details(
-            "editor".to_owned(),
-            session::SessionStatus {
-                state: session::SessionState::Exited,
-                exit: Some(session::ProcessExit {
-                    code: 7,
-                    signal: Some("SIGTERM".to_owned()),
-                    success: false,
-                }),
-                cols: 120,
-                rows: 40,
-                cell_width: 9,
-                cell_height: 18,
-                idle_for_ms: Some(250),
-                has_visible_content: true,
-                recording: true,
-                logs_truncated: true,
-                launch: session::SessionLaunch {
-                    command: vec!["nvim".to_owned(), "README.md".to_owned()],
-                    cwd: "/tmp/project".into(),
-                    record: Some("/tmp/editor.terma".into()),
-                    cols: 80,
-                    rows: 24,
-                    cell_width: 8,
-                    cell_height: 16,
-                    max_bytes: 1024,
-                    opentui_host: false,
-                    color: crate::shot::ColorMode::Auto,
-                    pointer_recording: false,
-                },
-            },
-        );
-        let value = serde_json::to_value(details).unwrap();
-
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "name": "editor",
-                "state": "exited",
-                "exit": { "code": 7, "signal": "SIGTERM", "success": false },
-                "command": ["nvim", "README.md"],
-                "cwd": "/tmp/project",
-                "cols": 120,
-                "rows": 40,
-                "cellWidth": 9,
-                "cellHeight": 18,
-                "idleForMs": 250,
-                "hasVisibleContent": true,
-                "recording": true,
-                "recordingPath": "/tmp/editor.terma",
-                "logsTruncated": true,
-            })
         );
     }
 }

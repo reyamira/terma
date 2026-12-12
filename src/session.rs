@@ -44,7 +44,8 @@ const SEMANTIC_CONDITIONS_PROTOCOL_VERSION: u8 = 15;
 const SEMANTIC_SELECTORS_PROTOCOL_VERSION: u8 = 16;
 const SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION: u8 = 17;
 const SEMANTIC_FILTERED_ACTIONS_PROTOCOL_VERSION: u8 = 18;
-const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_FILTERED_ACTIONS_PROTOCOL_VERSION;
+const SESSION_KIND_PROTOCOL_VERSION: u8 = 19;
+const CURRENT_PROTOCOL_VERSION: u8 = SESSION_KIND_PROTOCOL_VERSION;
 pub(crate) const MAX_SEMANTIC_ELEMENT: u64 = 9_007_199_254_740_991;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
@@ -266,6 +267,22 @@ pub struct SessionLaunch {
     pub pointer_recording: bool,
 }
 
+impl SessionLaunch {
+    pub(crate) fn options(&self) -> Options {
+        Options {
+            cols: self.cols,
+            rows: self.rows,
+            cell_width: self.cell_width,
+            cell_height: self.cell_height,
+            max_bytes: self.max_bytes,
+            opentui_host: self.opentui_host,
+            color: self.color,
+            pointer_recording: self.pointer_recording,
+            ..Options::default()
+        }
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -307,7 +324,9 @@ pub struct NamedSessionStatus {
 }
 
 /// Why a named session socket could not report normal status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableReason {
     Stale,
@@ -1630,6 +1649,13 @@ impl Request {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum SessionKind {
+    Direct,
+    Workspace,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Response {
     #[serde(default)]
@@ -1637,6 +1663,8 @@ struct Response {
     error: Option<String>,
     captured: Option<Shot>,
     status: Option<SessionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_kind: Option<SessionKind>,
     logs: Option<Vec<u8>>,
     #[serde(default)]
     panes: Option<Vec<crate::workspace::PaneStatus>>,
@@ -1659,6 +1687,7 @@ impl Default for Response {
             error: None,
             captured: None,
             status: None,
+            session_kind: None,
             logs: None,
             panes: None,
             windows: None,
@@ -1714,16 +1743,12 @@ pub fn start(
     implementation::start(name, command, cwd, record, options)
 }
 
-#[doc(hidden)]
-pub fn restart(
+pub(crate) fn restart_with(
     name: &str,
-    command: &[String],
-    cwd: Option<&Path>,
-    record: Option<&Path>,
-    options: &Options,
+    resolve: impl FnOnce(SessionLaunch) -> Result<SessionLaunch>,
 ) -> Result<()> {
     validate_name(name)?;
-    implementation::restart(name, command, cwd, record, options)
+    implementation::restart_with(name, resolve)
 }
 
 #[doc(hidden)]
@@ -2552,7 +2577,8 @@ mod implementation {
     use super::events::{Hub, Source};
     use super::{
         ATTACHED_TERMINAL_ERROR, NamedSessionStatus, ProtocolCapability, PruneKind, Request,
-        Response, SemanticSnapshotResult, Session, SessionState, TabPosition, UnavailableReason,
+        Response, SemanticSnapshotResult, Session, SessionKind, SessionLaunch, SessionState,
+        TabPosition, UnavailableReason,
     };
     use crate::shot::{self, Options};
     use crate::workspace::{Workspace, WorkspaceAttachmentOptions, WorkspaceTerminal};
@@ -2692,33 +2718,177 @@ mod implementation {
         start_locked(name, command, cwd, record, options, &runtime)
     }
 
-    pub fn restart(
+    pub fn restart_with(
         name: &str,
-        command: &[String],
-        cwd: Option<&Path>,
-        record: Option<&Path>,
-        options: &Options,
+        resolve: impl FnOnce(SessionLaunch) -> Result<SessionLaunch>,
     ) -> Result<()> {
-        if command.is_empty() {
-            bail!("provide a command after --");
-        }
-        let runtime = runtime_dir()?;
-        ensure_socket_path(&runtime.join(format!("{name}.sock")))?;
-        let _lock = StartLock::acquire(&runtime.join(format!("{name}.lock")))?;
+        restart_with_in(&runtime_dir()?, name, resolve)
+    }
+
+    fn restart_with_in(
+        runtime: &Path,
+        name: &str,
+        resolve: impl FnOnce(SessionLaunch) -> Result<SessionLaunch>,
+    ) -> Result<()> {
         let socket = runtime.join(format!("{name}.sock"));
-        if let Ok(response) = request(&socket, &Request::Stop) {
-            if let Some(error) = response.error {
-                bail!(error);
+        ensure_socket_path(&socket)?;
+        let _lock = StartLock::acquire(&runtime.join(format!("{name}.lock")))?;
+        let response = request_with_timeout(&socket, &Request::Status, Some(CONTROL_TIMEOUT))
+            .with_context(|| format!("read session {name:?} before restart"))?;
+        if let Some(error) = &response.error {
+            bail!("{error}");
+        }
+        match response.session_kind {
+            Some(SessionKind::Workspace) => bail!("cannot restart workspace {name:?} as a session"),
+            Some(SessionKind::Direct)
+                if response.protocol_version >= super::SESSION_KIND_PROTOCOL_VERSION => {}
+            _ if response.protocol_version >= super::SESSION_KIND_PROTOCOL_VERSION => {
+                bail!("session did not identify its kind; refusing to restart");
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while request(&socket, &Request::Ping).is_ok() {
-                if Instant::now() >= deadline {
-                    bail!("timed out stopping session {name:?} before restart");
+            _ => {
+                ProtocolCapability::Window.require(&response)?;
+                // Workspaces also start with pane 0. Only this established direct-session
+                // refusal distinguishes older daemons without a typed status marker.
+                let windows =
+                    request_with_timeout(&socket, &Request::Windows, Some(CONTROL_TIMEOUT))?;
+                if windows.protocol_version != response.protocol_version
+                    || windows.error.as_deref() != Some("only workspaces support named windows")
+                    || windows.windows.is_some()
+                {
+                    bail!("cannot prove {name:?} is a direct session; refusing to restart");
                 }
-                thread::sleep(Duration::from_millis(10));
             }
         }
-        start_locked(name, command, cwd, record, options, &runtime)
+        let previous = response
+            .status
+            .context("session did not return status")?
+            .launch;
+        let mut launch = resolve(previous)?;
+        validate_restart_launch(&mut launch)?;
+        let options = launch.options();
+        let response = request_with_timeout(&socket, &Request::Stop, Some(CONTROL_TIMEOUT))?;
+        if let Some(error) = response.error {
+            bail!(error);
+        }
+        let deadline = Instant::now() + CONTROL_TIMEOUT;
+        // Stop is acknowledged before the daemon unlinks its socket. A ping in
+        // that gap can be reset, and rebinding early lets cleanup unlink the
+        // replacement. Keep the name locked until the old endpoint is gone.
+        while socket
+            .try_exists()
+            .context("check session socket removal")?
+        {
+            if Instant::now() >= deadline {
+                bail!("timed out stopping session {name:?} before restart");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        start_locked(
+            name,
+            &launch.command,
+            Some(&launch.cwd),
+            launch.record.as_deref(),
+            &options,
+            runtime,
+        )
+    }
+
+    fn validate_restart_launch(launch: &mut SessionLaunch) -> Result<()> {
+        if launch.command.first().is_none_or(String::is_empty) {
+            bail!("program name must not be empty");
+        }
+        if launch
+            .command
+            .iter()
+            .any(|argument| argument.contains('\0'))
+        {
+            bail!("argv values cannot contain NUL");
+        }
+        if launch.cwd.as_os_str().as_bytes().contains(&0) {
+            bail!("session working directory cannot contain NUL");
+        }
+        launch.cwd =
+            fs::canonicalize(&launch.cwd).context("canonicalize session working directory")?;
+        if !launch.cwd.is_dir() {
+            bail!("session working directory must be a directory");
+        }
+        validate_restart_executable(&mut launch.command[0], &launch.cwd)?;
+        if let Some(record) = &mut launch.record {
+            if record.as_os_str().is_empty() || record.as_os_str().as_bytes().contains(&0) {
+                bail!("recording path must be non-empty and cannot contain NUL");
+            }
+            if !record.is_absolute() {
+                *record = std::env::current_dir()
+                    .context("resolve recording output directory")?
+                    .join(&*record);
+            }
+            match fs::metadata(&*record) {
+                Ok(metadata) => {
+                    if !metadata.is_file() || metadata.permissions().readonly() {
+                        bail!("recording path must be a writable file");
+                    }
+                    OpenOptions::new()
+                        .write(true)
+                        .open(&*record)
+                        .context("open recording output without truncation")?;
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    for parent in record.ancestors().skip(1) {
+                        match fs::metadata(parent) {
+                            Ok(metadata) => {
+                                if !metadata.is_dir() || metadata.permissions().readonly() {
+                                    bail!("recording parent must be a writable directory");
+                                }
+                                break;
+                            }
+                            Err(error) if error.kind() == ErrorKind::NotFound => {}
+                            Err(error) => return Err(error).context("inspect recording parent"),
+                        }
+                    }
+                }
+                Err(error) => return Err(error).context("inspect recording output"),
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_restart_executable(program: &mut String, cwd: &Path) -> Result<()> {
+        let executable = |path: &Path| -> bool {
+            let Ok(metadata) = fs::metadata(path) else {
+                return false;
+            };
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+            let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+                return false;
+            };
+            unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+        };
+        if program.contains('/') {
+            if !executable(&cwd.join(&*program)) {
+                bail!("program {program:?} is missing or is not executable");
+            }
+            // portable-pty treats only ./ and ../ as explicitly cwd-relative.
+            // Preserve direct paths such as bin/app instead of searching PATH for them.
+            if Path::new(&*program).is_relative()
+                && !matches!(
+                    Path::new(&*program).components().next(),
+                    Some(std::path::Component::CurDir | std::path::Component::ParentDir)
+                )
+            {
+                program.insert_str(0, "./");
+            }
+            return Ok(());
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            for entry in std::env::split_paths(&path) {
+                if executable(&cwd.join(entry).join(&*program)) {
+                    return Ok(());
+                }
+            }
+        }
+        bail!("program {program:?} is missing or is not executable on PATH");
     }
 
     fn start_locked(
@@ -2730,9 +2900,13 @@ mod implementation {
         runtime: &Path,
     ) -> Result<()> {
         let socket = runtime.join(format!("{name}.sock"));
-        if socket.exists() {
-            if request(&socket, &Request::Ping).is_ok() {
-                bail!("session {name:?} is already running");
+        if socket.try_exists()? {
+            match request(&socket, &Request::Ping) {
+                Ok(_) => bail!("session {name:?} is already running"),
+                Err(error) if stale_socket_error(&error) => {}
+                Err(error) => {
+                    return Err(error).context("refusing to replace an unresponsive session");
+                }
             }
             match fs::remove_file(&socket) {
                 Ok(()) => {}
@@ -3753,7 +3927,10 @@ mod implementation {
             | Request::SubscribeSemanticFiltered { .. } => {
                 unreachable!("handled by the streaming transport")
             }
-            Request::Status => response.status = Some(session.status()?),
+            Request::Status => {
+                response.status = Some(session.status()?);
+                response.session_kind = Some(SessionKind::Direct);
+            }
             Request::Send {
                 input,
                 pace_ms,
@@ -3970,7 +4147,10 @@ mod implementation {
             | Request::SubscribeSemanticFiltered { .. } => {
                 unreachable!("handled by the streaming transport")
             }
-            Request::Status => response.status = Some(workspace.status()?),
+            Request::Status => {
+                response.status = Some(workspace.status()?);
+                response.session_kind = Some(SessionKind::Workspace);
+            }
             Request::Send {
                 input,
                 pace_ms,
@@ -4333,6 +4513,233 @@ mod implementation {
         use super::*;
         use crate::session::{MouseInput, PointerButton, PointerPhase};
         use crate::terminal_theme::TerminalTheme;
+
+        struct RestartFixture {
+            runtime: PathBuf,
+        }
+
+        impl RestartFixture {
+            fn new() -> Self {
+                let runtime = std::env::temp_dir().join(format!(
+                    "tr-restart-{}-{:?}",
+                    std::process::id(),
+                    std::thread::current().id()
+                ));
+                fs::create_dir_all(&runtime).unwrap();
+                Self { runtime }
+            }
+
+            fn status(&self, version: u8, kind: Option<SessionKind>) -> Response {
+                Response {
+                    protocol_version: version,
+                    session_kind: kind,
+                    status: Some(super::super::SessionStatus {
+                        state: SessionState::Running,
+                        exit: None,
+                        cols: 80,
+                        rows: 24,
+                        cell_width: 9,
+                        cell_height: 18,
+                        idle_for_ms: None,
+                        has_visible_content: false,
+                        recording: false,
+                        logs_truncated: false,
+                        launch: SessionLaunch {
+                            command: vec!["sh".to_owned()],
+                            cwd: self.runtime.clone(),
+                            record: None,
+                            cols: 80,
+                            rows: 24,
+                            cell_width: 9,
+                            cell_height: 18,
+                            max_bytes: 1024,
+                            opentui_host: false,
+                            color: shot::ColorMode::Auto,
+                            pointer_recording: false,
+                        },
+                    }),
+                    ..Response::default()
+                }
+            }
+
+            fn server(
+                &self,
+                exchanges: Vec<(Request, Option<Response>)>,
+            ) -> thread::JoinHandle<UnixListener> {
+                let listener = UnixListener::bind(self.runtime.join("app.sock")).unwrap();
+                thread::spawn(move || {
+                    for (expected, response) in exchanges {
+                        let (mut stream, _) = listener.accept().unwrap();
+                        stream.set_read_timeout(Some(CONTROL_TIMEOUT)).unwrap();
+                        let actual: Request = serde_json::from_reader(&mut stream).unwrap();
+                        assert_eq!(
+                            serde_json::to_value(actual).unwrap(),
+                            serde_json::to_value(expected).unwrap()
+                        );
+                        if let Some(response) = response {
+                            write_response(&mut stream, &response).unwrap();
+                        }
+                        stream.shutdown(std::net::Shutdown::Both).unwrap();
+                    }
+                    listener
+                })
+            }
+
+            fn assert_no_more_requests(&self, server: thread::JoinHandle<UnixListener>) {
+                let listener = server.join().unwrap();
+                listener.set_nonblocking(true).unwrap();
+                assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+                drop(listener);
+                fs::remove_file(self.runtime.join("app.sock")).unwrap();
+            }
+        }
+
+        impl Drop for RestartFixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.runtime);
+            }
+        }
+
+        #[test]
+        fn restart_rejects_workspaces_missing_markers_and_ambiguous_old_daemons() {
+            let fixture = RestartFixture::new();
+            let version = super::super::CURRENT_PROTOCOL_VERSION;
+            for (version, kind, windows) in [
+                (version, Some(SessionKind::Workspace), None),
+                (version, None, None),
+                (
+                    18,
+                    None,
+                    Some(Some(Response {
+                        protocol_version: 18,
+                        windows: Some(vec![]),
+                        ..Response::default()
+                    })),
+                ),
+                (
+                    18,
+                    None,
+                    Some(Some(Response {
+                        protocol_version: 18,
+                        ..Response::default()
+                    })),
+                ),
+                (18, None, Some(None)),
+            ] {
+                let mut exchanges = vec![(Request::Status, Some(fixture.status(version, kind)))];
+                if let Some(windows) = windows {
+                    exchanges.push((Request::Windows, windows));
+                }
+                let server = fixture.server(exchanges);
+                let mut resolved = false;
+                assert!(
+                    restart_with_in(&fixture.runtime, "app", |_| {
+                        resolved = true;
+                        bail!("resolver must not run");
+                    })
+                    .is_err()
+                );
+                assert!(!resolved);
+                fixture.assert_no_more_requests(server);
+            }
+            let mut resolved = false;
+            assert!(
+                restart_with_in(&fixture.runtime, "missing", |_| {
+                    resolved = true;
+                    bail!("resolver must not run");
+                })
+                .is_err()
+            );
+            assert!(!resolved);
+        }
+
+        #[test]
+        fn restart_resolves_current_and_v18_settings_under_lock_before_stop() {
+            let fixture = RestartFixture::new();
+            for version in [18, super::super::CURRENT_PROTOCOL_VERSION] {
+                let kind = (version >= super::super::SESSION_KIND_PROTOCOL_VERSION)
+                    .then_some(SessionKind::Direct);
+                let mut exchanges = vec![(Request::Status, Some(fixture.status(version, kind)))];
+                if kind.is_none() {
+                    exchanges.push((
+                        Request::Windows,
+                        Some(Response {
+                            protocol_version: version,
+                            error: Some("only workspaces support named windows".to_owned()),
+                            ..Response::default()
+                        }),
+                    ));
+                }
+                let server = fixture.server(exchanges);
+                let error = restart_with_in(&fixture.runtime, "app", |previous| {
+                    assert_eq!(previous.command, ["sh"]);
+                    assert!(StartLock::acquire(&fixture.runtime.join("app.lock")).is_err());
+                    bail!("invalid replacement");
+                })
+                .unwrap_err();
+                assert_eq!(error.to_string(), "invalid replacement");
+                fixture.assert_no_more_requests(server);
+                assert!(StartLock::acquire(&fixture.runtime.join("app.lock")).is_ok());
+            }
+        }
+
+        #[test]
+        fn restart_preflight_and_dropped_stop_do_not_start_a_replacement() {
+            let fixture = RestartFixture::new();
+            let record = fixture.runtime.join("saved.terma");
+            fs::write(&record, b"preserve existing recording").unwrap();
+            fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+            let version = super::super::CURRENT_PROTOCOL_VERSION;
+            for invalid in 0..10 {
+                let server = fixture.server(vec![(
+                    Request::Status,
+                    Some(fixture.status(version, Some(SessionKind::Direct))),
+                )]);
+                assert!(
+                    restart_with_in(&fixture.runtime, "app", |mut launch| {
+                        launch.record = Some(record.clone());
+                        match invalid {
+                            0 => launch.command[0].clear(),
+                            1 => launch.command.push("bad\0argument".to_owned()),
+                            2 => launch.cwd = fixture.runtime.join("missing"),
+                            3 => launch.cwd = record.clone(),
+                            4 => launch.cwd = PathBuf::from("bad\0cwd"),
+                            5 => launch.record = Some(PathBuf::from("bad\0record")),
+                            6 => launch.record = Some(fixture.runtime.clone()),
+                            7 => {
+                                launch.command[0] = format!(
+                                    "missing-{}",
+                                    fixture.runtime.file_name().unwrap().to_string_lossy()
+                                )
+                            }
+                            8 => launch.command[0] = "./missing-program".to_owned(),
+                            9 => launch.command[0] = record.to_str().unwrap().to_owned(),
+                            _ => unreachable!(),
+                        }
+                        Ok(launch)
+                    })
+                    .is_err()
+                );
+                fixture.assert_no_more_requests(server);
+                assert_eq!(fs::read(&record).unwrap(), b"preserve existing recording");
+            }
+            let server = fixture.server(vec![
+                (
+                    Request::Status,
+                    Some(fixture.status(version, Some(SessionKind::Direct))),
+                ),
+                (Request::Stop, None),
+            ]);
+            assert!(
+                restart_with_in(&fixture.runtime, "app", |mut launch| {
+                    launch.record = Some(record.clone());
+                    Ok(launch)
+                })
+                .is_err()
+            );
+            fixture.assert_no_more_requests(server);
+            assert_eq!(fs::read(&record).unwrap(), b"preserve existing recording");
+        }
 
         fn invalid_semantic_actions() -> Vec<(Request, &'static str)> {
             let deadline = crate::semantic::deadline_unix_ms(Duration::from_secs(5)).unwrap();
@@ -4788,7 +5195,9 @@ mod implementation {
 
 #[cfg(not(unix))]
 mod implementation {
-    use super::{NamedSessionStatus, Options, PruneKind, Request, Response, TabPosition};
+    use super::{
+        NamedSessionStatus, Options, PruneKind, Request, Response, SessionLaunch, TabPosition,
+    };
     use anyhow::{Result, bail};
     use std::path::{Path, PathBuf};
 
@@ -4815,12 +5224,9 @@ mod implementation {
     ) -> Result<()> {
         bail!("persistent sessions require Unix sockets")
     }
-    pub fn restart(
+    pub fn restart_with(
         _: &str,
-        _: &[String],
-        _: Option<&Path>,
-        _: Option<&Path>,
-        _: &Options,
+        _: impl FnOnce(SessionLaunch) -> Result<SessionLaunch>,
     ) -> Result<()> {
         bail!("persistent sessions require Unix sockets")
     }
@@ -5187,10 +5593,9 @@ mod tests {
                 .to_string()
                 .contains("restart it with the current terma")
         );
-        assert_eq!(
-            Response::default().protocol_version,
-            SEMANTIC_FILTERED_ACTIONS_PROTOCOL_VERSION
-        );
+        ProtocolCapability::SemanticFilteredActions
+            .require(&Response::default())
+            .unwrap();
     }
 
     #[test]
