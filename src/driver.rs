@@ -29,7 +29,7 @@ use contract::{Captured, CapturedShot, ExitResult, Launched, Logs, Method, Recor
 
 /// The structured evidence attached to a semantic mismatch, not a success result.
 pub fn observation_schema() -> Value {
-    operation_contract::output_schema::<SemanticObservation>()
+    opcon::output_schema::<SemanticObservation>()
 }
 
 #[cfg(unix)]

@@ -3041,7 +3041,7 @@ mod tests {
     #[test]
     fn named_operation_arguments_match_the_cli_contract() {
         use clap::CommandFactory;
-        use operation_contract::Surface;
+        use opcon::Surface;
         let cli = Cli::command();
         let operations = terma::operations::registry().operations(Surface::Cli);
         for operation in operations.as_array().unwrap() {

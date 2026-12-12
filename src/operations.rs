@@ -1,7 +1,7 @@
 //! Shared terminal operation definitions. Each transport owns session selection,
 //! delivery, and its wire representation of a successful result.
 
-use operation_contract::{ContractError, Exposure, Registry, Surface};
+use opcon::{ContractError, Exposure, Registry, Surface};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ impl Spec {
             name,
             description,
             read_only,
-            output: operation_contract::output_schema::<T>,
+            output: opcon::output_schema::<T>,
         }
     }
 
@@ -139,7 +139,7 @@ macro_rules! named_sessions {
         mod wire {
             use super::*;
 
-            #[operation_contract::service]
+            #[opcon::service]
             pub(crate) trait NamedSessions {
                 $(
                     #[operation(definition = definitions::$method, exposures = exposures)]

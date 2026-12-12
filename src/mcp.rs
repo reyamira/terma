@@ -20,7 +20,7 @@ use tokio::io::{AsyncRead, ReadBuf, Stdin};
 use tokio_util::sync::CancellationToken;
 
 use crate::operations::{self, NamedSessionsContract};
-use operation_contract::Surface;
+use opcon::Surface;
 
 mod artifacts;
 mod dispatch;
@@ -382,7 +382,7 @@ mod tests {
         let schema = serde_json::to_value(next.output_schema.as_ref().unwrap()).unwrap();
         let event = &schema["properties"]["event"];
         assert!(
-            operation_contract::SchemaValidator::new(event)
+            opcon::SchemaValidator::new(event)
                 .unwrap()
                 .is_valid(&Value::Null)
         );

@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use operation_contract::{Surface, TYPESCRIPT_JSON_VALUE, typescript_binding};
+use opcon::{Surface, TYPESCRIPT_JSON_VALUE, typescript_binding};
 use schemars::{
     Schema,
     transform::{RecursiveTransform, Transform},

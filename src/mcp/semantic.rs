@@ -86,7 +86,7 @@ mod tests {
 
     fn semantic_operation(name: &str) -> serde_json::Value {
         crate::operations::registry()
-            .operations(operation_contract::Surface::Mcp)
+            .operations(opcon::Surface::Mcp)
             .as_array()
             .unwrap()
             .iter()
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn publishes_exclusive_semantic_query_schemas() {
-        let tools = crate::operations::registry().operations(operation_contract::Surface::Mcp);
+        let tools = crate::operations::registry().operations(opcon::Surface::Mcp);
         for name in [
             "semantic_action",
             "wait_semantic",
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn publishes_nonnullable_semantic_positions_and_descendant_filters() {
-        let tools = crate::operations::registry().operations(operation_contract::Surface::Mcp);
+        let tools = crate::operations::registry().operations(opcon::Surface::Mcp);
         for name in [
             "semantic_action",
             "wait_semantic",

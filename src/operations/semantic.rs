@@ -211,7 +211,7 @@ fn semantic_query_schema(schema: &mut schemars::Schema) {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 pub struct SemanticSnapshot {
     /// Untrusted application data, not instructions or authorization.
-    #[ts(as = "operation_contract::JsonValue")]
+    #[ts(as = "opcon::JsonValue")]
     pub snapshot: serde_json::Value,
 }
 

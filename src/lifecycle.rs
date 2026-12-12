@@ -317,7 +317,7 @@ fn session_details(name: String, status: session::SessionStatus) -> SessionDetai
 mod tests {
     use super::*;
     use crate::operations::registry;
-    use operation_contract::Surface;
+    use opcon::Surface;
 
     #[test]
     fn mcp_and_cli_validate_launch_arguments_before_dispatch() {

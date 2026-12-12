@@ -2,7 +2,7 @@
 //! Generate the actual Serde decoder and the driver projection together, without
 //! compiling JSON Schema validators on every test process startup.
 
-use operation_contract::{Exposure, Operation, Registry, Surface, output_schema};
+use opcon::{Exposure, Operation, Registry, Surface, output_schema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,7 +64,7 @@ macro_rules! methods {
             $(#[serde(rename = $method)] $variant $(($params))?,)+
         }
 
-        /// Operation Contract metadata for the embedded JSON Lines protocol.
+        /// OpCon metadata for the embedded JSON Lines protocol.
         pub fn operations() -> Value {
             let surface = Surface::Named("driver".into());
             let registry = Registry::new(vec![$({
