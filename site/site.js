@@ -5,9 +5,37 @@ const previous = document.querySelector('#previous')
 const next = document.querySelector('#next')
 const toggle = document.querySelector('#toggle')
 const counter = document.querySelector('#counter')
+const modes = document.querySelectorAll('.modes button')
+const operation = document.querySelector('#operation')
+const snippet = document.querySelector('.operation code')
 const last = steps.length - 1
 let current = 0
 let timer
+
+function showOperation() {
+  document.querySelector('.operation [role="status"]').textContent = ''
+  const { key, wait } = steps[current].dataset
+  const cli = document.querySelector('.modes [aria-pressed="true"]').value === 'cli'
+  if (cli) {
+    operation.textContent = 'Shell'
+    snippet.textContent = key
+      ? `terma send demo ${key === 'arrowDown' ? 'down' : key}\nterma wait demo "${wait}"`
+      : 'terma show demo'
+  } else {
+    operation.textContent = key ? 'interact · arguments' : 'get_screen · arguments'
+    snippet.textContent = JSON.stringify(key
+      ? { name: 'demo', input: [{ type: 'key', key }], waitFor: wait }
+      : { name: 'demo' })
+  }
+}
+
+for (const mode of modes) {
+  mode.addEventListener('click', () => {
+    pause()
+    for (const button of modes) button.setAttribute('aria-pressed', String(button === mode))
+    showOperation()
+  })
+}
 
 function pause() {
   clearInterval(timer)
@@ -28,6 +56,7 @@ function showStep(index) {
     frame.hidden = frame.id !== step.dataset.frame
   }
   reply.hidden = index !== last
+  showOperation()
   if (index === last || !timer) pause()
 }
 
@@ -57,16 +86,20 @@ document.addEventListener('visibilitychange', () => {
 
 for (const code of document.querySelectorAll('pre code')) {
   const copy = document.createElement('button')
-  copy.setAttribute('aria-label', 'Copy code')
+  copy.setAttribute('aria-label', code.dataset.copy || 'Copy code')
   copy.innerHTML = '<svg aria-hidden="true"><use href="#copy"/></svg><span role="status"></span>'
   const status = copy.querySelector('span')
   let reset
   copy.addEventListener('click', async () => {
+    if (code === snippet) pause()
+    const text = code.textContent
     clearTimeout(reset)
     try {
-      await navigator.clipboard.writeText(code.textContent)
+      await navigator.clipboard.writeText(text)
+      if (text !== code.textContent) return
       status.textContent = 'Copied'
     } catch {
+      if (text !== code.textContent) return
       const range = document.createRange()
       range.selectNodeContents(code)
       const selection = window.getSelection()

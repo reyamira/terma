@@ -75,10 +75,20 @@ figcaption {align-self:center;margin:0 4%;font-size:17px}
 figcaption strong {margin-right:10px}
 figcaption code {white-space:nowrap}
 figcaption code::before {content:'';display:inline-block;vertical-align:-.1em;margin-right:5px;width:1em;height:1em;background:#3984ed;border-radius:3px}
+.inspector {display:flex;align-items:start;gap:28px;padding:20px 3%;border-top:1px solid #44484f;background:#191e25}
+.modes {display:flex;gap:3px;padding:3px;border:1px solid #565b63;border-radius:8px}
+.modes button {padding:7px 13px;border-radius:5px;font:500 14px var(--mono)}
+.modes button[aria-pressed=true] {color:var(--ink);background:var(--orange)}
+.modes button:hover:not([aria-pressed=true]) {background:#363c45}
+.operation {flex:1;min-width:0;position:relative}
+#operation {font:500 13px var(--mono);color:#ff966a}
+.operation pre {background:none;position:static}
+.operation pre code {padding:4px 48px 0 0;line-height:1.55;min-height:3.4em}
+.operation pre button {right:0;top:0}
 .caption {margin:20px 2px 0;gap:16px;font-size:14px;font-weight:480;color:#524f46}
 .caption a {color:var(--ink);font:500 13px var(--mono);white-space:nowrap}
 .split {display:grid;grid-template-columns:43% 57%;border-top:var(--line);padding:76px 0;align-items:start}
-#install {margin-top:92px}
+#agents {margin-top:92px}
 .split h2 {font-size:clamp(40px,4.2vw,60px);font-weight:705;letter-spacing:-.035em;line-height:1.05;margin-top:22px}
 .split>div:first-child {padding-right:16%}
 .split p:not(.eyebrow), aside p {font-weight:460;font-size:18px;line-height:1.55;color:#444138;margin-top:16px}
@@ -98,6 +108,8 @@ pre button svg {width:18px}
 pre button span {position:absolute;right:100%;background:#35342f;border-radius:3px;padding:4px 8px;font:500 13px var(--mono)}
 pre button span:empty {display:none}
 .recipes pre {margin-top:18px}
+.instructions code {line-height:1.6}
+.recipes p.access {font-size:15px;margin-top:8px}
 .docs {gap:9px;width:fit-content;font-size:17px;font-weight:610;margin-top:22px}
 aside {display:flex;align-items:center;gap:40px;background:#eee8d8;border:var(--line);border-radius:10px;padding:40px 5%}
 aside img {transform:rotate(-8deg)}
@@ -139,7 +151,11 @@ footer a:last-child {margin-left:auto}
   figcaption {font-size:15px}
   .caption {align-items:start;flex-direction:column;gap:9px}
   .split {padding:48px 0;gap:32px}
-  #install {margin-top:58px}
+  #agents {margin-top:58px}
+  .inspector {flex-direction:column;align-items:stretch;gap:12px;padding:18px 5%}
+  .modes {align-self:start}
+  .operation pre code {padding:8px 0 0;min-height:5.3em}
+  .operation pre button {top:-8px}
   .split>div:first-child {padding-right:0}
   .split h2 {margin-top:16px}
   pre code {padding:20px 44px 20px 14px;font-size:12.5px}
@@ -149,7 +165,8 @@ footer a:last-child {margin-left:auto}
   footer {font-size:13px;gap:16px;padding:28px 0}
 }
 @media (max-width:525px) {
-  nav a[href='#demo'], #counter {display:none}
+  nav a[href='#demo'], nav a[href='#examples'], #counter {display:none}
+  .operation pre code {min-height:6.9em}
   .transport {gap:0}
   .button {gap:6px;padding:14px 10px;font-size:15px}
   .actions {gap:10px}
