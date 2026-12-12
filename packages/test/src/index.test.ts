@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdtemp, readFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -245,5 +245,213 @@ describe("isolated terminal sessions", () => {
     await session.screen.waitForText("Selected: Second", { timeoutMs: 2_000 })
 
     expect(await session.screen.text({ settleMs: 10, deadlineMs: 2_000 })).toMatchInlineSnapshot(`"Selected: Second"`)
+  })
+})
+
+const semanticApplication = `
+  import { BoxRenderable } from "@opentui/core"
+  import { createTestRenderer } from "@opentui/core/testing"
+  import { provideTerma } from "./src/index.ts"
+
+  const { renderer, renderOnce } = await createTestRenderer({ width: 20, height: 5 })
+  const makeSubmit = () => new BoxRenderable(renderer, {
+    id: "submit", width: 10, height: 1, focusable: true,
+  })
+  let submit = makeSubmit()
+  const hide = new BoxRenderable(renderer, {
+    id: "hide", width: 10, height: 1, focusable: true,
+  })
+  renderer.root.add(submit)
+  renderer.root.add(hide)
+  renderer.root.add(new BoxRenderable(renderer, {
+    id: "replace", width: 10, height: 1, focusable: true,
+  }))
+  await renderOnce()
+  const provider = provideTerma(renderer, {
+    application: { name: "client-semantic-test" },
+    actions: {
+      focus: true,
+      activate: {
+        submit: () => { Reflect.set(submit, "disabled", true) },
+        hide: () => { submit.visible = false },
+        replace: () => {
+          submit.destroy()
+          submit = makeSubmit()
+          renderer.root.add(submit)
+        },
+      },
+    },
+  })
+  if (!await provider.ready) throw new Error("semantic provider did not connect")
+  process.stdout.write("semantic fixture ready\\n")
+  await new Promise(() => {})
+`
+
+async function launchSemantic(client = terminal) {
+  const session = await client.launch({
+    command: [process.execPath, "--eval", semanticApplication],
+    cwd: resolve(import.meta.dir, "../../opentui"),
+    host: "opentui",
+  })
+  try {
+    await session.semantic.waitFor("submit", "available", { timeoutMs: 2_000 })
+    return session
+  } catch (error) {
+    await session.stop()
+    throw error
+  }
+}
+
+describe("semantic controls", () => {
+  test("locators follow the ID across replacements unless an element guard pins the target", async () => {
+    await using session = await launchSemantic()
+    const submit = session.locator("submit")
+    const { element } = await submit.waitFor("enabled")
+    await session.locator("replace").click()
+    await expect(submit.click({ element })).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    await expect(termaMatchers.toHaveSemanticState(submit, "enabled", { element }))
+      .rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    const current = await submit.assert("enabled")
+    expect(current.element).not.toBe(element)
+    await submit.focus(current)
+    expect((await termaMatchers.toHaveSemanticState(submit, "focused", current)).pass).toBe(true)
+    const disabled = submit.waitFor("disabled", current)
+    expect(await submit.click(current)).toEqual({
+      action: "activate", control: "submit", element: current.element,
+    })
+    expect((await disabled).element).toBe(current.element)
+  })
+
+  test("runs guarded actions while state waits are pending and returns exact receipts", async () => {
+    await using session = await launchSemantic()
+    const present = await session.semantic.assert("submit", "available")
+    expect(present).toEqual({
+      control: "submit", state: "available", pane: 0, element: expect.any(Number),
+    })
+    const guard = { element: present.element }
+    let focused = false
+    const focusWait = session.semantic.waitFor("submit", "focused", {
+      ...guard, timeoutMs: 2_000,
+    }).then((receipt) => {
+      focused = true
+      return receipt
+    })
+    await session.status()
+    expect(focused).toBe(false)
+    expect(await session.semantic.focus("submit", guard)).toEqual({
+      action: "focus", control: "submit", element: present.element,
+    })
+    expect(await focusWait).toEqual({ ...present, state: "focused" })
+
+    const disabled = session.semantic.waitFor("submit", "disabled", {
+      ...guard, timeoutMs: 2_000,
+    })
+    expect(await session.semantic.activate("submit", guard)).toEqual({
+      action: "activate", control: "submit", element: present.element,
+    })
+    expect(await disabled).toEqual({ ...present, state: "disabled" })
+
+    const absent = session.semantic.waitFor("submit", "absent", { timeoutMs: 2_000 })
+    await session.semantic.activate("hide")
+    expect(await absent).toEqual({ control: "submit", state: "absent", pane: 0 })
+    expect(await session.semantic.assert("submit", "absent")).toEqual({
+      control: "submit", state: "absent", pane: 0,
+    })
+  })
+
+  test("does not classify stale or missing element guards as state mismatches", async () => {
+    await using session = await launchSemantic()
+    const { element } = await session.semantic.assert("submit", "available")
+    const stale = { element: element + 1 }
+    for (const operation of [
+      () => session.semantic.focus("submit", stale),
+      () => session.semantic.activate("submit", stale),
+      () => session.semantic.assert("submit", "focused", stale),
+      () => session.semantic.waitFor("submit", "focused", stale),
+      () => session.semantic.focus("missing", { element }),
+      () => session.semantic.assert("missing", "focused", { element }),
+      () => termaMatchers.toHaveSemanticState(session, "submit", "focused", stale),
+      () => termaMatchers.toHaveSemanticState(session, "missing", "focused", { element }),
+    ]) {
+      await expect(operation()).rejects.toMatchObject({ name: "TermaError", code: "REQUEST_FAILED" })
+    }
+    await expect(
+      session.semantic.assert("missing", "absent", { element }),
+    ).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    expect(await session.semantic.assert("submit", "unfocused", { element })).toEqual({
+      control: "submit", state: "unfocused", pane: 0, element,
+    })
+  })
+
+  test("rejects unsafe numeric options locally without dispatching actions", async () => {
+    await using session = await launchSemantic()
+    const unsafe = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1.5, Number.MAX_SAFE_INTEGER + 1]
+    for (const value of unsafe) {
+      for (const operation of [
+        () => session.semantic.focus("submit", { element: value }),
+        () => session.semantic.focus("submit", { deadlineMs: value }),
+        () => session.semantic.activate("submit", { element: value }),
+        () => session.semantic.activate("submit", { deadlineMs: value }),
+        () => session.semantic.assert("submit", "available", { element: value }),
+        () => session.semantic.assert("submit", "available", { deadlineMs: value }),
+        () => session.semantic.waitFor("submit", "available", { element: value }),
+        () => session.semantic.waitFor("submit", "available", { timeoutMs: value }),
+      ]) {
+        await expect(operation()).rejects.toBeInstanceOf(RangeError)
+      }
+    }
+    await session.semantic.assert("submit", "unfocused")
+    await session.semantic.assert("submit", "enabled")
+    expect(await session.semantic.focus("submit")).toMatchObject({ action: "focus", control: "submit" })
+  })
+
+  test("rejects a guarded wait on stop while its control is missing", async () => {
+    await using session = await launchSemantic()
+    const { element } = await session.semantic.assert("submit", "enabled")
+    await session.semantic.activate("hide")
+    await session.semantic.waitFor("submit", "absent")
+    const stopped = session.semantic.waitFor("submit", "focused", { element }).catch((error: unknown) => error)
+    await session.status()
+    await session.stop()
+    expect(await stopped).toMatchObject({
+      code: "REQUEST_FAILED",
+      message: expect.stringContaining("session stopped"),
+    })
+  })
+
+  test("does not treat a missing provider as an absent control", async () => {
+    await using session = await terminal.launch({
+      command: ["sh", "-c", "IFS= read -r line"],
+      host: "opentui",
+    })
+    await expect(
+      session.semantic.assert("missing", "absent", { deadlineMs: 25 }),
+    ).rejects.toMatchObject({ name: "TermaError", code: "REQUEST_FAILED" })
+    await expect(
+      session.semantic.waitFor("missing", "absent", { timeoutMs: 25 }),
+    ).rejects.toMatchObject({ code: "REQUEST_FAILED", message: expect.stringContaining("timed out") })
+    await expect(
+      termaMatchers.toHaveSemanticState(session, "missing", "absent", { deadlineMs: 25 }),
+    ).rejects.toMatchObject({ name: "TermaError", code: "REQUEST_FAILED" })
+  })
+
+  test("returns matcher mismatches with configured semantic-state artifacts", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "terma-semantic-artifacts-"))
+    try {
+      await using reporting = await Terma.make({ binaryPath, artifacts: { directory } })
+      await using session = await launchSemantic(reporting)
+      const mismatch = await termaMatchers.toHaveSemanticState(session.locator("submit"), "focused")
+      expect(mismatch.pass).toBe(false)
+      expect(mismatch.message()).toContain(join(directory, "semantic-state"))
+      const metadata = JSON.parse(await readFile(join(directory, "semantic-state", "metadata.json"), "utf8"))
+      expect(metadata.sessionId).toBe(session.id)
+      expect((await readFile(join(directory, "semantic-state", "screen.svg"), "utf8")).startsWith("<svg")).toBe(true)
+      expect((await termaMatchers.toHaveSemanticState(session.semantic, "submit", "unfocused")).pass).toBe(true)
+      await expect(session.semantic.assert("submit", "focused")).rejects.toMatchObject({
+        name: "TermaError", code: "SEMANTIC_MISMATCH",
+      })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 })

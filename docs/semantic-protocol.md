@@ -68,8 +68,8 @@ terma wait-semantic app enabled submit
 terma assert-semantic app focused editor
 ```
 
-`STATE` is `present`, `absent`, `enabled`, `disabled`, `focused`, or `unfocused`.
-`present` includes disabled controls.
+`STATE` is `available`, `absent`, `enabled`, `disabled`, `focused`, or `unfocused`.
+`available` includes disabled controls.
 `absent` requires an actual provider snapshot without the control.
 The unavailable-provider empty fallback cannot establish absence.
 The other four states require a present control with the requested disabled or focus state.

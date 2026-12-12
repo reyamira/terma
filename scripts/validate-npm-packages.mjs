@@ -128,7 +128,28 @@ async function validateNodeConsumer(directory, client, tools) {
       types: ["node", "vitest"],
     },
   }, null, 2))
-  await writeFile(join(directory, "client.test.ts"), `import { describe, expect, test } from "vitest"\nimport { Terma } from "@terma/test"\nimport { extendTermaMatchers } from "@terma/test/vitest"\nextendTermaMatchers(expect)\ndescribe("published package", () => {\n  test("resolves native binary and matcher", async () => {\n    await using client = await Terma.make()\n    await using session = await client.launch({ command: ["sh", "-c", "printf node-packed"] })\n    await expect(session).toHaveScreenText("node-packed")\n  })\n})\n`)
+  await writeFile(join(directory, "client.test.ts"), `import { describe, expect, test } from "vitest"
+import { Terma } from "@terma/test"
+import { extendTermaMatchers } from "@terma/test/vitest"
+extendTermaMatchers(expect)
+describe("published package", () => {
+  test("resolves native binary and matchers", async () => {
+    await using client = await Terma.make()
+    await using session = await client.launch({ command: ["sh", "-c", "printf node-packed"] })
+    await expect(session).toHaveScreenText("node-packed")
+    // A missing host is not evidence for a negative assertion.
+    for (const check of [
+      () => expect(session).not.toHaveSemanticState("save", "available"),
+      () => expect(session.locator("save")).not.toHaveSemanticState("available", { deadlineMs: 500 }),
+    ]) {
+      await check().then(
+        () => { throw new Error("negation hid an unavailable semantic host") },
+        error => expect(error).toMatchObject({ code: "REQUEST_FAILED" }),
+      )
+    }
+  })
+})
+`)
   run("npm", ["install", "--ignore-scripts"], directory)
   run("npm", ["exec", "--", "tsc", "--noEmit"], directory)
   run("npm", ["test"], directory)

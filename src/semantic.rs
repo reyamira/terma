@@ -390,6 +390,15 @@ mod implementation {
             std::mem::take(&mut self.control_changes)
         }
 
+        pub(crate) fn condition_ready(&self) -> Result<bool> {
+            if !self.recoverable_failure
+                && let Some(failure) = self.failure()
+            {
+                bail!("application semantic provider is unavailable: {failure}");
+            }
+            Ok(self.is_ready())
+        }
+
         pub(crate) fn pump(&mut self) {
             if let Some(connection) = &mut self.connection {
                 let result = flush_control(connection, &self.watch).and_then(|()| {
@@ -507,12 +516,7 @@ mod implementation {
                 if Instant::now() >= deadline {
                     bail!("application semantic snapshot timed out");
                 }
-                if !self.is_ready() {
-                    if !self.recoverable_failure
-                        && let Some(failure) = self.failure()
-                    {
-                        bail!("application semantic provider is unavailable: {failure}");
-                    }
+                if !self.condition_ready()? {
                     return Ok((None, false));
                 }
             } else if !self.wait_for_provider(deadline, &mut pump_session)? {
@@ -2118,6 +2122,8 @@ mod implementation {
             host.pump();
             assert!(host.take_changes().is_empty());
 
+            // A concurrent PTY fork can temporarily retain another copy of this socket.
+            peer.get_ref().shutdown(std::net::Shutdown::Both).unwrap();
             drop(peer);
             host.pump();
             assert!(!host.is_ready());
@@ -2755,6 +2761,10 @@ impl Host {
         &mut self,
     ) -> std::collections::BTreeMap<String, Vec<crate::session::events::SemanticChange>> {
         std::collections::BTreeMap::new()
+    }
+
+    pub(crate) fn condition_ready(&self) -> anyhow::Result<bool> {
+        anyhow::bail!("application semantic conditions require Unix sockets")
     }
 
     pub(crate) fn snapshot(

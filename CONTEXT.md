@@ -125,6 +125,20 @@ The driver `mouse` method takes one gesture as its parameters. MCP places the sa
 move, and drag. They limit total drag pacing to 30 seconds. The TypeScript client exposes these
 operations on `session.mouse`. Set `recordPointer` with a driver recording path for version 2.
 
+Driver protocol version 1 adds strict `semanticAction`, `assertSemantic`, and `waitSemantic` parameters.
+The TypeScript client exposes asynchronous `session.semantic.focus`, `activate`, `assert`, and `waitFor`, with launch `host: "opentui"`.
+`session.locator(id)` binds an exact ID, not a cached element. Its `click()` dispatches one semantic activation, not a mouse gesture.
+Actions return `{action, control, element}`; conditions return `{control, state, pane: 0, element?}`, omitting `element` only for `absent`.
+Pending event-driven waits permit overlapping requests and actions; responses correlate by ID and can arrive out of order.
+Stopping a session rejects its pending waits; driver shutdown rejects all pending waits.
+Malformed request shapes use `INVALID_REQUEST`; genuine immediate assertion mismatches use `SEMANTIC_MISMATCH`; other operation failures use `REQUEST_FAILED`.
+
+Vitest `toHaveSemanticState` checks a session, its semantic namespace, or a locator immediately. Omit the control ID for a locator.
+`.not` negates only genuine state mismatches, not invalid requests, stale elements, or missing providers.
+Failed positive or negated state matches on a session or locator write configured failure artifacts under `semantic-state`.
+Artifacts remain sensitive; transcript and recording inclusion is opt-in.
+See [the TypeScript guide](docs/typescript-client.md#semantic-actions-and-conditions) for typed usage and [the driver protocol](docs/driver-protocol.md#semantic-actions-and-conditions) for wire shapes.
+
 ### Recording
 
 A timestamped terminal event timeline containing output, client or automatic host input, viewport
@@ -203,8 +217,8 @@ For example, use `terma wait-semantic app enabled submit` or `terma assert-seman
 Neither sends input, invokes an action, or changes workspace selection.
 Existing text waits and public event fields stay unchanged.
 
-States are `present`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
-`present` includes disabled controls. All states except `absent` require the control to exist.
+States are `available`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
+`available` includes disabled controls. All states except `absent` require the control to exist.
 `absent` requires a real provider snapshot without that ID; the unavailable-provider empty fallback cannot establish absence.
 Control IDs contain 1–256 UTF-8 bytes.
 An optional nonnegative JavaScript safe integer `element` rejects replacement nodes and cannot accompany `absent`.

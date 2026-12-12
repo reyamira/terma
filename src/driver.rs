@@ -13,8 +13,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::render;
-use crate::session::Session;
+use crate::session::conditions::{EmbeddedWaits, SemanticMismatch, SemanticState, assert_embedded};
+use crate::session::{SemanticAction, Session};
 use crate::shot::{ColorMode, Options};
+
+#[cfg(unix)]
+mod input;
+#[cfg(unix)]
+pub use input::DriverInput;
+#[cfg(not(unix))]
+use std::io::BufRead as DriverInput;
 
 /// Current JSON Lines protocol version spoken by `terma driver`.
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -23,7 +31,8 @@ pub const PROTOCOL_VERSION: u8 = 1;
 ///
 /// A hello message is written before any requests are read. Standard output is reserved for
 /// protocol messages; callers should send diagnostic output elsewhere.
-pub fn serve(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
+/// The writer runs on a scoped thread so a semantic wait can reply while input is idle.
+pub fn serve(reader: impl DriverInput, mut writer: impl Write + Send) -> Result<()> {
     write_message(
         &mut writer,
         &json!({
@@ -32,19 +41,82 @@ pub fn serve(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
             "termaVersion": env!("CARGO_PKG_VERSION")
         }),
     )?;
+    thread::scope(|scope| {
+        #[cfg(unix)]
+        let (output_closed, signal) = std::os::unix::net::UnixStream::pair()?;
+        #[cfg(unix)]
+        let reader = input::Interruptible {
+            reader,
+            output_closed,
+        };
+        let (send, receive) = mpsc::sync_channel(1);
+        let output = scope.spawn(move || {
+            // Closing the peer wakes a blocked input refill on output error or panic.
+            #[cfg(unix)]
+            let _signal = signal;
+            for reply in receive {
+                write_message(&mut writer, &reply)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        });
+        let result = serve_requests(reader, send);
+        output
+            .join()
+            .map_err(|_| anyhow!("driver output thread panicked"))??;
+        result
+    })
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Reply {
+    Response { id: u64, result: Value },
+    Error { id: Option<u64>, error: DriverError },
+}
+
+#[derive(Serialize)]
+struct DriverError {
+    code: &'static str,
+    message: String,
+}
+
+impl Reply {
+    fn error(id: Option<u64>, code: &'static str, message: String) -> Self {
+        Self::Error {
+            id,
+            error: DriverError { code, message },
+        }
+    }
+
+    fn result(id: u64, result: Result<Value>) -> Self {
+        match result {
+            Ok(result) => Self::Response { id, result },
+            Err(error) => {
+                let code = if error.is::<SemanticMismatch>() {
+                    "SEMANTIC_MISMATCH"
+                } else {
+                    "REQUEST_FAILED"
+                };
+                Self::error(Some(id), code, format!("{error:#}"))
+            }
+        }
+    }
+}
+
+fn serve_requests(reader: impl BufRead, replies: SyncSender<Reply>) -> Result<()> {
     let mut sessions = HashMap::<String, ManagedSession>::new();
     for line in reader.lines() {
         let line = match line {
             Ok(line) => line,
             Err(error) => {
-                write_error(&mut writer, None, "READ_ERROR", &error.to_string())?;
+                replies.send(Reply::error(None, "READ_ERROR", error.to_string()))?;
                 break;
             }
         };
         let value = match serde_json::from_str::<Value>(&line) {
             Ok(value) => value,
             Err(error) => {
-                write_error(&mut writer, None, "INVALID_REQUEST", &error.to_string())?;
+                replies.send(Reply::error(None, "INVALID_REQUEST", error.to_string()))?;
                 continue;
             }
         };
@@ -52,28 +124,19 @@ pub fn serve(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
         let request = match serde_json::from_value::<Request>(value) {
             Ok(request) => request,
             Err(error) => {
-                write_error(
-                    &mut writer,
+                replies.send(Reply::error(
                     request_id,
                     "INVALID_REQUEST",
-                    &error.to_string(),
-                )?;
+                    error.to_string(),
+                ))?;
                 continue;
             }
         };
         let id = request.id;
         let shutdown = matches!(&request.method, Method::Shutdown);
-        match dispatch(&mut sessions, request) {
-            Ok(result) => write_message(
-                &mut writer,
-                &json!({ "type": "response", "id": id, "result": result }),
-            )?,
-            Err(error) => write_error(
-                &mut writer,
-                Some(id),
-                "REQUEST_FAILED",
-                &format!("{error:#}"),
-            )?,
+        // A pending wait transfers its reply to the session worker.
+        if let Some(result) = dispatch(&mut sessions, request, &replies).transpose() {
+            replies.send(Reply::result(id, result))?;
         }
         if shutdown {
             break;
@@ -98,6 +161,9 @@ enum Method {
     Status,
     Send(SendParams),
     Mouse(crate::mouse::Gesture),
+    SemanticAction(SemanticActionParams),
+    AssertSemantic(AssertSemanticParams),
+    WaitSemantic(WaitSemanticParams),
     WaitForText(WaitForTextParams),
     WaitForIdle(WaitForIdleParams),
     WaitForExit(WaitForExitParams),
@@ -181,6 +247,36 @@ enum Key {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SemanticActionParams {
+    action: SemanticAction,
+    control: String,
+    element: Option<u64>,
+    #[serde(default = "default_semantic_deadline_ms")]
+    deadline_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AssertSemanticParams {
+    control: String,
+    state: SemanticState,
+    element: Option<u64>,
+    #[serde(default = "default_semantic_deadline_ms")]
+    deadline_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WaitSemanticParams {
+    control: String,
+    state: SemanticState,
+    element: Option<u64>,
+    #[serde(default = "default_timeout_ms")]
+    timeout_ms: u64,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WaitForTextParams {
     text: String,
@@ -239,6 +335,11 @@ enum WorkerRequest {
         operation: SessionOperation,
         reply: SyncSender<Result<Value>>,
     },
+    WaitSemantic {
+        id: u64,
+        params: WaitSemanticParams,
+        replies: SyncSender<Reply>,
+    },
     Stop {
         reply: SyncSender<Result<Value>>,
     },
@@ -277,27 +378,60 @@ impl ManagedSession {
                 return;
             }
             let mut pump_error = None;
+            let mut waits = EmbeddedWaits::default();
             loop {
-                if pump_error.is_none()
-                    && let Err(error) = session.pump()
-                {
-                    pump_error = Some(format!("{error:#}"));
+                if pump_error.is_none() {
+                    match session.pump() {
+                        Ok(()) => waits.pump(&mut session),
+                        Err(error) => {
+                            let message = format!("session output pump failed: {error:#}");
+                            waits.fail_all(&message);
+                            pump_error = Some(message);
+                        }
+                    }
                 }
                 match receive.recv_timeout(Duration::from_millis(10)) {
                     Ok(WorkerRequest::Call { operation, reply }) => {
                         let result = match &pump_error {
-                            Some(error) => Err(anyhow!("session output pump failed: {error}")),
+                            Some(error) => Err(anyhow!(error.clone())),
                             None => operation(&mut session),
                         };
                         let _ = reply.send(result);
                     }
+                    Ok(WorkerRequest::WaitSemantic {
+                        id,
+                        params,
+                        replies,
+                    }) => {
+                        if let Some(error) = &pump_error {
+                            let _ = replies.send(Reply::result(id, Err(anyhow!(error.clone()))));
+                            continue;
+                        }
+                        waits.start(
+                            &mut session,
+                            params.control,
+                            params.state,
+                            params.element,
+                            Duration::from_millis(params.timeout_ms),
+                            move |result| {
+                                let value = result.and_then(|matched| {
+                                    serde_json::to_value(matched).map_err(Into::into)
+                                });
+                                let _ = replies.send(Reply::result(id, value));
+                            },
+                        );
+                    }
                     Ok(WorkerRequest::Stop { reply }) => {
+                        waits.fail_all("session stopped while waiting for semantic state");
                         let result = session.stop().map(|()| Value::Null);
                         let _ = reply.send(result);
                         return;
                     }
                     Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        waits.fail_all("driver disconnected while waiting for semantic state");
+                        return;
+                    }
                 }
             }
         });
@@ -360,8 +494,12 @@ impl Drop for ManagedSession {
     }
 }
 
-fn dispatch(sessions: &mut HashMap<String, ManagedSession>, request: Request) -> Result<Value> {
-    match request.method {
+fn dispatch(
+    sessions: &mut HashMap<String, ManagedSession>,
+    request: Request,
+    replies: &SyncSender<Reply>,
+) -> Result<Option<Value>> {
+    let result = match request.method {
         Method::Launch(params) => {
             let session_id = required_session_id(&request.session_id)?;
             if sessions.contains_key(session_id) {
@@ -392,6 +530,40 @@ fn dispatch(sessions: &mut HashMap<String, ManagedSession>, request: Request) ->
                 session.send_mouse_input_all(&input, pace)?;
                 Ok(Value::Null)
             })
+        }
+        Method::SemanticAction(params) => {
+            session(sessions, &request.session_id)?.call(move |session| {
+                let receipt = session.semantic_action(
+                    params.action,
+                    &params.control,
+                    params.element,
+                    Duration::from_millis(params.deadline_ms),
+                )?;
+                Ok(serde_json::to_value(receipt)?)
+            })
+        }
+        Method::AssertSemantic(params) => {
+            session(sessions, &request.session_id)?.call(move |session| {
+                let matched = assert_embedded(
+                    session,
+                    &params.control,
+                    params.state,
+                    params.element,
+                    Duration::from_millis(params.deadline_ms),
+                )?;
+                Ok(serde_json::to_value(matched)?)
+            })
+        }
+        Method::WaitSemantic(params) => {
+            session(sessions, &request.session_id)?
+                .send
+                .send(WorkerRequest::WaitSemantic {
+                    id: request.id,
+                    params,
+                    replies: replies.clone(),
+                })
+                .map_err(|_| anyhow!("session worker has exited"))?;
+            return Ok(None);
         }
         Method::WaitForText(params) => {
             session(sessions, &request.session_id)?.call(move |session| {
@@ -483,7 +655,8 @@ fn dispatch(sessions: &mut HashMap<String, ManagedSession>, request: Request) ->
             }
             Ok(Value::Null)
         }
-    }
+    }?;
+    Ok(Some(result))
 }
 
 fn required_session_id(session_id: &Option<String>) -> Result<&str> {
@@ -576,15 +749,12 @@ fn default_timeout_ms() -> u64 {
     5_000
 }
 
-fn default_true() -> bool {
-    true
+fn default_semantic_deadline_ms() -> u64 {
+    1_000
 }
 
-fn write_error(writer: &mut impl Write, id: Option<u64>, code: &str, message: &str) -> Result<()> {
-    write_message(
-        writer,
-        &json!({ "type": "error", "id": id, "error": { "code": code, "message": message } }),
-    )
+fn default_true() -> bool {
+    true
 }
 
 fn write_message(writer: &mut impl Write, message: &impl Serialize) -> Result<()> {
@@ -596,7 +766,9 @@ fn write_message(writer: &mut impl Write, message: &impl Serialize) -> Result<()
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufReader, Cursor, Write};
+    #[cfg(unix)]
+    use std::io::BufReader;
+    use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::net::UnixStream;
     use std::sync::{Arc, Mutex};
@@ -644,11 +816,7 @@ mod tests {
         );
         let mut output = Vec::new();
 
-        serve(
-            BufReader::new(Cursor::new(requests.as_bytes())),
-            &mut output,
-        )
-        .unwrap();
+        serve(requests.as_bytes(), &mut output).unwrap();
 
         let messages = String::from_utf8(output)
             .unwrap()
@@ -690,11 +858,7 @@ mod tests {
         );
         let mut output = Vec::new();
 
-        serve(
-            BufReader::new(Cursor::new(requests.as_bytes())),
-            &mut output,
-        )
-        .unwrap();
+        serve(requests.as_bytes(), &mut output).unwrap();
 
         let messages = String::from_utf8(output)
             .unwrap()
@@ -718,11 +882,7 @@ mod tests {
             "\n"
         );
         let mut output = Vec::new();
-        serve(
-            BufReader::new(Cursor::new(requests.as_bytes())),
-            &mut output,
-        )
-        .unwrap();
+        serve(requests.as_bytes(), &mut output).unwrap();
         unsafe { std::env::remove_var("TERMA_PARENT_ONLY") };
 
         let messages = String::from_utf8(output)
@@ -747,11 +907,7 @@ mod tests {
             "\n"
         );
         let mut output = Vec::new();
-        serve(
-            BufReader::new(Cursor::new(requests.as_bytes())),
-            &mut output,
-        )
-        .unwrap();
+        serve(requests.as_bytes(), &mut output).unwrap();
         let messages = String::from_utf8(output)
             .unwrap()
             .lines()
@@ -777,17 +933,25 @@ mod tests {
 
     #[test]
     fn invalid_typed_request_preserves_its_id() {
-        let requests = "{\"id\":41,\"method\":\"noSuchMethod\",\"sessionId\":\"app\"}\n";
+        let requests = concat!(
+            "{\"id\":41,\"method\":\"noSuchMethod\",\"sessionId\":\"app\"}\n",
+            // A misspelled guard must not turn a guarded action into an unguarded one.
+            r#"{"id":42,"method":"semanticAction","sessionId":"app","params":{"control":"save","action":"activate","elementId":4}}"#,
+            "\n",
+            r#"{"id":43,"method":"waitSemantic","sessionId":"app","params":{"control":"save","state":"focused","deadlineMs":10}}"#,
+            "\n",
+            r#"{"id":44,"method":"assertSemantic","sessionId":"app","params":{"control":"save","state":"focused","timeoutMs":10}}"#,
+            "\n"
+        );
         let mut output = Vec::new();
-        serve(
-            BufReader::new(Cursor::new(requests.as_bytes())),
-            &mut output,
-        )
-        .unwrap();
+        serve(requests.as_bytes(), &mut output).unwrap();
         let messages = String::from_utf8(output).unwrap();
-        let error = serde_json::from_str::<Value>(messages.lines().nth(1).unwrap()).unwrap();
-
-        assert_eq!(error["id"], 41);
+        let mut lines = messages.lines().skip(1);
+        for id in 41..=44 {
+            let error = serde_json::from_str::<Value>(lines.next().unwrap()).unwrap();
+            assert_eq!(error["id"], id);
+            assert_eq!(error["error"]["code"], "INVALID_REQUEST");
+        }
     }
 
     #[test]
@@ -799,11 +963,7 @@ mod tests {
             "\n"
         );
         let mut output = Vec::new();
-        serve(
-            BufReader::new(Cursor::new(requests.as_bytes())),
-            &mut output,
-        )
-        .unwrap();
+        serve(requests.as_bytes(), &mut output).unwrap();
         let messages = String::from_utf8(output)
             .unwrap()
             .lines()
@@ -818,6 +978,44 @@ mod tests {
         );
         assert_eq!(messages[2]["id"], 42);
         assert_eq!(messages[2]["type"], "response");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_reply_stops_sessions_without_waiting_for_input_eof() {
+        #[derive(Default)]
+        struct FailAfterHello(bool);
+
+        impl Write for FailAfterHello {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "reply failed",
+                    ));
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0 = true;
+                Ok(())
+            }
+        }
+
+        let (mut client, input) = UnixStream::pair().unwrap();
+        let (done, result) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = done.send(serve(BufReader::new(input), FailAfterHello::default()));
+        });
+        let launch =
+            json!({"id":1,"method":"launch","sessionId":"app","params":{"command":["cat"]}});
+        writeln!(client, "{launch}").unwrap();
+        let outcome = result.recv_timeout(Duration::from_secs(2));
+        drop(client);
+        worker.join().unwrap();
+        let error = outcome.expect("driver waited for input EOF").unwrap_err();
+        assert!(error.to_string().contains("reply failed"));
     }
 
     #[cfg(unix)]
@@ -891,11 +1089,7 @@ mod tests {
         .collect::<String>();
         let mut output = Vec::new();
 
-        serve(
-            BufReader::new(Cursor::new(requests.into_bytes())),
-            &mut output,
-        )
-        .unwrap();
+        serve(requests.as_bytes(), &mut output).unwrap();
 
         assert!(
             marker.exists(),

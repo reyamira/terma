@@ -157,6 +157,29 @@ export type WaitOptions = {
   timeoutMs?: number
 }
 
+export type SemanticState = "available" | "absent" | "enabled" | "disabled" | "focused" | "unfocused"
+export type SemanticAction = "focus" | "activate"
+
+export type SemanticOptions = {
+  element?: number
+  deadlineMs?: number
+}
+
+export type SemanticWaitOptions = WaitOptions & {
+  element?: number
+}
+
+export type SemanticMatch<S extends SemanticState = SemanticState> = {
+  control: string
+  pane: 0
+} & (S extends "absent" ? { state: S; element?: never } : { state: S; element: number })
+
+export type SemanticActionResult<A extends SemanticAction = SemanticAction> = {
+  action: A
+  control: string
+  element: number
+}
+
 export type IdleOptions = WaitOptions & {
   quietForMs?: number
 }
@@ -439,6 +462,7 @@ export class Session implements AsyncDisposable {
   readonly screen: Screen
   readonly keyboard: Keyboard
   readonly mouse: Mouse
+  readonly semantic: Semantic
   readonly logs: Logs
   readonly transcript: Transcript
   private stopped = false
@@ -453,8 +477,14 @@ export class Session implements AsyncDisposable {
     this.screen = new Screen(request, id)
     this.keyboard = new Keyboard(request, id)
     this.mouse = new Mouse(request, id)
+    this.semantic = new Semantic(request, id)
     this.logs = new Logs(request, id)
     this.transcript = new Transcript(request, id)
+  }
+
+  /** Bind an exact semantic control ID without reading the application. */
+  locator(control: string): SemanticLocator {
+    return new SemanticLocator(this, control)
   }
 
   status(): Promise<SessionStatus> {
@@ -654,14 +684,14 @@ export class Mouse {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
   async click(x: number, y: number, options: { button?: "primary" | "secondary" } = {}): Promise<void> {
-    mouseInteger(x, "x")
-    mouseInteger(y, "y")
+    safeInteger(x, "x")
+    safeInteger(y, "y")
     await this.request("mouse", { type: "click", x, y, button: options.button }, this.sessionId)
   }
 
   async move(x: number, y: number): Promise<void> {
-    mouseInteger(x, "x")
-    mouseInteger(y, "y")
+    safeInteger(x, "x")
+    safeInteger(y, "y")
     await this.request("mouse", { type: "move", x, y }, this.sessionId)
   }
 
@@ -672,12 +702,12 @@ export class Mouse {
     toY: number,
     options: { steps?: number; paceMs?: number } = {},
   ): Promise<void> {
-    mouseInteger(fromX, "fromX")
-    mouseInteger(fromY, "fromY")
-    mouseInteger(toX, "toX")
-    mouseInteger(toY, "toY")
-    if (options.steps !== undefined) mouseInteger(options.steps, "steps")
-    if (options.paceMs !== undefined) mouseInteger(options.paceMs, "paceMs")
+    safeInteger(fromX, "fromX")
+    safeInteger(fromY, "fromY")
+    safeInteger(toX, "toX")
+    safeInteger(toY, "toY")
+    if (options.steps !== undefined) safeInteger(options.steps, "steps")
+    if (options.paceMs !== undefined) safeInteger(options.paceMs, "paceMs")
     await this.request("mouse", {
       type: "drag",
       fromX,
@@ -690,9 +720,75 @@ export class Mouse {
   }
 }
 
-function mouseInteger(value: number, name: string): void {
+function safeInteger(value: number, name: string): void {
   // JSON replaces non-finite numbers with null and cannot preserve unsafe integers.
   if (!Number.isSafeInteger(value)) throw new RangeError(`${name} must be a safe integer`)
+}
+
+function semanticTarget(control: string, { element, deadlineMs }: SemanticOptions) {
+  if (element !== undefined) safeInteger(element, "element")
+  if (deadlineMs !== undefined) safeInteger(deadlineMs, "deadlineMs")
+  return { control, element, deadlineMs }
+}
+
+/** Exact-ID operations on controls provided by an application launched with host: "opentui". */
+export class Semantic {
+  constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
+
+  async focus(control: string, options: SemanticOptions = {}): Promise<SemanticActionResult<"focus">> {
+    return this.request("semanticAction", { ...semanticTarget(control, options), action: "focus" }, this.sessionId)
+  }
+
+  async activate(control: string, options: SemanticOptions = {}): Promise<SemanticActionResult<"activate">> {
+    return this.request("semanticAction", { ...semanticTarget(control, options), action: "activate" }, this.sessionId)
+  }
+
+  /** Check one fresh snapshot. Only an observed mismatch rejects with SEMANTIC_MISMATCH. */
+  async assert<S extends SemanticState>(
+    control: string, state: S, options: SemanticOptions = {},
+  ): Promise<SemanticMatch<S>> {
+    return this.request("assertSemantic", { ...semanticTarget(control, options), state }, this.sessionId)
+  }
+
+  /** Wait for provider changes without blocking input or actions on the same session. */
+  async waitFor<S extends SemanticState>(
+    control: string, state: S, { element, timeoutMs }: SemanticWaitOptions = {},
+  ): Promise<SemanticMatch<S>> {
+    if (element !== undefined) safeInteger(element, "element")
+    if (timeoutMs !== undefined) safeInteger(timeoutMs, "timeoutMs")
+    return this.request("waitSemantic", { control, state, element, timeoutMs }, this.sessionId)
+  }
+}
+
+/** A reusable control ID. Pass an element receipt to guard against replacement. */
+export class SemanticLocator {
+  // Keep session configuration and its environment out of matcher diagnostics.
+  readonly #session: Session
+
+  constructor(session: Session, readonly control: string) {
+    this.#session = session
+  }
+
+  get session(): Session {
+    return this.#session
+  }
+
+  focus(options?: SemanticOptions): Promise<SemanticActionResult<"focus">> {
+    return this.#session.semantic.focus(this.control, options)
+  }
+
+  /** Invoke the opted-in activation handler once, without mouse input or automatic waits. */
+  click(options?: SemanticOptions): Promise<SemanticActionResult<"activate">> {
+    return this.#session.semantic.activate(this.control, options)
+  }
+
+  assert<S extends SemanticState>(state: S, options?: SemanticOptions): Promise<SemanticMatch<S>> {
+    return this.#session.semantic.assert(this.control, state, options)
+  }
+
+  waitFor<S extends SemanticState>(state: S, options?: SemanticWaitOptions): Promise<SemanticMatch<S>> {
+    return this.#session.semantic.waitFor(this.control, state, options)
+  }
 }
 
 export class Logs {

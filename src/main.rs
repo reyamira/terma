@@ -301,6 +301,8 @@ standard output. It is used by the `@terma/test` package; standard output
 contains protocol messages only. Driver sessions support isolated child environments, stable
 captures, SVG evidence, recordings, resizing, and explicit exit waiting. The mouse method sends
 click, move, or drag gestures. Set recordPointer with a recording path to retain pointer events.
+With host set to 'opentui', use semanticAction, waitSemantic and assertSemantic on exact control IDs.
+Match replies by request ID: actions and input can complete during a pending semantic wait.
 
 Example:
   terma driver";
@@ -1480,7 +1482,10 @@ fn main() -> Result<()> {
             println!("{}", out.display());
         }
         Command::Driver => {
-            driver::serve(BufReader::new(io::stdin().lock()), io::stdout().lock())?;
+            driver::serve(
+                BufReader::new(io::stdin().lock()),
+                io::BufWriter::new(io::stdout()),
+            )?;
         }
         Command::Mcp => {
             tokio::runtime::Runtime::new()?.block_on(mcp::serve())?;

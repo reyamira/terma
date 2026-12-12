@@ -266,7 +266,7 @@ terma wait-semantic workspace enabled submit --pane 3 --element 42
 ```
 
 Use an exact snapshot `id` of 1–256 UTF-8 bytes.
-`present` includes disabled controls. `absent` requires a real provider snapshot without the control.
+`available` includes disabled controls. `absent` requires a real provider snapshot without the control.
 `enabled`, `disabled`, `focused`, and `unfocused` require the control to exist with the requested state.
 An unavailable provider's empty fallback cannot satisfy `absent`.
 Optional `--element N` rejects replacement controls and accepts a nonnegative JavaScript safe integer.
@@ -301,6 +301,34 @@ For example, call `wait_semantic` with `{"name":"app","state":"enabled","control
 Call `assert_semantic` with `{"name":"app","state":"focused","control":"editor"}`.
 MCP uses the same state meanings, limits, selectors, and success fields.
 Rust callers use [`session::conditions`](../../docs/rust-library.md#semantic-conditions).
+
+### Typed tests
+
+Use `@terma/test` for isolated typed sessions and `@terma/test/vitest` for immediate semantic assertions.
+Launch with `host: "opentui"` and a `semantic.snapshot` provider.
+Actions additionally require application opt-in through `semantic.actions` and support on the control.
+
+```ts
+const submit = session.locator("submit")
+const { element } = await submit.waitFor("enabled")
+await submit.focus({ element })
+await expect(submit).toHaveSemanticState("focused", { element })
+await submit.click({ element })
+```
+
+Register `extendTermaMatchers(expect)` from `@terma/test/vitest` before using the matcher.
+Use the wait receipt's element as the guard against replacement controls.
+Locators resolve the exact ID on each call. `click()` invokes semantic activation once, without mouse input.
+`submit.assert` and the matcher check once, rather than waiting for a future state.
+The matcher also accepts `session` or `session.semantic` with an explicit control ID. `.not` negates only genuine mismatches.
+Invalid requests, stale elements, and missing providers remain errors.
+Waits use semantic events without screen polling and permit overlapping actions.
+The timeout defaults to 5000 ms; actions and immediate assertions default to a 1000 ms deadline.
+Both accept 1–30000 ms. Stop or driver shutdown rejects pending waits.
+`absent` returns `{control, state: "absent", pane: 0}`, without `element`, only from a real provider snapshot.
+Failed positive or negated state matches on a session or locator write configured sensitive failure artifacts under `semantic-state`.
+Transcript and recording inclusion remains opt-in.
+See [the TypeScript guide](../../docs/typescript-client.md#semantic-actions-and-conditions) for launch, provider setup, and artifact options.
 
 ## Drive Input Precisely
 

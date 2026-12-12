@@ -95,6 +95,96 @@ Drags require button-event tracking (DECSET 1002) or any-event tracking.
 Unsupported gestures reject without sending a partial press.
 A rejected gesture does not close the session.
 
+## Semantic Actions And Conditions
+
+Launch with `host: "opentui"` and connect an application provider advertising `semantic.snapshot`.
+Actions also require `semantic.actions` and the requested action on the target node.
+For `@terma/opentui`, opt in with `actions: { focus: true, activate: { submit: submitForm } }`.
+Focus requires a focusable control; activation requires an explicit handler.
+Neither action sends a key or click.
+
+```ts
+import { expect } from "vitest"
+import { extendTermaMatchers } from "@terma/test/vitest"
+
+extendTermaMatchers(expect)
+
+await using session = await terminal.launch({
+  command: ["my-tui"],
+  host: "opentui",
+})
+const submit = session.locator("submit")
+const { element } = await submit.waitFor("enabled")
+await submit.focus({ element })
+await expect(submit).toHaveSemanticState("focused", { element })
+await submit.click({ element })
+```
+
+Use an exact control ID of 1–256 UTF-8 bytes, not a label.
+The optional `element` guard rejects replacement controls with the same ID.
+It accepts nonnegative JavaScript safe integers and cannot accompany `absent`.
+Actions return `{action, control, element}`.
+
+`session.locator("submit")` returns the exported `SemanticLocator` synchronously.
+Each locator call resolves the exact ID afresh; it never caches an element handle.
+The locator methods preserve the existing typed semantic receipts and element guard rules.
+All options and their fields are optional:
+
+| Locator method | Options | Result |
+| --- | --- | --- |
+| `submit.waitFor("enabled", options?)` | `{timeoutMs?, element?}` | `{control, state: "enabled", pane: 0, element}` |
+| `submit.assert("focused", options?)` | `{deadlineMs?, element?}` | `{control, state: "focused", pane: 0, element}` |
+| `submit.focus(options?)` | `{deadlineMs?, element?}` | `{action: "focus", control, element}` |
+| `submit.click(options?)` | `{deadlineMs?, element?}` | `{action: "activate", control, element}` |
+
+`waitFor` and `assert` accept all six semantic states listed below.
+Do not pass an `element` guard with `absent`.
+`click` dispatches one opted-in semantic `activate` action.
+It does not wait automatically, send mouse input, or replay the action.
+The example above explicitly passes the receipt from `waitFor` as a guard.
+After a timeout or disconnect, inspect state before another activation; the handler might have run.
+
+All semantic operations are asynchronous; locator creation is synchronous:
+
+| Method | Options | Result |
+| --- | --- | --- |
+| `focus(control, options?)` | `{element?, deadlineMs?}` | `{action: "focus", control, element}` |
+| `activate(control, options?)` | `{element?, deadlineMs?}` | `{action: "activate", control, element}` |
+| `waitFor(control, state, options?)` | `{element?, timeoutMs?}` | `{control, state, pane: 0, element?}` |
+| `assert(control, state, options?)` | `{element?, deadlineMs?}` | `{control, state, pane: 0, element?}` |
+
+States are `available`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
+`available` includes disabled controls; all states except `absent` require the control to exist.
+`absent` requires a real provider snapshot without the ID and returns `{control, state: "absent", pane: 0}`, without `element`.
+An unavailable provider's empty snapshot fallback cannot prove absence.
+Other successful condition receipts include `element`.
+
+`assert` checks once; its read deadline and action deadlines default to 1000 ms.
+`waitFor` defaults to 5000 ms.
+All limits accept integer milliseconds from 1 through 30000 and cover the complete operation.
+The client rejects unsafe, fractional, or nonfinite numeric options locally with `RangeError`.
+A timeout, invalid request, stale element, provider error, or session closure rejects.
+Actions never retry automatically.
+
+Waits check state, subscribe, and check again before waiting.
+A snapshot-only provider can satisfy the initial check.
+Later changes require `semantic.events`; a late provider can establish readiness through a baseline event.
+Subsequent semantic events trigger fresh snapshots without screen polling.
+The promise resolves only when the condition matches, not when the subscription becomes ready.
+Pending waits allow other requests and actions:
+
+```ts
+await Promise.all([
+  session.semantic.waitFor("dialog", "absent"),
+  session.semantic.activate("close"),
+])
+```
+
+Stopping the session or shutting down the driver rejects pending waits.
+
+The package exports `SemanticLocator`, `Semantic`, `SemanticOptions`, `SemanticWaitOptions`, `SemanticState`, `SemanticMatch`, `SemanticAction`, and `SemanticActionResult`.
+`SemanticMatch` preserves the requested state in its receipt type.
+
 ## Vitest Matchers And Failure Evidence
 
 Standard `toMatchSnapshot()` and `toMatchInlineSnapshot()` remain the simplest snapshot format because visible text is reviewable in source control. A screen-aware assertion writes configured artifacts on failure:
@@ -109,7 +199,34 @@ await expect(session).toHaveScreenText("Ready\n\nChoose an option")
 await expect(session.screen.text()).resolves.toMatchInlineSnapshot()
 ```
 
-`session.writeArtifacts(name)` and failing `toHaveScreenText(...)` assertions can write `screen.txt`, `screen.json`, `screen.svg`, `logs.txt`, and `metadata.json`. Environment variable values are redacted in metadata. `transcript.ansi` and `recording.terma` are opt-in because terminal streams and typed input may contain secrets.
+`session.writeArtifacts(name)` and failing screen assertions can write `screen.txt`, `screen.json`, `screen.svg`, `logs.txt`, and `metadata.json`.
+Environment variable values are redacted in metadata.
+`transcript.ansi` and `recording.terma` are opt-in because terminal streams and typed input may contain secrets.
+Treat all screen, log, and recording artifacts as sensitive, even when metadata is redacted.
+
+The semantic matcher checks immediately through `assert`, without waiting for a future state:
+
+```ts
+const submit = session.locator("submit")
+await expect(submit).toHaveSemanticState("enabled", { deadlineMs: 1000 })
+await expect(submit).not.toHaveSemanticState("disabled")
+await expect(session).toHaveSemanticState("submit", "enabled")
+await expect(session.semantic).not.toHaveSemanticState("submit", "disabled")
+```
+
+The locator matcher accepts `await expect(submit).toHaveSemanticState(state, options?)`, including `.not`.
+It uses immediate `assert` semantics, not an automatic wait.
+Its optional options are `{element?: number, deadlineMs?: number}`, with the same limits as `session.semantic.assert`.
+`.not` succeeds only on a genuine state mismatch.
+Invalid requests, stale elements, and missing or failed providers remain errors, including with `.not`.
+With an `element` guard, a missing control also fails the assertion, even under `.not`.
+The client exposes assertion state mismatches as `TermaError` with code `SEMANTIC_MISMATCH`.
+Malformed driver requests use `INVALID_REQUEST`; other operation errors use `REQUEST_FAILED`.
+Valid unsigned values outside operation limits, empty IDs, and incompatible element guards are operation errors.
+Unknown fields and negative or fractional unsigned values are malformed requests.
+Failed positive or negated state matches on `expect(session)` or a locator write configured Session failure artifacts named `semantic-state`.
+The `session.semantic` matcher form does not write session artifacts.
+Semantic errors omit labels and snapshot contents; failure artifacts can still contain sensitive application data.
 
 Wrap ordinary snapshot assertions when evidence should be saved on any thrown assertion:
 

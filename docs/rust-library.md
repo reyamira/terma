@@ -35,6 +35,11 @@ session.stop()?;
 
 `session::Session` is the embedded lifecycle interface; the flat named-session CLI commands and the external driver are adapters over the same implementation.
 
+For a [JSON Lines driver](driver-protocol.md), call `terma::driver::serve(reader, writer)`.
+On Unix, use a `BufReader` over a file descriptor, a byte slice, or a `Cursor` as `driver::DriverInput`.
+The driver interrupts idle reads if the response stream fails. The writer must implement `Write + Send`.
+Use `std::io::BufWriter::new(std::io::stdout())` instead of a thread-local stdout lock.
+
 To request optional application semantics, enable the OpenTUI host profile before launch and read
 the provider with the same embedded session:
 
@@ -115,9 +120,9 @@ let focused = assert_semantic_in(
 )?;
 ```
 
-`SemanticState` variants are `Present`, `Absent`, `Enabled`, `Disabled`, `Focused`, and `Unfocused`.
+`SemanticState` variants are `Available`, `Absent`, `Enabled`, `Disabled`, `Focused`, and `Unfocused`.
 They serialize as lowercase names.
-`Present` includes disabled controls. All variants except `Absent` require a present control.
+`Available` includes disabled controls. All variants except `Absent` require a present control.
 `Absent` requires a real provider snapshot without the ID, not the unavailable-provider empty fallback.
 `SemanticState` implements `clap::ValueEnum`, `Serialize`, `Deserialize`, `JsonSchema`, `Clone`, `Copy`, `Debug`, `Eq`, and `PartialEq`.
 

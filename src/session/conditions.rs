@@ -12,6 +12,9 @@ use serde_json::Value;
 use super::events::{self, EventKind, Subscription};
 use super::{MAX_SEMANTIC_ELEMENT, semantic_probe_in, validate_semantic_identity};
 
+mod embedded;
+pub(crate) use embedded::{EmbeddedWaits, SemanticMismatch, assert_embedded};
+
 /// A state of the current control, not the name of an event that may have happened earlier.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, schemars::JsonSchema,

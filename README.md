@@ -440,7 +440,7 @@ Use an exact snapshot node `id` of 1–256 UTF-8 bytes, not a label.
 
 | State | Required snapshot state |
 | --- | --- |
-| `present` | The control exists, even when disabled. |
+| `available` | The control exists, even when disabled. |
 | `absent` | A real provider snapshot does not contain the control. |
 | `enabled` / `disabled` | The control exists and has the requested disabled state. |
 | `focused` / `unfocused` | The control exists and has the requested focus state. |
@@ -640,7 +640,30 @@ expect(await session.screen.text()).toMatchSnapshot()
 For mouse-aware applications, use `session.mouse.click(12, 4)`, `session.mouse.move(8, 3)`,
 or `session.mouse.drag(2, 1, 8, 3)`. These methods use zero-based cells, not pixels.
 
-See [docs/typescript-client.md](docs/typescript-client.md) for artifacts, recordings, Vitest matchers, and configuration.
+With `host: "opentui"`, cooperating providers support semantic locators and the existing `session.semantic` methods:
+
+```ts
+const submit = session.locator("submit")
+const { element } = await submit.waitFor("enabled")
+await submit.click({ element })
+await expect(submit).toHaveSemanticState("enabled")
+await expect(submit).not.toHaveSemanticState("disabled")
+```
+
+`session.locator("submit")` synchronously returns the exported `SemanticLocator`.
+Every call resolves the exact ID afresh; it never caches an element handle.
+Use `submit.waitFor("enabled", { timeoutMs?, element? })`, `submit.assert("focused", { deadlineMs?, element? })`,
+`submit.focus({ deadlineMs?, element? })`, or `submit.click({ deadlineMs?, element? })`.
+These option shapes describe optional fields; all options are optional.
+Locator methods preserve typed receipts and existing element guard rules; `absent` cannot use an `element` guard.
+Conditions are `available`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
+`click` dispatches one opted-in semantic `activate`, without automatic waiting, mouse input, or replay.
+The example explicitly guards `click` with the receipt from `waitFor`.
+Waits use semantic events without screen polling and permit overlapping actions.
+Vitest `toHaveSemanticState("enabled", options?)` uses immediate `assert` semantics and configured Session failure artifacts.
+Its optional options are `{deadlineMs?, element?}`; `.not` negates only genuine state mismatches.
+Invalid guards and provider errors throw, including under `.not`.
+See [the TypeScript guide](docs/typescript-client.md#semantic-actions-and-conditions) for receipt guards, deadlines, Vitest matchers, sensitive artifacts, recordings, and configuration.
 
 ## More Documentation
 
