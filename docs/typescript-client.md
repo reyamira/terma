@@ -1,27 +1,16 @@
-# TypeScript Client
+# TypeScript and Vitest
 
-The local `@terma/test` package exposes `terma driver` as isolated typed test sessions.
-The fork's package names do not imply npm publication.
+Use `@terma/test` to drive your terminal app in an isolated session. Each test can type, wait for a screen change, and check the result without touching a user's workspace.
 
-Build this checkout with Rust 1.93 or newer, Zig 0.15.2, Bun 1.4.5, and Node 26.4 or newer with npm 11:
-
-```bash
-cargo install --path . --locked
-bun install --frozen-lockfile
-bun run build:npm
-```
-
-Add this checkout's `packages/test` directory as a local dependency in the consumer and install Vitest there.
-Set `TERMA_BINARY` to the absolute path of the installed `terma` executable.
-The optional native packages cover macOS and GNU/Linux on arm64 and x64.
-Bun can report `404` warnings for those `@terma` packages during local setup.
-If the install succeeds, the client uses `TERMA_BINARY` instead. Check the binary with `"$TERMA_BINARY" --version`.
-See the [client setup example](../packages/test/README.md) for the local dependency command.
+[Install the client](install.md#typescript-and-vitest) · [Run your first test](../packages/test/README.md) · [Vitest matchers](#vitest-matchers-and-failure-evidence)
 
 ## Launch And Interact
 
+For an app with a `Ready` prompt and a `help` command, configure the viewport and evidence to keep on failure. Replace the executable path with your own.
+
 ```ts
 import { Terma } from "@terma/test"
+import { expect } from "vitest"
 
 await using terminal = await Terma.make({
   artifacts: {
@@ -56,8 +45,7 @@ const exit = await session.waitForExit({ timeoutMs: 5_000 })
 expect(exit).toMatchObject({ reason: "exited", exit: { code: 0 } })
 ```
 
-When using `cargo build --release` from this checkout, pass `binaryPath: "./target/release/terma"` or set `TERMA_BINARY`.
-Resolve this path from the consumer's working directory.
+The client runs `terma driver` as a child process. Set `TERMA_BINARY` or pass an absolute `binaryPath` to `Terma.make()` to select a specific build.
 
 ## Stable Snapshots By Default
 

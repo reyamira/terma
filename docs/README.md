@@ -1,6 +1,15 @@
 # Terma guides
 
-[Install Terma and try the picker](../README.md#install) first. For an agent with shell access, load the [CLI skill](../skills/terma/SKILL.md).
+[Install or upgrade](install.md) · [Try the picker](../README.md#try-a-task) · [For agents](../README.md#for-agents) · [CLI skill](../skills/terma/SKILL.md)
+
+Choose an interface based on who owns the session:
+
+| You want to… | Use |
+| --- | --- |
+| Give an agent access to an app you started | [MCP server](../README.md#connect-over-mcp) |
+| Let the agent launch and operate the app | [CLI and agent skill](../README.md#use-the-cli-skill) |
+| Watch or take over from your keyboard | [Shared workspace](sessions.md#enter-a-shared-workspace) |
+| Test an app in isolation | [TypeScript and Vitest](typescript-client.md) |
 
 ## Operate an application
 
@@ -16,7 +25,7 @@
 - [Save a frame](sessions.md#save-evidence) or [record and export a video](sessions.md#record-and-export-video). For background exports, see [MCP Tasks](mcp.md#mcp-video-export-tasks).
 - [Write TypeScript tests](typescript-client.md) with isolated sessions. Choose [what Vitest saves on failure](typescript-client.md#choose-semantic-failure-evidence) before testing with sensitive data.
 
-## Integrate or inspect
+## Build an integration
 
 | Interface | Contract |
 | --- | --- |
@@ -25,5 +34,4 @@
 | Application provider | [OpenTUI adapter](../packages/opentui/README.md) and [semantic socket protocol](semantic-protocol.md) |
 | Stored data | [Schemas for frames, recordings, and edit plans](../schemas) |
 
-For the source tree, see the [contributor guide](../CONTRIBUTING.md#code-map) and [glossary](../CONTEXT.md#glossary).
-For local package builds and publication prerequisites, see [release preparation](releasing.md).
+For contributors: [code map](../CONTRIBUTING.md#code-map) · [glossary](../CONTEXT.md#glossary) · [release preparation](releasing.md).

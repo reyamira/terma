@@ -1,28 +1,43 @@
 # @terma/test
 
-Typed terminal application control and testing client for `terma driver`, with stable screen snapshots, keyboard interaction, readable logs, recordings, and opt-in failure evidence.
+Control terminal applications from TypeScript tests with keyboard input, stable screen snapshots, semantic controls, and failure evidence.
 
-Use the [local build instructions](../../docs/typescript-client.md) from the Terma checkout.
-After building, run these commands in your test project. Replace `/path/to/terma` with your checkout path.
+[Install for TypeScript and Vitest](../../docs/install.md#typescript-and-vitest).
 
-```bash
-bun add -d /path/to/terma/packages/test vitest
-export TERMA_BINARY="$(command -v terma)"
-"$TERMA_BINARY" --version
-```
+## First Test
 
-Create a test client with the local binary:
+Save this as `terminal.test.ts`, then run `bunx vitest run terminal.test.ts`.
+This POSIX shell reads a number and displays the next value.
 
 ```ts
+import { expect, test } from "vitest"
 import { Terma } from "@terma/test"
 
-await using terminal = await Terma.make()
+test("updates a value after keyboard input", async () => {
+  await using terminal = await Terma.make()
+  await using session = await terminal.launch({
+    command: [
+      "sh",
+      "-c",
+      "printf 'Value: '; while IFS= read -r value; do printf '\\nUpdated value: %s\\n' \"$((value + 1))\"; done",
+    ],
+  })
+
+  await session.screen.waitForText("Value:")
+  await session.keyboard.type("41")
+  await session.keyboard.press("Enter")
+  await session.screen.waitForText("Updated value: 42")
+  expect(await session.screen.text()).toContain("Updated value: 42")
+})
 ```
 
 The client checks `binaryPath` first, then `TERMA_BINARY`, then a matching installed native package.
-Bun may warn about missing optional `@terma` platform packages. With `TERMA_BINARY` set, you do not need them.
+Sessions and the driver close automatically when their `await using` scopes end.
 
-Visible screen text and frames are stable snapshot surfaces:
+## Screen Snapshots
+
+Use these examples inside a test with a `terminal` created by `Terma.make()`.
+Visible screen text and frames provide stable snapshot surfaces:
 
 ```ts
 await using session = await terminal.launch({ command: ["my-tui"] })
@@ -32,7 +47,9 @@ expect(await session.screen.text()).toMatchSnapshot()
 
 For line-oriented output, use `session.logs.text()`; for exact ANSI/VT bytes, use `session.transcript.ansi()`.
 
-For a cooperating semantic provider, launch with `host: "opentui"`:
+## Semantic Controls
+
+For an application with a [semantic provider](../opentui/README.md), launch with `host: "opentui"`:
 
 ```ts
 import { expect } from "vitest"
@@ -49,7 +66,7 @@ await submit.click({ element })
 ```
 
 The application must provide `semantic.snapshot` and opt in to `semantic.actions` for supported actions.
-`session.locator("submit")` still selects an exact ID.
+`session.locator("submit")` selects an exact ID.
 `session.getByRole(role, { name? }?)` and `session.getByLabel(name)` select role or accessible name.
 All return the exported `SemanticLocator` synchronously and support the same methods and matcher.
 
@@ -85,7 +102,7 @@ Role/name locators resolve selectors again; exact-ID locators keep their ID and 
 | `submit.filter(options)` | `{name?, has?, hasNot?}`; synchronous locator creation |
 
 Operation options and their fields are optional; `filter` requires a nonempty predicate object.
-Locator methods preserve typed condition and action receipts and existing guard rules.
+Locator methods return typed condition and action receipts.
 An `element` guard rejects a replacement control with the same ID and cannot accompany `absent`.
 The example explicitly guards `click` with the receipt from `waitFor`.
 `click` dispatches one opted-in semantic `activate`; it never waits automatically, sends mouse input, or replays.
@@ -105,14 +122,14 @@ Matchers also accept `session` or `session.semantic`; `.not` negates only genuin
 Invalid guards, invalid requests, stale elements, and provider errors throw, including under `.not`.
 Set `artifacts: { directory: ".terma-artifacts", semantic: "redacted" }` to save only semantic assertion facts.
 Each failed session or locator matcher gets a fresh directory containing `semantic.json`, without terminal or launch data.
-Use `semantic: "off"` to skip these files. The default `"full"` mode keeps the existing screen and log capture.
+Use `semantic: "off"` to skip these files. The default `"full"` mode captures the screen and logs.
 These options do not change explicit artifacts, screen matchers, or recording.
 Failure diagnostics report expected and observed state or count, with pane and selection details when available.
 They identify the target or failed 1-based scope and show candidate counts for applicable selection stages.
 Wait errors use the last observation, without extra snapshot reads or polling.
 Failed `.not` uses the successful assertion receipt, without another read or control ID disclosure.
-New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
-Error codes and successful receipt shapes remain unchanged; configured failure artifacts remain sensitive.
+Diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
+Configured failure artifacts remain sensitive.
 See [failure diagnostics](../../docs/semantic-protocol.md#failure-diagnostics) for ambiguity and narrowing guidance.
 
 ## Collections, Filters, And Positions
@@ -228,8 +245,8 @@ Errors omit labels and snapshot contents, but artifacts remain sensitive.
 
 Named reads require daemon v15. Plain selector actions require v16; any target or scope index requires v17 for actions.
 Named operations using `last`, `has`, or `hasNot` on any selector or scope require v18.
-Exact-ID action compatibility stays unchanged. The TypeScript driver uses embedded sessions, not named daemons.
-Collections, positions, and filters add no application socket messages or capabilities; its protocol remains v1.
+The TypeScript driver uses embedded sessions, not named daemons.
+Collections, positions, and filters use application socket protocol v1 without additional capabilities.
 
 Artifact and recording configuration is opt-in because terminal output and input may contain secrets.
-See `docs/typescript-client.md` in the source checkout for the complete workflow.
+See the [TypeScript client guide](../../docs/typescript-client.md) for the complete workflow.

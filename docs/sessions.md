@@ -3,7 +3,7 @@
 Use [one command](#read-a-screen) for a disposable process, a [named session](#drive-a-live-session) for repeated input, or a [workspace](#enter-a-shared-workspace) to share control.
 For output, choose a [saved frame](#save-evidence), a [recording](#record-and-export-video), or a [piped stream](#pipes-and-ansi-streams).
 
-Run examples from the repository root. Replace `my-terminal-app` with your application. Use a fresh session name for each example.
+Replace `my-terminal-app` with your application. Use a fresh session name for each example.
 Only stop sessions you started or have permission to close.
 
 ## Read A Screen
@@ -201,7 +201,7 @@ Each human attachment queries its terminal's default foreground, background, and
 Recordings include terminal input and output. They can contain secrets that never appeared on screen.
 For a repeatable script instead of a recording, see [tape scripting](tape-scripting.md).
 
-This example uses the [theme picker](../site/theme.py), Python 3, and a new recording path. Video export requires `ffmpeg`.
+Run this example from the Terma source directory with Python 3 and a new recording path. It uses the [theme picker](../site/theme.py). Video export requires `ffmpeg`.
 
 ```bash
 mkdir -p captures

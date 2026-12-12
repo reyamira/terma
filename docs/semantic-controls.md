@@ -17,11 +17,9 @@ terma start demo --host opentui -- my-tui
 terma show demo --format semantic
 ```
 
-Applications that do not implement the protocol continue to work normally; semantic output is an
-empty snapshot. Build the local adapter with `bun run build:npm` from this checkout.
-In the consuming application, add this checkout's `packages/opentui` directory as a local dependency.
-The adapter supports OpenTUI 0.4.x from 0.4.1 and 0.9.x from 0.9.17.
-The adapter exports from `@terma/opentui`; pass it the live renderer:
+Without a provider, the application still works and Terma returns an empty snapshot. That result alone does not prove a control is absent.
+
+If you build an OpenTUI app, [install the adapter](install.md#opentui) and pass it the live renderer:
 
 ```ts
 import { provideTerma } from "@terma/opentui"

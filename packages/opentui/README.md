@@ -1,25 +1,26 @@
 # @terma/opentui
 
-Expose semantic snapshots and live semantic changes from an OpenTUI application controlled by Terma.
-Use OpenTUI 0.4.x from 0.4.1 or 0.9.x from 0.9.17. OpenTUI 0.9.17 requires Bun 1.3.14 or newer, or Node 26.4 or newer.
+Make an OpenTUI application available to Terma's semantic queries, state waits, and explicit actions.
+Use this adapter to test controls by role or accessible name instead of screen coordinates.
 
-Follow the [local build instructions](../../docs/releasing.md#local-toolchain) in the Terma checkout.
-In your OpenTUI project, replace `/path/to/terma` with your checkout path:
+[Install the OpenTUI adapter](../../docs/install.md#opentui).
+[Install the Terma CLI](../../docs/install.md#install-the-cli) for the commands below.
 
-```bash
-bun add /path/to/terma/packages/opentui
-```
+Use OpenTUI 0.4.x from 0.4.1 or 0.9.x from 0.9.17.
+OpenTUI 0.9.17 requires Bun 1.3.14 or newer, or Node 26.4 or newer.
 
 Pass the application's live `CliRenderer` during startup:
 
 ```ts
-import { provideTerma } from "@terma/opentui"
+import { provideTerma, semanticSnapshot } from "@terma/opentui"
 
 const terma = provideTerma(renderer, {
   application: { name: "my-tui", version: "1.0.0" },
+  actions: { focus: true, activate: { submit: submitForm } },
 })
 ```
 
+Here `renderer` is the application's live `CliRenderer`, and `submitForm` is its submit handler.
 Outside Terma the integration is a no-op.
 Launch the application with Terma's OpenTUI host profile, then inspect the semantic tree:
 
@@ -37,6 +38,8 @@ numeric element handles without requiring every application to maintain its own 
 `elements(renderer)` and `semanticSnapshot(renderer)` are also exported for tests and custom
 integrations.
 
+The startup examples below are alternatives; use one `provideTerma` call for each renderer.
+
 ## Roles And Accessible Names
 
 Set explicit metadata by renderable ID when inferred roles or labels do not describe the UI:
@@ -46,7 +49,7 @@ const semantics = {
   profile: { role: "dialog", name: "Profile" },
   save: { role: "button", name: "Save Changes" },
 }
-provideTerma(renderer, {
+const terma = provideTerma(renderer, {
   application: { name: "my-tui" },
   semantics,
   actions: { activate: { save: saveProfile } },
@@ -58,7 +61,7 @@ Metadata supplies node `role` and `label` without changing visible text.
 Visible metadata-tagged containers appear even when they are not interactive.
 Snapshot v1 nodes can include `parent`, the nearest semantic ancestor's ID.
 Roots omit `parent`; ancestry skips renderables absent from the semantic snapshot.
-Existing ID discovery and label fallbacks remain available.
+ID discovery and label fallbacks also work with explicit metadata.
 
 ```bash
 terma act app activate --role button --label "Save Changes" --within profile
@@ -111,8 +114,8 @@ Its JSON reply is `{pane, count, items: [{control, element, disabled, focused}]}
 ID and positioned targets yield zero or one item; unpositioned final selectors can return many in snapshot array order.
 A missing provider is an error, never zero.
 Use `--deadline-ms` to change the 1000 ms default within 1–30000 ms, and `--window` or `--pane` for targeting.
-Collections, positions, and filters need no provider changes: app socket and snapshot formats remain v1, with no new messages or capabilities.
-See the source checkout's `docs/semantic-protocol.md` for full selector and wire rules.
+Collections, positions, and filters use application socket and snapshot formats v1 without additional capabilities.
+See the [semantic protocol reference](../../docs/semantic-protocol.md) for full selector and wire rules.
 
 `wait-count NAME COUNT [ID]` and `assert-count NAME COUNT [ID]` reuse query targets and return only `{pane, count}`.
 They count every match, including disabled controls; `COUNT` accepts integers from 0 through 4294967295.
@@ -120,7 +123,7 @@ State, element, and count-only options do not apply.
 Waits use `--timeout` (5000 ms); assertions use `--deadline-ms` (1000 ms), each within 1–30000 ms.
 Assertions read once. Waits check, subscribe, and recheck, then read only after semantic changes, without polling.
 A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
-A missing or disconnected provider cannot prove zero. No provider changes are needed.
+A missing or disconnected provider cannot prove zero.
 
 ## Semantic actions
 
@@ -148,7 +151,7 @@ This guards identity, not name or role changes on the same element after the sna
 No action uses mouse fallback or automatic retries.
 Named reads require daemon v15. Plain selector actions require v16; any target or scope index requires v17 for actions.
 Named operations using `last`, `has`, or `hasNot` on any selector or scope require v18.
-Exact-ID action compatibility stays unchanged.
+Exact-ID actions do not require selector support.
 
 ## Semantic events
 
@@ -185,6 +188,3 @@ Closing the provider stops queued work. It cannot cancel an application callback
 Renderer destruction closes the provider automatically.
 Call `terma.close()` to stop the integration earlier.
 
-Snapshot-only hosts still work without enabling semantic events.
-
-This package belongs to Terma's fixed-version package group. See [release preparation](../../docs/releasing.md) before packaging it.

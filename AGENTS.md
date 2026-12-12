@@ -1,14 +1,21 @@
 # AGENTS.md
 
-These instructions apply to **changing Terma**. To **operate a terminal app**, use the [Terma skill](skills/terma/SKILL.md).
+## Using Terma
+
+If the task depends on a visible terminal screen, use the [Terma skill](skills/terma/SKILL.md).
+Examples include navigating a prompt, testing a TUI, driving a REPL, or reproducing a layout bug.
+Inspect existing sessions with MCP. Launch new sessions with the CLI. Wait for a specific change and verify it on the same screen.
+Use an ordinary shell command when its output is sufficient.
+
+## Changing Terma
 
 Start with the [code map](CONTRIBUTING.md#code-map) and [focused checks](CONTRIBUTING.md#focused-checks).
 Use the [guides](docs/README.md) for examples and [CONTEXT.md](CONTEXT.md#glossary) for domain terms.
-The [theme picker tape](examples/theme.tape) exercises a real session locally with Python 3 and no external service.
+For a local smoke check with Python 3, run `terma play examples/theme.tape`. Use the binary you built when testing a change.
 
 ## Repository
 
-- Terma is a Rust library and its `terma` CLI binary. Public CLI vocabulary is `show` for reading visible terminal state, `save` for explicit retained artifacts, a named `session` for the live terminal lifecycle managed by flat control commands, `logs` for readable retained output, and `video` for a recorded timeline export.
+- Terma is a Rust library and its `terma` CLI binary. Use `show` to read the visible screen, `save` to retain artifacts, `logs` to read scrolling output, and `video` to export a recording. A named `session` keeps the application alive between commands.
 - `packages/test` contains the local TypeScript client and Vitest adapter; `src/driver.rs` is their JSON Lines transport adapter. `src/mcp.rs` publishes the stdio MCP adapter over named sessions and workspaces.
 - A `workspace` is a persistent daemon containing ordered named windows and workspace-wide pane IDs
   that remain stable for its lifetime. `src/workspace.rs` owns workspace state, layout, tab chrome,
@@ -38,14 +45,13 @@ cargo package
 ```
 
 Source builds require Rust 1.93 or newer and Zig 0.15.2. JavaScript tools use Bun 1.4.5 and Node 26.4 or newer with npm 11.
-Install this local fork with `cargo install --path . --locked`; do not assume registry packages exist. On Homebrew systems where Zig 0.15 is
-keg-only, prepend `/opt/homebrew/opt/zig@0.15/bin` to `PATH` for Rust builds.
+Install the current source with `cargo install --path . --locked`. See the [installation guide](docs/install.md) for package setup and Homebrew paths.
 
 ## Releases
 
 - Use Changesets for public npm changes. Keep the fixed platform packages, TypeScript client, Cargo package version, and lockfiles synchronized when preparing a release.
-- Follow `docs/releasing.md`. Terma package names are local fork identities, not a publication claim.
-- Before any public release, configure fork-owned registries, repository metadata, and trusted publishing. Never publish under upstream ownership.
+- Follow [release preparation](docs/releasing.md). Verify registry availability before recommending any published package.
+- Before any public release, configure Reyamira-owned registries, repository metadata, and trusted publishing. Never publish under upstream ownership.
 
 ## Artifacts
 

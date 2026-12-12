@@ -1,23 +1,14 @@
-# Preparing Terma Packages
+# Releasing Terma
 
-Terma is an independent local fork. Its crate and npm names do not imply registry publication or namespace ownership.
-Use local builds until the fork has an authorized public release destination.
+This guide is for maintainers. To use Terma, see [installation and upgrades](install.md).
+
+Prepare the CLI, Rust library, TypeScript client, OpenTUI adapter, and native packages together.
 Keep the upstream MIT attribution in `LICENSE` and the dependency notices in `THIRD_PARTY_LICENSES.md`.
 
 ## Local Toolchain
 
-Use Rust 1.93 or newer, Zig 0.15.2, Bun 1.4.5, and Node 26.4 or newer with npm 11.
-From this checkout:
-
-```bash
-cargo install --path . --locked
-bun install --frozen-lockfile
-bun run build:npm
-```
-
-Git and network access are required to build the pinned Ghostty core. Video export also needs `ffmpeg`.
-On keg-only Homebrew installations, prepend `/opt/homebrew/opt/zig@0.15/bin` to `PATH`.
-For a local JavaScript consumer, use the package directories as local dependencies and select the built binary with `TERMA_BINARY`.
+Follow the [CLI installation](install.md#install-the-cli) and [JavaScript build](install.md#javascript-integrations) instructions at the revision you intend to release.
+Run `terma --version` to check which binary is on `PATH`.
 
 ## Prepare The Version
 
@@ -53,15 +44,19 @@ Local source use must not depend on a renamed native package already existing in
 Publishing is an irreversible external action and requires explicit release authorization.
 Before enabling publication, establish all of these conditions:
 
-- The fork owns the intended crate name and npm scope, with access to every package in the aligned set.
-- Package repository metadata and GitHub workflow settings identify the actual fork, not the upstream repository.
+- Reyamira controls the intended crate name and npm scope, with access to every package in the aligned set.
+- Package repository metadata and GitHub workflow settings identify `reyamira/terma`, not the upstream repository.
 - The release workflow builds and validates the intended commit without publishing first.
-- Each npm package has a trusted-publisher binding to the actual fork and its release workflow.
-- Cargo credentials belong to an authorized owner of the fork's crate. No registry tokens enter this repository.
+- Each npm package has a trusted-publisher binding to `reyamira/terma` and its release workflow.
+- Cargo credentials belong to an authorized owner of the crate. No registry tokens enter this repository.
 
-Do not reuse upstream publishing credentials or bindings. Do not invent a repository URL for this local fork.
+Do not reuse upstream publishing credentials or bindings.
 If npm requires a first-publication bootstrap, authorize it separately and publish only an already validated tarball.
 Revoke temporary bootstrap credentials after trusted publishing is configured.
 
-The release scripts and workflows do not establish ownership or prove that any Terma package is published.
-After an authorized release, verify the registry artifacts and install them in clean consumers before announcing availability.
+## Verify the release
+
+Check the published artifacts and install them in clean consumers before announcing availability.
+Verify the CLI version, the [picker workflow](../README.md#try-a-task), and the [TypeScript test](../packages/test/README.md).
+Only then add the verified distribution commands to the [README](../README.md#install) and [installation guide](install.md).
+Keep the source build instructions available for contributors and pinned revisions.
