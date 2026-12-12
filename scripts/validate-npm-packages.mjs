@@ -101,7 +101,16 @@ async function validateBunConsumer(directory, client) {
       "@terma/test": `file:${client}`,
     },
   }, null, 2))
-  await writeFile(join(directory, "client.test.ts"), `import { expect, test } from "bun:test"\nimport { Terma } from "@terma/test"\ntest("resolves the installed native binary", async () => {\n  await using client = await Terma.make()\n  await using session = await client.launch({ command: ["sh", "-c", "printf bun-packed"] })\n  expect(await session.screen.text({ settleMs: 10, deadlineMs: 2_000 })).toBe("bun-packed")\n})\n`)
+  await writeFile(join(directory, "client.test.ts"), `import { expect, test } from "bun:test"
+import { Terma } from "@terma/test"
+
+test("resolves the installed native binary", async () => {
+  await using client = await Terma.make()
+  await using session = await client.launch({ command: ["sh", "-c", "printf bun-packed; read -r line"] })
+  await session.screen.waitForText("bun-packed", { timeoutMs: 2_000 })
+  expect(await session.screen.text({ settleMs: 10, deadlineMs: 2_000 })).toBe("bun-packed")
+})
+`)
   run("bun", ["install"], directory)
   run("bun", ["test", "client.test.ts"], directory)
 }
@@ -260,7 +269,8 @@ async function typedDiscovery(session: Session) {
 describe("published package", () => {
   test("resolves native binary and matchers", async () => {
     await using client = await Terma.make()
-    await using session = await client.launch({ command: ["sh", "-c", "printf node-packed"] })
+    await using session = await client.launch({ command: ["sh", "-c", "printf node-packed; read -r line"] })
+    await session.screen.waitForText("node-packed", { timeoutMs: 2_000 })
     await expect(session).toHaveScreenText("node-packed")
     // A missing host is not evidence for a negative assertion.
     for (const check of [
