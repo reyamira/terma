@@ -15,15 +15,23 @@ pub struct SemanticSelector {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "text"
+        deserialize_with = "present"
     )]
     pub role: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "text"
+        deserialize_with = "present"
     )]
     pub name: Option<String>,
+    /// Zero-based position among matches in the provider's node array.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u32", range(min = 0, max = 4_294_967_295_u32))]
+    pub index: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub within: Vec<SemanticScope>,
 }
@@ -35,26 +43,36 @@ pub struct SemanticScope {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "text"
+        deserialize_with = "present"
     )]
     pub control: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "text"
+        deserialize_with = "present"
     )]
     pub role: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "text"
+        deserialize_with = "present"
     )]
     pub name: Option<String>,
+    /// Choose a zero-based role/name match before searching its descendants.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u32", range(min = 0, max = 4_294_967_295_u32))]
+    pub index: Option<u32>,
 }
 
 // Omission means no constraint. Explicit null must not broaden a query.
-fn text<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(input).map(Some)
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -121,6 +139,10 @@ impl SemanticSelector {
                     scope.role.is_none() && scope.name.is_none(),
                     "a control scope cannot include role or name"
                 );
+                ensure!(
+                    scope.index.is_none(),
+                    "a control scope cannot include an index"
+                );
                 validate_semantic_identity(id, None)?;
             } else {
                 validate_fields(scope.role.as_deref(), scope.name.as_deref())?;
@@ -129,86 +151,147 @@ impl SemanticSelector {
         Ok(())
     }
 
+    /// Indexed mutations require support for every step, not just the final target.
+    pub(crate) fn is_indexed(&self) -> bool {
+        self.index.is_some() || self.within.iter().any(|scope| scope.index.is_some())
+    }
+
     pub(super) fn resolve<'a>(&self, values: &'a [Value]) -> Result<Option<Node<'a>>> {
-        let mut ids = HashSet::with_capacity(values.len());
-        let mut children = HashMap::<Option<&str>, Vec<Node>>::new();
-        for value in values {
-            let node = Node::parse(value)?;
-            ensure!(
-                node.role.is_some_and(|role| !role.is_empty()),
-                "semantic discovery requires a role on every node"
-            );
-            ensure!(
-                ids.insert(node.id),
-                "ambiguous semantic snapshot: duplicate control ID"
-            );
-            children.entry(node.parent).or_default().push(node);
+        unique(self.matches(values)?, "selector")
+    }
+
+    pub(super) fn matches<'a>(
+        &self,
+        values: &'a [Value],
+    ) -> Result<impl Iterator<Item = Node<'a>>> {
+        let nodes = parse_tree(values)?;
+        let included = self.scope_membership(&nodes)?;
+        let role = self.role.as_deref();
+        let name = self.name.as_deref();
+        let matches = nodes
+            .into_iter()
+            .zip(included)
+            .filter_map(move |(node, inside)| (inside && node.matches(role, name)).then_some(node));
+        let (skip, limit) = self.index.map_or((0, usize::MAX), |i| (i as usize, 1));
+        Ok(matches.skip(skip).take(limit))
+    }
+
+    // Mark membership by ancestry, but select in provider order. Children can
+    // precede parents in the snapshot, and separate subtrees can interleave.
+    fn scope_membership(&self, nodes: &[Node<'_>]) -> Result<Vec<bool>> {
+        let mut included = vec![true; nodes.len()];
+        if nodes.iter().all(|node| node.parent.is_none()) && self.within.is_empty() {
+            return Ok(included);
+        }
+        let mut children = HashMap::<Option<&str>, Vec<usize>>::new();
+        for (position, node) in nodes.iter().enumerate() {
+            children.entry(node.parent).or_default().push(position);
         }
 
-        // Start at roots. A unique ID and at most one parent make cycles unreachable
-        // from a root. Counting the first traversal detects cycles and dangling parents.
-        let mut scope = None;
         let mut stack = Vec::new();
-        for step in self.within.iter().map(Some).chain([None]) {
-            let (id, role, name) = match step {
-                Some(parent) => (
-                    parent.control.as_deref(),
-                    parent.role.as_deref(),
-                    parent.name.as_deref(),
-                ),
-                None => (None, self.role.as_deref(), self.name.as_deref()),
-            };
-            let mut matched = None;
+        let mut mark_descendants = |root, included: &mut [bool]| {
+            included.fill(false);
+            stack.push(root);
             let mut visited = 0;
-            stack.push(scope);
-            while let Some(parent) = stack.pop() {
-                let Some(nodes) = children.get(&parent) else {
-                    continue;
-                };
-                for node in nodes {
-                    visited += 1;
-                    if id.is_none_or(|id| id == node.id)
-                        && role.is_none_or(|role| Some(role) == node.role)
-                        && name.is_none_or(|name| Some(name) == node.label)
-                    {
-                        ensure!(
-                            matched.is_none(),
-                            "ambiguous semantic {}: multiple matches; narrow the scope or use an exact control ID",
-                            if step.is_some() { "scope" } else { "selector" }
-                        );
-                        matched = Some(*node);
-                    }
-                    if children.contains_key(&Some(node.id)) {
-                        stack.push(Some(node.id));
+            while let Some(id) = stack.pop() {
+                if let Some(positions) = children.get(&id) {
+                    visited += positions.len();
+                    for &position in positions {
+                        included[position] = true;
+                        stack.push(Some(nodes[position].id));
                     }
                 }
             }
-            ensure!(
-                scope.is_some() || visited == values.len(),
-                "invalid semantic snapshot: missing parent or cycle"
-            );
-            if step.is_none() || matched.is_none() {
-                return Ok(matched);
-            }
-            scope = matched.map(|node| node.id);
+            visited
+        };
+        // Each ID has at most one parent, so cycles and orphans are unreachable
+        // from the roots. Check the entire snapshot even for index zero.
+        ensure!(
+            mark_descendants(None, &mut included) == nodes.len(),
+            "invalid semantic snapshot: missing parent or cycle"
+        );
+        for scope in &self.within {
+            let mut candidates = nodes.iter().zip(&included).filter_map(|(&node, &inside)| {
+                (inside
+                    && scope.control.as_deref().is_none_or(|id| id == node.id)
+                    && node.matches(scope.role.as_deref(), scope.name.as_deref()))
+                .then_some(node)
+            });
+            let ancestor = match scope.index {
+                Some(index) => candidates.nth(index as usize),
+                None => unique(candidates, "scope")?,
+            };
+            let Some(ancestor) = ancestor else {
+                included.fill(false);
+                break;
+            };
+            mark_descendants(Some(ancestor.id), &mut included);
         }
-        unreachable!("the last step always selects the target")
+        Ok(included)
     }
+}
+
+fn parse_tree(values: &[Value]) -> Result<Vec<Node<'_>>> {
+    let mut nodes = Vec::with_capacity(values.len());
+    let mut ids = HashSet::with_capacity(values.len());
+    for value in values {
+        let node = Node::parse(value)?;
+        ensure!(
+            node.role.is_some_and(|role| !role.is_empty()),
+            "semantic discovery requires a role on every node"
+        );
+        ensure!(
+            ids.insert(node.id),
+            "ambiguous semantic snapshot: duplicate control ID"
+        );
+        nodes.push(node);
+    }
+    Ok(nodes)
+}
+
+fn unique<'a>(mut matches: impl Iterator<Item = Node<'a>>, kind: &str) -> Result<Option<Node<'a>>> {
+    let first = matches.next();
+    ensure!(
+        matches.next().is_none(),
+        "ambiguous semantic {kind}: multiple matches; narrow the scope, specify an index, or use an exact control ID"
+    );
+    Ok(first)
 }
 
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct Node<'a> {
     pub id: &'a str,
     pub element: u64,
-    disabled: bool,
-    focused: bool,
+    pub disabled: bool,
+    pub focused: bool,
     role: Option<&'a str>,
     label: Option<&'a str>,
     parent: Option<&'a str>,
 }
 
 impl<'a> Node<'a> {
-    pub fn parse(value: &'a Value) -> Result<Self> {
+    fn matches(self, role: Option<&str>, name: Option<&str>) -> bool {
+        role.is_none_or(|role| Some(role) == self.role)
+            && name.is_none_or(|name| Some(name) == self.label)
+    }
+
+    // Exact IDs need no ancestry index or role metadata.
+    pub fn by_id(values: &'a [Value], id: &str) -> Result<Option<Self>> {
+        let mut matched = None;
+        for value in values {
+            let node = Self::parse(value)?;
+            if node.id == id {
+                ensure!(
+                    matched.is_none(),
+                    "ambiguous semantic control {id:?}: duplicate ID"
+                );
+                matched = Some(node);
+            }
+        }
+        Ok(matched)
+    }
+
+    fn parse(value: &'a Value) -> Result<Self> {
         let node = Self::deserialize(value)
             .ok()
             .context("invalid semantic node: expected id, element, disabled and focused")?;

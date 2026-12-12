@@ -131,7 +131,7 @@ async function validateNodeConsumer(directory, client, tools) {
     },
   }, null, 2))
   await writeFile(join(directory, "client.test.ts"), `import { describe, expect, test } from "vitest"
-import { Terma, type Session, type SemanticMatch, type SemanticSelector } from "@terma/test"
+import { Terma, type Session, type SemanticItem, type SemanticLocator, type SemanticMatch, type SemanticSelector } from "@terma/test"
 import { extendTermaMatchers } from "@terma/test/vitest"
 extendTermaMatchers(expect)
 
@@ -141,6 +141,23 @@ async function typedDiscovery(session: Session) {
   const byLabel = session.getByLabel("Save Changes")
   const scoped = session.getByRole("dialog", { name: "Profile" }).getByLabel("Save Changes")
   const idScoped = session.locator("profile").getByRole("button", { name: "Save Changes" })
+  const indexed = session.getByRole("row").nth(1).getByLabel("Delete").nth(0)
+  const count: number = await indexed.count({ deadlineMs: 100 })
+  const members: SemanticLocator<string>[] = await byRole.all({ deadlineMs: 100 })
+  const items: SemanticItem[] = await session.semantic.all({ role: "button", index: 1, within: [{ role: "row", index: 0 }] })
+  const directCount: number = await session.semantic.count("save", { deadlineMs: 100 })
+  const memberControl: string | undefined = members[0]?.control
+  await expect(indexed).toHaveSemanticState("enabled")
+  // @ts-expect-error Read options do not support an element guard.
+  await byRole.count({ element: 1 })
+  // @ts-expect-error Read options do not support a polling timeout.
+  await session.semantic.all("save", { timeoutMs: 100 })
+  // @ts-expect-error Indexes are numeric.
+  byRole.nth("1")
+  // @ts-expect-error Exact-ID scopes cannot have an index.
+  const indexedControl: SemanticSelector = { name: "Delete", within: [{ control: "profile", index: 0 }] }
+  // @ts-expect-error Index-only selectors do not identify a collection.
+  const indexOnly: SemanticSelector = { index: 0 }
   const present = await scoped.waitFor("enabled")
   const resolvedId: string = present.control
   const resolvedElement: number = present.element
@@ -175,6 +192,7 @@ async function typedDiscovery(session: Session) {
   void [
     resolvedId, noControl, noElement, unresolvedId, unresolvedElement, retainedId,
     directIdString, directNoControl, emptySelector, invalidScope,
+    count, members, items, directCount, memberControl, indexedControl, indexOnly,
   ]
 }
 
@@ -190,6 +208,8 @@ describe("published package", () => {
       () => expect(session.getByRole("button", { name: "Save Changes" })).not.toHaveSemanticState("enabled", { deadlineMs: 100 }),
       () => expect(session.locator("profile").getByLabel("Save Changes")).not.toHaveSemanticState("available", { deadlineMs: 100 }),
       () => expect(session.semantic).not.toHaveSemanticState({ name: "Missing" }, "absent", { deadlineMs: 100 }),
+      () => session.semantic.count("missing", { deadlineMs: 100 }),
+      () => session.getByRole("button").nth(0).all({ deadlineMs: 100 }),
     ]) {
       await check().then(
         () => { throw new Error("negation hid an unavailable semantic host") },

@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use crate::render;
 use crate::session::conditions::{
-    EmbeddedWaits, SemanticMismatch, SemanticQuery, SemanticState, act_on_selector, assert_embedded,
+    EmbeddedWaits, SemanticMismatch, SemanticQuery, SemanticState, act_on_selector,
+    assert_embedded, query_embedded,
 };
 use crate::session::{SemanticAction, Session};
 use crate::shot::{ColorMode, Options};
@@ -163,6 +164,7 @@ enum Method {
     Status,
     Send(SendParams),
     Mouse(crate::mouse::Gesture),
+    QuerySemantic(QuerySemanticParams),
     SemanticAction(SemanticActionParams),
     AssertSemantic(AssertSemanticParams),
     WaitSemantic(WaitSemanticParams),
@@ -246,6 +248,17 @@ enum Key {
     End,
     PageUp,
     PageDown,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QuerySemanticParams {
+    #[serde(flatten)]
+    query: SemanticQuery,
+    #[serde(default)]
+    count_only: bool,
+    #[serde(default = "default_semantic_deadline_ms")]
+    deadline_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -534,6 +547,17 @@ fn dispatch(
             session(sessions, &request.session_id)?.call(move |session| {
                 session.send_mouse_input_all(&input, pace)?;
                 Ok(Value::Null)
+            })
+        }
+        Method::QuerySemantic(params) => {
+            session(sessions, &request.session_id)?.call(move |session| {
+                let result = query_embedded(
+                    session,
+                    &params.query,
+                    params.count_only,
+                    Duration::from_millis(params.deadline_ms),
+                )?;
+                Ok(serde_json::to_value(result)?)
             })
         }
         Method::SemanticAction(params) => {

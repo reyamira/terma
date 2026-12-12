@@ -161,6 +161,24 @@ struct SemanticActionRequest {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
+struct QuerySemanticRequest {
+    #[serde(flatten)]
+    target: SemanticTarget,
+    /// Exact control ID. Supply exactly one of control or selector.
+    #[serde(default, deserialize_with = "present_semantic_field")]
+    #[schemars(length(min = 1, max = 256))]
+    control: Option<String>,
+    /// Exact role/name query with optional index and outermost-first descendant scopes.
+    #[serde(default, deserialize_with = "present_semantic_field")]
+    selector: Option<session::conditions::SemanticSelector>,
+    /// Return pane and count without items.
+    #[serde(default)]
+    count_only: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SemanticCondition {
     /// Named running Terma session or workspace with application-provided semantics.
     name: String,
@@ -1006,7 +1024,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Focus or activate one control by exact ID or a selector with exact role/name and optional within scopes. Supply exactly one of control or selector. Ambiguity fails before element checks. Activation can have side effects. Check state after a timeout or disconnect instead of retrying blindly."
+        description = "Focus or activate one control by exact ID or exact role/name selector. Supply exactly one of control or selector. Optional index selects a zero-based match in provider snapshot array order, after descendant filtering and before element/state checks. Role/name scopes can include index; ID scopes cannot. Unindexed controls and intermediate scopes must match once. Activation can have side effects. Check state after a timeout or disconnect instead of retrying blindly."
     )]
     async fn semantic_action(
         &self,
@@ -1033,7 +1051,36 @@ impl Terma {
     }
 
     #[tool(
-        description = "Wait for a control state by exact ID or exact role/name selector. Supply exactly one of control or selector. Ambiguity fails before state/element checks. States: present, absent, enabled, disabled, focused, unfocused. Pins the pane and listens without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
+        description = "Count or list controls from one immediate fresh semantic snapshot without actions, polling or subscriptions. Supply exactly one of control or exact role/name selector. Optional index selects a zero-based match in provider snapshot array order after descendant filtering. Role/name scopes can include index; ID scopes cannot. Unindexed intermediate scopes must match once. Missing scopes and out-of-range indexes produce no matches. ID and indexed targets return zero or one item. Missing provider is an error. Default deadlineMs is 1000; range 1..30000. countOnly omits items; otherwise items includes control, element, disabled and focused, never labels."
+    )]
+    async fn query_semantic(
+        &self,
+        Parameters(request): Parameters<QuerySemanticRequest>,
+    ) -> Result<Json<session::conditions::SemanticCollection>, String> {
+        if !(1..=30_000).contains(&request.target.deadline_ms) {
+            return Err("deadlineMs must be between 1 and 30000".into());
+        }
+        blocking(move || {
+            let target = request.target;
+            let query =
+                session::conditions::SemanticQuery::from_parts(request.control, request.selector)
+                    .map_err(format_error)?;
+            session::conditions::query_semantic_in(
+                &target.name,
+                target.window,
+                target.pane,
+                &query,
+                request.count_only,
+                Duration::from_millis(target.deadline_ms),
+            )
+            .map(Json)
+            .map_err(format_error)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Wait for a control state by exact ID or exact role/name selector. Supply exactly one of control or selector. Optional index selects a zero-based match in provider snapshot array order after descendant filtering, before state/element checks. Role/name scopes can include index; ID scopes cannot. Unindexed controls and intermediate scopes must match once. Missing scopes and out-of-range indexes are absent. States: present, absent, enabled, disabled, focused, unfocused. Pins the pane and listens without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
     )]
     async fn wait_semantic(
         &self,
@@ -1060,7 +1107,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Check one fresh semantic snapshot by exact control ID or exact role/name selector. Supply exactly one of control or selector. Ambiguity fails before state/element checks. States: present, absent, enabled, disabled, focused, unfocused. Attribute states require presence. Absent requires a real provider snapshot and cannot use element. Selector absence omits control and element."
+        description = "Check one fresh semantic snapshot by exact ID or exact role/name selector. Supply exactly one of control or selector. Optional index selects a zero-based match in provider snapshot array order after descendant filtering, before state/element checks. Role/name scopes can include index; ID scopes cannot. Unindexed controls and intermediate scopes must match once. Missing scopes and out-of-range indexes are absent. States: present, absent, enabled, disabled, focused, unfocused. Attribute states require presence. Absent requires a real provider snapshot and cannot use element. Selector absence omits control and element."
     )]
     async fn assert_semantic(
         &self,
@@ -1472,6 +1519,7 @@ mod tests {
                 "move_workspace_pane",
                 "move_workspace_window",
                 "next_event",
+                "query_semantic",
                 "rename_workspace_window",
                 "resize_session",
                 "resize_workspace_pane",
@@ -1524,7 +1572,12 @@ mod tests {
     #[test]
     fn publishes_exclusive_semantic_query_schemas() {
         let tools = Terma::tool_router().list_all();
-        for name in ["semantic_action", "wait_semantic", "assert_semantic"] {
+        for name in [
+            "semantic_action",
+            "wait_semantic",
+            "assert_semantic",
+            "query_semantic",
+        ] {
             let tool = tools
                 .iter()
                 .find(|tool| tool.name.as_ref() == name)
@@ -1541,6 +1594,97 @@ mod tests {
                     .unwrap();
                 assert_eq!(alternative["properties"][field]["type"], kind);
                 assert_eq!(alternative["not"]["required"], serde_json::json!([other]));
+            }
+        }
+    }
+
+    #[test]
+    fn publishes_nonnullable_unsigned_semantic_indexes() {
+        let tools = Terma::tool_router().list_all();
+        for name in [
+            "semantic_action",
+            "wait_semantic",
+            "assert_semantic",
+            "query_semantic",
+        ] {
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name.as_ref() == name)
+                .unwrap();
+            let schema = serde_json::to_value(&tool.input_schema).unwrap();
+            for definition in ["SemanticSelector", "SemanticScope"] {
+                let index = &schema["$defs"][definition]["properties"]["index"];
+                assert_eq!(index["type"], "integer", "{name}: {definition}");
+                assert_eq!(index["minimum"], 0, "{name}: {definition}");
+                assert_eq!(index["maximum"], 4_294_967_295_u64, "{name}: {definition}");
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_collection_requests_enforce_read_only_parameters() {
+        for target in [
+            serde_json::json!({"control": "submit"}),
+            serde_json::json!({"selector": {"role": "button", "index": 0}}),
+            serde_json::json!({
+                "selector": {
+                    "name": "Delete", "index": 4_294_967_295_u64,
+                    "within": [{"role": "row", "index": 1}]
+                }
+            }),
+        ] {
+            let mut value = serde_json::json!({"name": "app"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(target.as_object().unwrap().clone());
+            let request: QuerySemanticRequest = serde_json::from_value(value).unwrap();
+            assert!(!request.count_only);
+            assert_eq!(request.target.deadline_ms, 1000);
+            session::conditions::SemanticQuery::from_parts(request.control, request.selector)
+                .unwrap();
+        }
+        let request: QuerySemanticRequest = serde_json::from_value(serde_json::json!({
+            "name": "app", "control": "submit", "countOnly": true,
+            "window": "editor", "deadlineMs": 1
+        }))
+        .unwrap();
+        assert!(request.count_only);
+        assert_eq!(request.target.window.as_deref(), Some("editor"));
+        assert_eq!(request.target.deadline_ms, 1);
+        for (field, value) in [
+            ("control", serde_json::Value::Null),
+            ("selector", serde_json::Value::Null),
+            ("countOnly", serde_json::Value::Null),
+            ("countOnly", serde_json::json!("true")),
+            ("element", serde_json::json!(7)),
+            ("state", serde_json::json!("enabled")),
+            ("timeoutMs", serde_json::json!(1000)),
+            ("count_only", serde_json::json!(true)),
+        ] {
+            let mut request = serde_json::json!({"name": "app", "control": "submit"});
+            request[field] = value;
+            assert!(
+                serde_json::from_value::<QuerySemanticRequest>(request).is_err(),
+                "{field}"
+            );
+        }
+        for index in [
+            serde_json::Value::Null,
+            serde_json::json!(-1),
+            serde_json::json!(4_294_967_296_u64),
+            serde_json::json!(1.5),
+        ] {
+            for selector in [
+                serde_json::json!({"role": "button", "index": index}),
+                serde_json::json!({"role": "button", "within": [{"role": "row", "index": index}]}),
+            ] {
+                assert!(
+                    serde_json::from_value::<QuerySemanticRequest>(
+                        serde_json::json!({"name": "app", "selector": selector})
+                    )
+                    .is_err()
+                );
             }
         }
     }
@@ -1612,6 +1756,22 @@ mod tests {
                 "{error}"
             );
 
+            let mut value = serde_json::json!({"name": "unused-session"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(query.as_object().unwrap().clone());
+            let request = serde_json::from_value(value).unwrap();
+            let error = Terma::default()
+                .query_semantic(Parameters(request))
+                .await
+                .err()
+                .expect("invalid collection target");
+            assert!(
+                error.contains("control") && error.contains("selector"),
+                "{error}"
+            );
+
             let mut value = serde_json::json!({"name": "unused-session", "state": "enabled"});
             value
                 .as_object_mut()
@@ -1628,6 +1788,46 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn semantic_collection_reads_reject_invalid_deadlines_and_targets() {
+        for deadline in [0, 30_001] {
+            let request = serde_json::from_value(serde_json::json!({
+                "name": "unused-session", "control": "submit", "deadlineMs": deadline
+            }))
+            .unwrap();
+            let error = Terma::default()
+                .query_semantic(Parameters(request))
+                .await
+                .err()
+                .expect("invalid collection deadline");
+            assert_eq!(error, "deadlineMs must be between 1 and 30000");
+        }
+        let request = serde_json::from_value(serde_json::json!({
+            "name": "unused-session", "control": "submit", "window": "editor", "pane": 3
+        }))
+        .unwrap();
+        let error = Terma::default()
+            .query_semantic(Parameters(request))
+            .await
+            .err()
+            .expect("conflicting pane and window");
+        assert_eq!(
+            error,
+            "window and pane cannot be combined; pane ids are already globally stable"
+        );
+        let request = serde_json::from_value(serde_json::json!({
+            "name": "unused-session",
+            "selector": {"role": "button", "within": [{"control": "profile", "index": 0}]}
+        }))
+        .unwrap();
+        let error = Terma::default()
+            .query_semantic(Parameters(request))
+            .await
+            .err()
+            .expect("indexed exact-ID scope");
+        assert!(error.contains("control scope"), "{error}");
     }
 
     #[tokio::test]

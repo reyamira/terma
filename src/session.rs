@@ -42,7 +42,8 @@ const SEMANTIC_FILTERS_PROTOCOL_VERSION: u8 = 13;
 const SEMANTIC_ACTIONS_PROTOCOL_VERSION: u8 = 14;
 const SEMANTIC_CONDITIONS_PROTOCOL_VERSION: u8 = 15;
 const SEMANTIC_SELECTORS_PROTOCOL_VERSION: u8 = 16;
-const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_SELECTORS_PROTOCOL_VERSION;
+const SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION: u8 = 17;
+const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION;
 pub(crate) const MAX_SEMANTIC_ELEMENT: u64 = 9_007_199_254_740_991;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
@@ -1446,6 +1447,7 @@ enum ProtocolCapability {
     SemanticActions,
     SemanticConditions,
     SemanticSelectors,
+    SemanticIndexedActions,
 }
 
 impl ProtocolCapability {
@@ -1466,6 +1468,7 @@ impl ProtocolCapability {
             Self::SemanticActions => SEMANTIC_ACTIONS_PROTOCOL_VERSION,
             Self::SemanticConditions => SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
             Self::SemanticSelectors => SEMANTIC_SELECTORS_PROTOCOL_VERSION,
+            Self::SemanticIndexedActions => SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION,
         }
     }
 
@@ -1516,6 +1519,17 @@ impl ProtocolCapability {
             Self::SemanticSelectors => {
                 "running session predates semantic selectors; restart it with the current terma"
             }
+            Self::SemanticIndexedActions => {
+                "running session predates indexed semantic actions; restart it with the current terma"
+            }
+        }
+    }
+
+    fn semantic_selector_action(selector: &conditions::SemanticSelector) -> Self {
+        if selector.is_indexed() {
+            Self::SemanticIndexedActions
+        } else {
+            Self::SemanticSelectors
         }
     }
 
@@ -1572,7 +1586,9 @@ impl Request {
             Self::SemanticSnapshot { .. } => ProtocolCapability::Semantic,
             Self::SemanticAction { .. } => ProtocolCapability::SemanticActions,
             Self::SemanticProbe { .. } => ProtocolCapability::SemanticConditions,
-            Self::SemanticSelectorAction { .. } => ProtocolCapability::SemanticSelectors,
+            Self::SemanticSelectorAction { selector, .. } => {
+                ProtocolCapability::semantic_selector_action(selector)
+            }
             Self::Mouse { input, .. }
                 if input
                     .iter()
@@ -2097,7 +2113,8 @@ pub(crate) fn semantic_selector_action_in(
         &Request::Ping,
         semantic::remaining(deadline_unix_ms)?,
     )?;
-    ProtocolCapability::SemanticSelectors.require(&response)?;
+    let capability = ProtocolCapability::semantic_selector_action(selector);
+    capability.require(&response)?;
     if let Some(error) = response.error {
         bail!(error);
     }
@@ -2119,7 +2136,7 @@ pub(crate) fn semantic_selector_action_in(
         semantic::remaining(deadline_unix_ms)?,
     )
     .context("semantic action outcome is unknown; the action was not retried")?;
-    ProtocolCapability::SemanticSelectors.require(&response)?;
+    capability.require(&response)?;
     if let Some(error) = response.error {
         bail!(error);
     }
@@ -5132,9 +5149,23 @@ mod tests {
                 .to_string()
                 .contains("restart it with the current terma")
         );
+        let before_indexed_actions = Response {
+            protocol_version: SEMANTIC_SELECTORS_PROTOCOL_VERSION,
+            ..Response::default()
+        };
+        ProtocolCapability::SemanticSelectors
+            .require(&before_indexed_actions)
+            .unwrap();
+        assert!(
+            ProtocolCapability::SemanticIndexedActions
+                .require(&before_indexed_actions)
+                .unwrap_err()
+                .to_string()
+                .contains("restart it with the current terma")
+        );
         assert_eq!(
             Response::default().protocol_version,
-            SEMANTIC_SELECTORS_PROTOCOL_VERSION
+            SEMANTIC_INDEXED_ACTIONS_PROTOCOL_VERSION
         );
     }
 
@@ -5231,6 +5262,38 @@ mod tests {
                     window: None,
                 },
                 Some(ProtocolCapability::SemanticSelectors),
+                false,
+            ),
+            (
+                Request::SemanticSelectorAction {
+                    action: SemanticAction::Activate,
+                    selector: serde_json::from_value(serde_json::json!({
+                        "role": "button",
+                        "index": 0
+                    }))
+                    .unwrap(),
+                    element: None,
+                    deadline_unix_ms: 1,
+                    pane: None,
+                    window: None,
+                },
+                Some(ProtocolCapability::SemanticIndexedActions),
+                false,
+            ),
+            (
+                Request::SemanticSelectorAction {
+                    action: SemanticAction::Activate,
+                    selector: serde_json::from_value(serde_json::json!({
+                        "role": "button",
+                        "within": [{"role": "row", "index": 1}]
+                    }))
+                    .unwrap(),
+                    element: None,
+                    deadline_unix_ms: 1,
+                    pane: None,
+                    window: None,
+                },
+                Some(ProtocolCapability::SemanticIndexedActions),
                 false,
             ),
             (
@@ -5500,55 +5563,74 @@ mod tests {
         use std::io::{Read, Write};
         use std::os::unix::net::UnixListener;
 
-        let name = format!("selector-capability-test-{}", std::process::id());
-        let socket = socket_path(&name).unwrap();
-        let listener = UnixListener::bind(&socket).unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut request = Vec::new();
-            stream.read_to_end(&mut request).unwrap();
-            assert!(matches!(
-                serde_json::from_slice::<Request>(&request).unwrap(),
-                Request::Ping
-            ));
-            stream
-                .write_all(
-                    &serde_json::to_vec(&Response {
-                        protocol_version: SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
-                        ..Response::default()
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-            listener
-        });
-        let selector = serde_json::from_value(serde_json::json!({"role": "button"})).unwrap();
-        let error = semantic_selector_action_in(
-            &name,
-            None,
-            None,
-            SemanticAction::Activate,
-            &selector,
-            None,
-            Duration::from_secs(2),
-        )
-        .unwrap_err();
-        let listener = server.join().unwrap();
-        listener.set_nonblocking(true).unwrap();
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        assert!(
-            error
-                .to_string()
-                .contains("restart it with the current terma")
-        );
-        drop(listener);
-        fs::remove_file(socket).unwrap();
+        let cases = [
+            (
+                SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
+                serde_json::json!({"role": "button"}),
+            ),
+            (
+                SEMANTIC_SELECTORS_PROTOCOL_VERSION,
+                serde_json::json!({"role": "button", "index": 0}),
+            ),
+            (
+                SEMANTIC_SELECTORS_PROTOCOL_VERSION,
+                serde_json::json!({
+                    "role": "button",
+                    "within": [{"role": "table"}, {"role": "row", "index": 1}]
+                }),
+            ),
+        ];
+        for (protocol_version, selector) in cases {
+            let name = format!("selector-capability-test-{}", std::process::id());
+            let socket = socket_path(&name).unwrap();
+            let listener = UnixListener::bind(&socket).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = Vec::new();
+                stream.read_to_end(&mut request).unwrap();
+                assert!(matches!(
+                    serde_json::from_slice::<Request>(&request).unwrap(),
+                    Request::Ping
+                ));
+                stream
+                    .write_all(
+                        &serde_json::to_vec(&Response {
+                            protocol_version,
+                            ..Response::default()
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                listener
+            });
+            let selector = serde_json::from_value(selector).unwrap();
+            let error = semantic_selector_action_in(
+                &name,
+                None,
+                None,
+                SemanticAction::Activate,
+                &selector,
+                None,
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+            let listener = server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("restart it with the current terma")
+            );
+            drop(listener);
+            fs::remove_file(socket).unwrap();
+        }
     }
 
     #[cfg(unix)]

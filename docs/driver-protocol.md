@@ -7,7 +7,7 @@ terma driver
 ```
 
 The driver writes a `hello` message with protocol and Terma versions, then accepts typed operations:
-`launch`, `status`, `send`, `mouse`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `semanticAction`, `assertSemantic`, `waitSemantic`, `stop`, and `shutdown`.
+`launch`, `status`, `send`, `mouse`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `semanticAction`, `assertSemantic`, `waitSemantic`, `querySemantic`, `stop`, and `shutdown`.
 It serves clients such as `@terma/test`; flat CLI commands remain available for individual workflows.
 
 Each request has a numeric `id`, a `method`, optional `params`, and a `sessionId` for every method
@@ -88,22 +88,27 @@ No action falls back to keyboard or mouse input.
 | `semanticAction` | `{action}` and exactly one of `{control}` or `{selector}` | `{element, deadlineMs}` |
 | `assertSemantic` | `{state}` and exactly one of `{control}` or `{selector}` | `{element, deadlineMs}` |
 | `waitSemantic` | `{state}` and exactly one of `{control}` or `{selector}` | `{element, timeoutMs}` |
+| `querySemantic` | Exactly one of `{control}` or `{selector}` | `{countOnly, deadlineMs}` |
 
 Each requires `sessionId`.
 The new parameter objects are strict: unknown fields and malformed shapes return `INVALID_REQUEST`.
 `control` is an exact node ID of 1–256 UTF-8 bytes.
-`selector` is a direct object: `{role?: string, name?: string, within?: Scope[]}`.
+`selector` is a direct object: `{role?: string, name?: string, index?: number, within?: Scope[]}`.
 At least one of `role` or `name` is required.
-Each scope is `{role?: string, name?: string}` with at least one field, or `{control: string}` alone.
+Each scope is `{role?: string, name?: string, index?: number}` with role or name, or `{control: string}` alone.
+`index` must be a non-null integer from 0 through 4294967295; exact-ID targets and scopes cannot have an index.
 `within` permits at most eight scopes, outermost first.
 Roles, names, and scope IDs each contain 1–256 UTF-8 bytes.
 Role and name match exact, case-sensitive node `role` and `label` values; both fields mean AND.
 The label includes any provider fallback.
-Each scope must uniquely resolve before searching its strict descendants.
+Each unindexed scope must uniquely resolve before searching its strict descendants.
 The target must be a strict descendant of the final scope.
 Omitted or empty `within` searches all nodes; a missing scope means no matching descendant.
-Ambiguous scopes or multiple targets always fail before state or element filtering, including `absent`.
-No first-match selection occurs.
+Indexing is explicit opt-in, zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
+Role/name and strict-descendant filters run before indexing; state and element checks run after it.
+Missing scopes and out-of-range indexes mean no match; ambiguous unindexed scopes remain errors.
+Unindexed actions and conditions reject multiple targets before state or element filtering, including `absent`.
+No implicit first-match selection occurs.
 See [the semantic protocol](semantic-protocol.md#role-and-accessible-name-discovery) for snapshot parent links and provider metadata.
 `action` is `"focus"` or `"activate"`.
 `state` is `"available"`, `"absent"`, `"enabled"`, `"disabled"`, `"focused"`, or `"unfocused"`.
@@ -156,8 +161,10 @@ The driver never automatically retries or replays actions.
 Selector actions resolve a fresh provider snapshot, then dispatch once using its exact ID and element in the same session.
 An explicit element guard must also match.
 This guards identity, not atomic name or role equality if the same element changes after the snapshot.
-Driver requests use embedded sessions; named-session selector actions require daemon v16.
-Named-session selector waits and assertions reuse v15 snapshots, without a v16 requirement.
+Driver requests use embedded sessions, not named-session daemons.
+Named selector actions without indexes require daemon v16; any target or scope index requires v17.
+Named reads, including indexed waits and assertions, require daemon v15.
+Exact-ID action compatibility stays unchanged. The application socket remains version 1.
 
 `waitSemantic` checks initially, subscribes, and checks again before waiting.
 A snapshot-only provider can satisfy the initial check.
@@ -169,4 +176,28 @@ A pending wait does not block other driver requests, including actions on the sa
 Match responses by `id` when requests overlap.
 Wait timeout, provider failure, subscription loss, and target loss fail instead of proving absence.
 `stop` rejects pending waits for that session; `shutdown` rejects all pending waits.
+
+## Semantic Collections
+
+`querySemantic` is an additive driver protocol version 1 method.
+It takes exactly one of `control: string` or `selector: SemanticSelector`, plus optional `countOnly` and `deadlineMs`.
+Unknown fields and malformed shapes return `INVALID_REQUEST`.
+`countOnly` must be a boolean and defaults to false.
+The complete read deadline defaults to 1000 ms and accepts 1–30000 ms.
+It requests one immediate fresh provider snapshot, without watching, polling, or actions.
+It requires launch `host: "opentui"` and `semantic.snapshot`; a missing provider is an error, never zero.
+
+```json
+{"id":15,"method":"querySemantic","sessionId":"app","params":{"selector":{"role":"button","name":"Delete"}}}
+{"type":"response","id":15,"result":{"pane":0,"count":2,"items":[{"control":"delete-a","element":51,"disabled":false,"focused":false},{"control":"delete-b","element":52,"disabled":true,"focused":false}]}}
+{"id":16,"method":"querySemantic","sessionId":"app","params":{"selector":{"role":"button","name":"Delete","index":9},"countOnly":true}}
+{"type":"response","id":16,"result":{"pane":0,"count":0}}
+```
+
+Replies are `{pane: number, count: number, items?: Array<{control: string, element: number, disabled: boolean, focused: boolean}>}`.
+Driver queries always use pane 0 and never include labels.
+`countOnly: true` omits `items`; otherwise `items` is present, including `[]` for no matches.
+Unindexed final selectors can return many items in snapshot array order; exact-ID and indexed targets yield zero or one.
+Missing scopes and out-of-range indexes produce empty results; ambiguous unindexed scopes remain errors.
+No state or element filtering alters membership. Reads add no app socket messages or capabilities.
 

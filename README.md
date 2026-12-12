@@ -47,7 +47,7 @@ named window, or one stable pane.
 | --- | --- |
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
 | Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
-| Inspect and use application controls | `get_semantic_snapshot`, `semantic_action` |
+| Inspect and use application controls | `get_semantic_snapshot`, `query_semantic`, `semantic_action` |
 | Check application controls | `wait_semantic`, `assert_semantic` |
 | Watch activity | Native `events/list` and `events/stream`, or `subscribe_events`, `next_event`, `unsubscribe_events` tools |
 | Export a recording | `export_video` (supports [MCP Tasks](#mcp-video-export-tasks)) |
@@ -438,16 +438,21 @@ Use the same `--pane` or `--window` (MCP `pane` or `window`) for discovery and a
 The default action deadline is 1000 ms. Set `--deadline-ms` or `deadlineMs` to 1–30000 ms.
 If the connection drops or the deadline expires, check the app before repeating an action. The handler might have run.
 Restart older daemons before using actions. Applications without `semantic.actions` remain read-only through this interface.
-Named-session selector actions require daemon v16; selector waits and assertions reuse v15 snapshot support.
+Named reads, including indexed conditions, require daemon v15. Selector actions require v16, or v17 when any target or scope has an index.
 Selector actions resolve a fresh provider snapshot, then dispatch once with its exact ID and element in the same pane.
 This guards identity, not atomic name or role equality if the same element changes after discovery.
 There is no mouse fallback, retry, or replay.
 
 ### Role And Accessible Name Selectors
 
-Role and name matching is exact and case-sensitive against node `role` and `label`, including label fallbacks.
-When both are supplied, both must match.
-Each role, name, and control ID contains 1–256 UTF-8 bytes.
+```bash
+terma query-semantic app --role button --label Delete --count-only
+terma act app activate --role button --label Delete --index 1
+```
+
+Indexing is explicit opt-in. Without it, actions and conditions still require one match.
+Role and name match node `role` and `label` exactly and case-sensitively, including label fallbacks.
+Both supplied fields must match. IDs, roles, and names each contain 1–256 UTF-8 bytes.
 Use positional session and action/state first, then one target form:
 
 ```bash
@@ -461,11 +466,30 @@ Choose a positional ID, `--role ROLE [--label NAME]`, `--label NAME`, or `--sele
 Do not combine JSON selectors with positional IDs or shorthand flags.
 JSON `within` permits at most eight scopes, outermost first.
 Each scope uses role, name, or both, or `control` alone.
-Each scope must uniquely resolve before searching its strict descendants.
+Each unindexed scope must resolve uniquely before searching its strict descendants.
 The final target must be a strict descendant of the final scope, not that scope itself.
-Omitted or empty scopes search all nodes; a missing scope means no matching descendant.
-Ambiguous scopes or multiple targets always fail before state or element filtering, including `absent` and negated assertions.
-Terma never picks the first match. Errors do not expose actual labels or arbitrary provider output.
+Role/name targets and scopes accept `index`, a zero-based integer from 0 through 4294967295; exact-ID scopes do not.
+Order follows the provider snapshot's `nodes` array, not tree traversal or screen position.
+Role/name and descendant filters run before indexing; state and `element` checks run after it.
+A missing scope or out-of-range index means no match; ambiguous unindexed scopes remain errors.
+Unindexed actions and conditions reject multiple targets, including `absent` and negated assertions.
+Use `--index N` only with role/label shorthand on `act`, `wait-semantic`, `assert-semantic`, or `query-semantic`.
+Use JSON for indexed scopes. Do not combine `--index` with an ID or `--selector`.
+
+### Semantic Collections
+
+```bash
+terma query-semantic app --role button --label Delete
+```
+
+Each read takes one fresh snapshot, without watching, polling, or actions.
+The reply is `{pane, count, items: [{control, element, disabled, focused}]}`, without labels.
+`--count-only` omits `items`; otherwise empty results include `items: []`.
+ID and indexed targets return zero or one item. A missing provider is an error, never zero.
+Use `--deadline-ms` for a 1–30000 ms deadline; the default is 1000 ms.
+Use `--window` or `--pane` to target a workspace.
+MCP `query_semantic` accepts `{name, control?, selector?, countOnly?, deadlineMs?, window?, pane?}` with exactly one target.
+Collections and indexing add no application socket messages or capabilities; its protocol remains v1.
 
 ### Semantic Conditions
 
@@ -700,7 +724,13 @@ await expect(submit).not.toHaveSemanticState("disabled")
 `session.locator("submit")` still selects an exact ID.
 `session.getByRole(role, { name? }?)` and `session.getByLabel(name)` return a `SemanticLocator` synchronously.
 Both methods chain from any locator, including `session.locator(id)` as an exact ancestor scope.
-Every operation resolves fresh state; it never caches an element handle or resolved ID.
+Every operation resolves fresh state; locators do not cache element handles.
+Use `session.getByRole("row").nth(1).getByLabel("Delete")` for a live position, resolved again on each operation.
+`nth` is synchronous and rejects indexed or exact-ID locators.
+Use `locator.count()` or `session.semantic.count(target)` for a count.
+`locator.all()` returns live exact-ID locators for snapshot membership, not positions.
+`session.semantic.all(target)` returns `{control, element, disabled, focused}` items.
+Neither form adds an implicit element guard; pass an explicit item or wait receipt's `element` to reject replacement.
 Use `submit.waitFor("enabled", { timeoutMs?, element? })`, `submit.assert("focused", { deadlineMs?, element? })`,
 `submit.focus({ deadlineMs?, element? })`, or `submit.click({ deadlineMs?, element? })`.
 These option shapes describe optional fields; all options are optional.

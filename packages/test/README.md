@@ -59,11 +59,12 @@ await save.click()
 Role and name match node `role` and `label` exactly and case-sensitively, including label fallbacks.
 Both fields must match when supplied.
 IDs, roles, and names each contain 1–256 UTF-8 bytes.
-Chain `getByRole` or `getByLabel` from any locator to search strict descendants of its uniquely resolved scope.
+Chain `getByRole` or `getByLabel` from any locator to search strict descendants of its resolved scope.
 At most eight scopes are allowed, outermost first.
-A missing scope means no matching descendant.
-Ambiguous scopes or multiple targets fail before state or element filtering, including `absent` and `.not`.
-Every operation resolves fresh state; locators never cache element handles or resolved IDs.
+A missing scope means no matching descendant; unindexed scopes must resolve uniquely.
+Unindexed actions and conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
+Every operation resolves fresh state without cached element handles.
+Role/name locators resolve selectors again; exact-ID locators keep their ID and resolve its current node.
 
 | Locator method | Optional options |
 | --- | --- |
@@ -71,6 +72,9 @@ Every operation resolves fresh state; locators never cache element handles or re
 | `submit.assert("focused", options?)` | `{deadlineMs?, element?}` |
 | `submit.focus(options?)` | `{deadlineMs?, element?}` |
 | `submit.click(options?)` | `{deadlineMs?, element?}` |
+| `submit.count(options?)` | `{deadlineMs?}` |
+| `submit.all(options?)` | `{deadlineMs?}` |
+| `submit.nth(index)` | None; synchronous locator creation |
 
 All options and their fields are optional.
 Locator methods preserve typed condition and action receipts and existing guard rules.
@@ -92,6 +96,56 @@ Matcher options are optional `{deadlineMs?, element?}`.
 Matchers also accept `session` or `session.semantic`; `.not` negates only genuine state mismatches.
 Invalid guards, invalid requests, stale elements, and provider errors throw, including under `.not`.
 Failed positive or negated state matches on a locator or `session` write configured Session failure artifacts named `semantic-state`.
+
+## Collections And Explicit Indexing
+
+```ts
+const rows = session.getByRole("row")
+const count = await rows.count()
+const members = await rows.all()
+const items = await session.semantic.all({ role: "row" })
+
+const secondDelete = rows.nth(1).getByLabel("Delete")
+const { element } = await secondDelete.waitFor("enabled")
+await secondDelete.click({ element })
+for (const member of members) {
+  await expect(member).toHaveSemanticState("available")
+}
+```
+
+`nth(index)` returns `SemanticLocator<SemanticSelector>` synchronously, without reading state.
+It preserves earlier scopes and supports further discovery chaining.
+It rejects already indexed and exact-ID locators.
+`index` must be an integer from 0 through 4294967295; invalid values throw `RangeError`.
+Role/name `SemanticSelector` and `SemanticScope` objects also accept optional, non-null `index`; exact-ID scopes do not.
+Indexing is explicit opt-in; actions and conditions without indexes stay strict.
+
+Positions are zero-based in the provider snapshot's `nodes` array, not tree traversal or screen position.
+Role/name and strict-descendant filtering run before indexing; disabled, focused, and element checks run after it.
+Those checks never select another node.
+A missing scope or out-of-range index means no match; ambiguous unindexed scopes remain errors.
+An empty match can satisfy `absent`, but an element guard rejects a missing target.
+Reordering can change a positional target; pass an explicit `{element}` from an item or wait receipt to guard identity.
+
+`session.semantic.count(target, options?)` returns `Promise<number>`.
+`session.semantic.all(target, options?)` returns `Promise<SemanticItem[]>`.
+Targets accept an ID string or `SemanticSelector`.
+Items contain only `{control: string, element: number, disabled: boolean, focused: boolean}`, without labels.
+Unindexed final selectors can return many items in snapshot array order; ID and indexed targets yield zero or one.
+Missing scopes and out-of-range indexes return zero or `[]`; a missing provider remains an error.
+
+`locator.count(options?)` returns `Promise<number>`.
+`locator.all(options?)` returns `Promise<SemanticLocator<string>[]>` for snapshot membership, not live positions.
+Returned locators resolve live exact IDs and add no implicit element guard.
+An ID can resolve to a replacement; pass an explicit item or wait receipt's `element` to reject it.
+Read options use `SemanticReadOptions`, containing only optional `deadlineMs`, defaulting to 1000 ms within 1–30000 ms.
+Each read takes one immediate fresh snapshot, without watching, polling, or actions.
+The existing Vitest matcher works with indexed and returned ID locators; no new matcher is required.
+
+Named reads, including indexed conditions, require daemon v15.
+Named selector actions without indexes require v16; any target or scope index requires v17.
+Exact-ID action compatibility stays unchanged. The TypeScript driver uses embedded sessions, not named daemons.
+Collections and indexing add no application socket messages or capabilities; its protocol remains v1.
 
 Artifact and recording configuration is opt-in because terminal output and input may contain secrets.
 See `docs/typescript-client.md` in the source checkout for the complete workflow.

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
-import { IncompleteCaptureError, resolveTermaBinary, Terma } from "./index"
+import { IncompleteCaptureError, resolveTermaBinary, SemanticLocator, Terma } from "./index"
 import { termaMatchers } from "./vitest"
 
 const binaryPath = process.env.TERMA_TEST_BINARY ?? resolve(import.meta.dir, "../../../target/debug/terma")
@@ -315,14 +315,64 @@ const semanticApplication = `
   await new Promise(() => {})
 `
 
-async function launchSemantic(client = terminal) {
+// Deliberately place children before parents and interleave their branches.
+// A tree walk would return Delete A first, but snapshot array order returns Delete B first.
+const collectionApplication = `
+  import { provideSemanticSnapshot } from "./src/provider.ts"
+
+  const node = (id, role, element, extra = {}) => ({
+    id, role, element, focused: false, disabled: false,
+    actions: ["focus", "activate"], ...extra,
+  })
+  const deleteB = node("delete-b", "button", 4, { label: "Delete", parent: "row-b", disabled: true })
+  const deleteA = node("delete-a", "button", 3, { label: "Delete", parent: "row-a" })
+  let nodes = [
+    deleteB,
+    node("row-a", "row", 1, { label: "A" }),
+    deleteA,
+    node("row-b", "row", 2, { label: "B" }),
+    node("reorder", "control", 5),
+    node("replace-b", "control", 6),
+    node("remove-b", "control", 7),
+  ]
+  const provider = provideSemanticSnapshot({
+    application: { name: "client-collection-test" },
+    snapshot: () => ({ format: "terma-semantic-snapshot-v1", nodes }),
+    action: ({ action, control, element }, assertCurrent) => {
+      assertCurrent()
+      const current = nodes.find((item) => item.id === control)
+      if (!current || current.disabled || (element !== undefined && current.element !== element)) {
+        throw new Error("unavailable or stale control")
+      }
+      const receipt = { action, control, element: current.element }
+      if (action === "focus") {
+        for (const item of nodes) item.focused = item === current
+      } else if (control === "reorder") {
+        nodes.reverse()
+      } else if (control === "replace-b") {
+        deleteB.element += 100
+        deleteB.disabled = false
+      } else if (control === "remove-b") {
+        nodes = nodes.filter((item) => item.id !== "row-b" && item.parent !== "row-b")
+      } else {
+        current.disabled = true
+      }
+      provider.notify("updated", control)
+      return receipt
+    },
+  })
+  if (!await provider.ready) throw new Error("semantic provider did not connect")
+  await new Promise(() => {})
+`
+
+async function launchSemantic(client = terminal, application = semanticApplication, readyControl = "submit") {
   const session = await client.launch({
-    command: [process.execPath, "--eval", semanticApplication],
+    command: [process.execPath, "--eval", application],
     cwd: resolve(import.meta.dir, "../../opentui"),
     host: "opentui",
   })
   try {
-    await session.semantic.waitFor("submit", "available", { timeoutMs: 2_000 })
+    await session.semantic.waitFor(readyControl, "available", { timeoutMs: 2_000 })
     return session
   } catch (error) {
     await session.stop()
@@ -331,6 +381,126 @@ async function launchSemantic(client = terminal) {
 }
 
 describe("semantic controls", () => {
+  test("reads ordered snapshot membership without strict-target ambiguity or state filtering", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const deletes = session.getByRole("button", { name: "Delete" })
+    const items = await session.semantic.all(deletes.target, { deadlineMs: 1_000 })
+    expect(items).toEqual([
+      { control: "delete-b", element: 4, disabled: true, focused: false },
+      { control: "delete-a", element: 3, disabled: false, focused: false },
+    ])
+    expect(await deletes.count()).toBe(2)
+    expect((await deletes.all()).map((item) => item.control)).toEqual(["delete-b", "delete-a"])
+    expect(await session.semantic.count("delete-b")).toBe(1)
+    expect((await session.locator("delete-b").all()).map((item) => item.control)).toEqual(["delete-b"])
+    expect(await session.semantic.all("missing")).toEqual([])
+    expect(await session.locator("missing").count()).toBe(0)
+    expect(await session.locator("missing").all()).toEqual([])
+    expect(await deletes.nth(0).count()).toBe(1)
+    expect(await session.semantic.all({ name: "Delete", index: 1 })).toEqual([items[1]!])
+    expect(await deletes.nth(2).count()).toBe(0)
+    expect(await deletes.nth(0xffff_ffff).all()).toEqual([])
+    expect(await deletes.nth(2).assert("absent")).toEqual({ pane: 0, state: "absent" })
+    expect(await deletes.nth(2).waitFor("absent", { timeoutMs: 100 })).toEqual({ pane: 0, state: "absent" })
+    await expect(deletes.nth(2).click()).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    expect(await session.getByLabel("Missing").getByLabel("Delete").all()).toEqual([])
+    expect(await session.getByRole("row").nth(2).getByLabel("Delete").count()).toBe(0)
+    expect(await session.getByRole("row", { name: "A" }).getByRole("row").count()).toBe(0)
+    expect(await session.getByRole("row", { name: "A" }).getByLabel("Delete").count()).toBe(1)
+    for (const operation of [
+      () => session.getByRole("row").getByLabel("Delete").count(),
+      () => session.getByRole("row").getByLabel("Missing").all(),
+      () => session.getByRole("row").getByLabel("Delete").nth(0).all(),
+    ]) {
+      await expect(operation()).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    }
+    await expect(deletes.nth(0).assert("enabled")).rejects.toMatchObject({ code: "SEMANTIC_MISMATCH" })
+    await expect(deletes.nth(0).focus()).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    expect(await deletes.nth(0).assert("disabled")).toMatchObject({ control: "delete-b" })
+    expect(await deletes.nth(1).assert("enabled")).toMatchObject({ control: "delete-a" })
+  })
+
+  test("re-resolves indexed scopes live while collection members retain exact IDs without implicit guards", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const deletes = session.getByLabel("Delete")
+    const items = await session.semantic.all(deletes.target)
+    const members = await deletes.all()
+    const firstRowDelete = session.getByRole("row").nth(0).getByLabel("Delete")
+    const rawIndexedRow = new SemanticLocator(session, { role: "row", index: 1 })
+    expect(await rawIndexedRow.getByLabel("Delete").assert("disabled")).toMatchObject({ control: "delete-b" })
+    const rawIndexedScope = new SemanticLocator(session, {
+      name: "Delete", within: [{ role: "row", index: 1 }],
+    }).nth(0)
+    expect(await rawIndexedScope.assert("disabled")).toMatchObject({ control: "delete-b" })
+    const first = await firstRowDelete.waitFor("enabled", { timeoutMs: 2_000 })
+    expect(first.control).toBe("delete-a")
+    await firstRowDelete.focus(first)
+    expect((await termaMatchers.toHaveSemanticState(firstRowDelete, "focused", first)).pass).toBe(true)
+    await session.locator("reorder").click()
+    expect((await session.semantic.all(deletes.target)).map((item) => item.control)).toEqual(["delete-a", "delete-b"])
+    expect(await firstRowDelete.assert("disabled")).toMatchObject({ control: "delete-b", element: 4 })
+    await expect(firstRowDelete.focus(first)).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    expect((await members[1]!.assert("focused")).control).toBe("delete-a")
+    const enabled = firstRowDelete.waitFor("enabled", { timeoutMs: 2_000 })
+    await session.locator("replace-b").click()
+    const current = await enabled
+    expect(current).toMatchObject({ control: "delete-b", element: 104 })
+    await expect(firstRowDelete.focus(first)).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    await expect(firstRowDelete.click(items[0])).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    await expect(members[0]!.click(items[0])).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    expect(await firstRowDelete.click(current)).toEqual({ action: "activate", control: "delete-b", element: 104 })
+    expect(await firstRowDelete.waitFor("disabled")).toMatchObject({ control: "delete-b", element: 104 })
+    await session.locator("replace-b").click()
+    expect(await members[0]!.click()).toEqual({ action: "activate", control: "delete-b", element: 204 })
+    await session.locator("remove-b").click()
+    expect(await members[0]!.count()).toBe(0)
+    expect(await rawIndexedRow.getByLabel("Delete").all()).toEqual([])
+    expect(await firstRowDelete.assert("enabled")).toMatchObject({ control: "delete-a", element: 3 })
+    expect(await deletes.count()).toBe(1)
+  })
+
+  test("rejects malformed indexes and read deadlines before transferring a request", async () => {
+    await using session = await launchSemantic()
+    const buttons = session.getByRole("button")
+    for (const index of [null, "0", false, -1, 0.5, Number.NaN, Infinity, 0x1_0000_0000]) {
+      expect(() => buttons.nth(index as never)).toThrow(RangeError)
+      for (const target of [
+        { role: "button", index },
+        { role: "button", within: [{ role: "dialog", index }] },
+      ]) {
+        expect(() => new SemanticLocator(session, target as never)).toThrow(RangeError)
+        for (const operation of [
+          () => session.semantic.count(target as never),
+          () => session.semantic.all(target as never),
+          () => session.semantic.activate(target as never),
+          () => session.semantic.focus(target as never),
+          () => session.semantic.assert(target as never, "absent"),
+          () => session.semantic.waitFor(target as never, "absent"),
+        ]) {
+          await expect(operation()).rejects.toBeInstanceOf(RangeError)
+        }
+      }
+    }
+    expect(() => session.locator("submit").nth(0)).toThrow(TypeError)
+    expect(() => buttons.nth(0).nth(1)).toThrow(TypeError)
+    expect(() => new SemanticLocator(session, { role: "button", index: 0 }).nth(1)).toThrow(TypeError)
+    for (const target of [
+      { control: "submit", index: 0 },
+      { role: "button", control: "submit", index: 0 },
+      { role: "button", within: [{ control: "profile", index: 0 }] },
+      { role: "button", within: [{ control: "profile", index: null }] },
+    ]) {
+      await expect(session.semantic.all(target as never)).rejects.toBeInstanceOf(TypeError)
+      await expect(session.semantic.activate(target as never)).rejects.toBeInstanceOf(TypeError)
+    }
+    for (const deadlineMs of [null, "1", 0, -1, 30_001, 1.5, Number.NaN, Infinity]) {
+      await expect(buttons.count({ deadlineMs: deadlineMs as never })).rejects.toBeInstanceOf(RangeError)
+      await expect(session.semantic.all("submit", { deadlineMs: deadlineMs as never })).rejects.toBeInstanceOf(RangeError)
+    }
+    expect(await session.locator("submit").assert("unfocused")).toMatchObject({ control: "submit" })
+    expect(await session.locator("submit").assert("enabled")).toMatchObject({ control: "submit" })
+  })
+
   test("discovers exact accessible names and scopes through metadata-tagged containers", async () => {
     await using session = await launchSemantic()
     const profile = session.getByRole("dialog", { name: "Profile" })
@@ -561,6 +731,12 @@ describe("semantic controls", () => {
     ).rejects.toMatchObject({ code: "REQUEST_FAILED", message: expect.stringContaining("timed out") })
     await expect(
       termaMatchers.toHaveSemanticState(session, "missing", "absent", { deadlineMs: 25 }),
+    ).rejects.toMatchObject({ name: "TermaError", code: "REQUEST_FAILED" })
+    await expect(
+      session.semantic.count("missing", { deadlineMs: 25 }),
+    ).rejects.toMatchObject({ name: "TermaError", code: "REQUEST_FAILED" })
+    await expect(
+      session.getByRole("button").nth(0).all({ deadlineMs: 25 }),
     ).rejects.toMatchObject({ name: "TermaError", code: "REQUEST_FAILED" })
   })
 

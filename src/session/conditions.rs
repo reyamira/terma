@@ -15,8 +15,11 @@ use super::{
     validate_semantic_identity,
 };
 
+mod collection;
 mod embedded;
 mod selector;
+pub(crate) use collection::query_embedded;
+pub use collection::{SemanticCollection, SemanticItem, query_semantic_in};
 pub(crate) use embedded::{EmbeddedWaits, SemanticMismatch, assert_embedded};
 use selector::Node;
 pub use selector::{SemanticQuery, SemanticScope, SemanticSelector};
@@ -85,11 +88,7 @@ impl Condition<'_> {
             self.state != SemanticState::Absent || self.element.is_none(),
             "absent cannot be combined with an element guard"
         );
-        ensure!(
-            (Duration::from_millis(1)..=Duration::from_secs(30)).contains(&timeout),
-            "semantic condition timeout must be between 1 and 30000 milliseconds"
-        );
-        Ok(())
+        validate_read_timeout(timeout)
     }
 
     fn check(self, pane: u32, reading: Reading<'_>) -> Result<Option<QueryMatch>> {
@@ -130,6 +129,14 @@ impl Condition<'_> {
             element,
         }))
     }
+}
+
+fn validate_read_timeout(timeout: Duration) -> Result<()> {
+    ensure!(
+        (Duration::from_millis(1)..=Duration::from_secs(30)).contains(&timeout),
+        "semantic condition timeout must be between 1 and 30000 milliseconds"
+    );
+    Ok(())
 }
 
 impl fmt::Display for Condition<'_> {
@@ -196,21 +203,7 @@ fn observe<'a>(snapshot: Option<&'a Value>, query: &'a SemanticQuery) -> Result<
     };
     let values = nodes(snapshot)?;
     let (control, matched) = match query {
-        SemanticQuery::Control(id) => {
-            // Exact IDs need no ancestry index or role metadata.
-            let mut matched = None;
-            for value in values {
-                let node = Node::parse(value)?;
-                if node.id == id {
-                    ensure!(
-                        matched.is_none(),
-                        "ambiguous semantic control {id:?}: duplicate ID"
-                    );
-                    matched = Some(node);
-                }
-            }
-            (Some(id.as_str()), matched)
-        }
+        SemanticQuery::Control(id) => (Some(id.as_str()), Node::by_id(values, id)?),
         SemanticQuery::Selector(selector) => {
             let matched = selector.resolve(values)?;
             (matched.map(|node| node.id), matched)

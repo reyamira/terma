@@ -169,6 +169,7 @@ let save = SemanticQuery::Selector(SemanticSelector {
     role: Some("button".into()),
     name: Some("Save Changes".into()),
     within: vec![SemanticScope { control: Some("account".into()), ..Default::default() }],
+    ..Default::default()
 });
 let ready = wait_query_in(
     "app", None, None, SemanticState::Enabled, &save, None, Duration::from_secs(5),
@@ -180,8 +181,34 @@ action_query_in(
 
 `assert_query_in` takes the same arguments as `wait_query_in` and checks once, synchronously.
 Both return `QueryMatch`. Only an absent selector match lacks a `control` ID.
-Selector actions require daemon protocol v16. The daemon resolves the selector and dispatches one ID-based action with the observed element guard.
+Selector actions require daemon protocol v16, or v17 when a target or scope uses an index.
+The daemon resolves the selector and dispatches one ID-based action with the observed element guard on the same provider connection.
 The guard protects against replacement, not a label change on the same element after resolution.
+
+## Semantic collections
+
+`query_semantic_in` reads one fresh snapshot from a named session or workspace (daemon v15 or newer).
+It returns `SemanticCollection { pane, count, items }`. Pass `true` for `count_only` to omit the items.
+No matches produce zero and an empty list. A missing provider returns an error instead.
+
+```rust
+use std::time::Duration;
+use terma::session::conditions::{SemanticQuery, SemanticSelector, query_semantic_in};
+
+let rows = SemanticQuery::Selector(SemanticSelector {
+    role: Some("row".into()),
+    ..Default::default()
+});
+let rows = query_semantic_in("app", None, None, &rows, false, Duration::from_secs(1))?;
+for item in rows.items.unwrap() {
+    println!("{}: element {}, disabled={}, focused={}", item.control, item.element, item.disabled, item.focused);
+}
+```
+
+Use `index: Some(1)` on a selector or role/name scope to choose the second match in the provider's node array.
+Terma filters by scope and identity before indexing. It checks state and element guards afterward.
+An out-of-range index matches nothing. An unindexed scope must still resolve uniquely.
+Positions can change between calls. To target the same item later, use its `control` with `Some(item.element)` in the returned pane.
 
 ## Named Session Events
 

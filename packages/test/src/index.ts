@@ -163,10 +163,12 @@ export type SemanticAction = "focus" | "activate"
 type SemanticIdentity = { role: string; name?: string } | { role?: never; name: string }
 
 export type SemanticScope =
-  | (SemanticIdentity & { control?: never })
-  | { control: string; role?: never; name?: never }
+  | (SemanticIdentity & { control?: never; index?: number })
+  | { control: string; role?: never; name?: never; index?: never }
 
 export type SemanticSelector = SemanticIdentity & {
+  control?: never
+  index?: number
   within?: readonly SemanticScope[]
 }
 
@@ -176,6 +178,24 @@ export type SemanticRoleOptions = { name?: string }
 export type SemanticOptions = {
   element?: number
   deadlineMs?: number
+}
+
+export type SemanticReadOptions = {
+  deadlineMs?: number
+}
+
+/** One snapshot member. Use element explicitly to guard against replacement or reordering. */
+export type SemanticItem = {
+  control: string
+  element: number
+  disabled: boolean
+  focused: boolean
+}
+
+type SemanticQueryResult = {
+  pane: number
+  count: number
+  items?: SemanticItem[]
 }
 
 export type SemanticWaitOptions = WaitOptions & {
@@ -757,14 +777,20 @@ function semanticString(value: unknown, field: string): asserts value is string 
   }
 }
 
+function semanticIndex(value: unknown): asserts value is number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+    throw new RangeError("semantic index must be an integer in 0..4294967295")
+  }
+}
+
 function semanticIdentity(value: unknown, scope: boolean): SemanticScope {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("semantic selector must be an object")
   }
   const identity = value as Record<string, unknown>
   if (identity.control !== undefined) {
-    if (!scope || identity.role !== undefined || identity.name !== undefined) {
-      throw new TypeError("semantic control scope cannot include role or name")
+    if (!scope || identity.role !== undefined || identity.name !== undefined || identity.index !== undefined) {
+      throw new TypeError("semantic control scope cannot include role, name, or index")
     }
     semanticString(identity.control, "control")
     return { control: identity.control }
@@ -774,15 +800,18 @@ function semanticIdentity(value: unknown, scope: boolean): SemanticScope {
   }
   if (identity.role !== undefined) semanticString(identity.role, "role")
   if (identity.name !== undefined) semanticString(identity.name, "name")
-  return identity.role === undefined
-    ? { name: identity.name as string }
-    : { role: identity.role as string, ...(identity.name === undefined ? {} : { name: identity.name as string }) }
+  if (identity.index !== undefined) semanticIndex(identity.index)
+  return {
+    ...(identity.role === undefined ? {} : { role: identity.role as string }),
+    ...(identity.name === undefined ? {} : { name: identity.name as string }),
+    ...(identity.index === undefined ? {} : { index: identity.index }),
+  } as SemanticIdentity & { index?: number }
 }
 
 function validateSelector(selector: SemanticSelector): SemanticSelector {
-  const identity = semanticIdentity(selector, false) as SemanticIdentity
+  const identity = semanticIdentity(selector, false) as SemanticIdentity & { index?: number }
   for (const key of Object.keys(selector)) {
-    if (key !== "role" && key !== "name" && key !== "within") {
+    if (key !== "role" && key !== "name" && key !== "index" && key !== "within") {
       throw new TypeError("semantic selector has an unknown field")
     }
   }
@@ -793,7 +822,7 @@ function validateSelector(selector: SemanticSelector): SemanticSelector {
   const within = Array.from(selector.within, (scope) => {
     const identity = semanticIdentity(scope, true)
     for (const key of Object.keys(scope)) {
-      if (key !== "role" && key !== "name" && key !== "control") {
+      if (key !== "role" && key !== "name" && key !== "control" && key !== "index") {
         throw new TypeError("semantic scope has an unknown field")
       }
     }
@@ -811,6 +840,7 @@ function roleSelector(role: string, options: SemanticRoleOptions = {}): Semantic
 function semanticTarget(target: SemanticTarget, { element, deadlineMs }: SemanticOptions) {
   if (element !== undefined) safeInteger(element, "element")
   if (deadlineMs !== undefined) safeInteger(deadlineMs, "deadlineMs")
+  if (typeof target === "string") semanticString(target, "control")
   return {
     ...(typeof target === "string" ? { control: target } : { selector: validateSelector(target) }),
     element, deadlineMs,
@@ -820,6 +850,25 @@ function semanticTarget(target: SemanticTarget, { element, deadlineMs }: Semanti
 /** Fresh semantic operations on applications launched with host: "opentui". */
 export class Semantic {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
+
+  private query(target: SemanticTarget, countOnly: boolean, { deadlineMs }: SemanticReadOptions) {
+    if (deadlineMs !== undefined && (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 30_000)) {
+      throw new RangeError("deadlineMs must be an integer in 1..30000")
+    }
+    return this.request<SemanticQueryResult>("querySemantic", {
+      ...semanticTarget(target, { deadlineMs }), countOnly,
+    }, this.sessionId)
+  }
+
+  /** Count one fresh snapshot, without actions, watches, or polling. */
+  async count(target: SemanticTarget, options: SemanticReadOptions = {}): Promise<number> {
+    return (await this.query(target, true, options)).count
+  }
+
+  /** Read snapshot members in provider nodes-array order. The default deadline is 1000 ms. */
+  async all(target: SemanticTarget, options: SemanticReadOptions = {}): Promise<SemanticItem[]> {
+    return (await this.query(target, false, options)).items!
+  }
 
   async focus(target: SemanticTarget, options: SemanticOptions = {}): Promise<SemanticActionResult<"focus">> {
     return this.request("semanticAction", { ...semanticTarget(target, options), action: "focus" }, this.sessionId)
@@ -853,6 +902,7 @@ export class SemanticLocator<T extends SemanticTarget = string> {
 
   constructor(session: Session, target: T) {
     this.#session = session
+    if (typeof target === "string") semanticString(target, "control")
     this.target = (typeof target === "string" ? target : validateSelector(target)) as T
   }
 
@@ -871,6 +921,29 @@ export class SemanticLocator<T extends SemanticTarget = string> {
   getByLabel(name: string): SemanticLocator<SemanticSelector> {
     semanticString(name, "name")
     return this.descendant({ name })
+  }
+
+  /** Select a zero-based snapshot position lazily. Each operation resolves it again. */
+  nth(index: number): SemanticLocator<SemanticSelector> {
+    semanticIndex(index)
+    const target: SemanticTarget = this.target
+    if (typeof target === "string" || target.index !== undefined) {
+      throw new TypeError("nth requires an unindexed semantic selector")
+    }
+    return new SemanticLocator(this.#session, { ...target, index })
+  }
+
+  count(options?: SemanticReadOptions): Promise<number> {
+    return this.#session.semantic.count(this.target, options)
+  }
+
+  /**
+   * Capture membership as live exact-ID locators, not positions.
+   * No element guard is implied. Pass element from semantic.all or waitFor explicitly.
+   */
+  async all(options?: SemanticReadOptions): Promise<SemanticLocator<string>[]> {
+    const items = await this.#session.semantic.all(this.target, options)
+    return items.map(({ control }) => this.#session.locator(control))
   }
 
   private descendant(selector: SemanticSelector): SemanticLocator<SemanticSelector> {
