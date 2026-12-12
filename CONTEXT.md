@@ -28,12 +28,21 @@ The versioned structured visible terminal state underlying a shot. A frame conta
 A named terminal application remains available across waiting, input, resizing, log inspection, and screen reads or captures.
 A session is `running` while accepting input, or `exited` after application exit.
 Its final screen remains inspectable until explicitly stopped. It retains bounded logs and recent ANSI/VT transcript bytes.
-Read alternate-screen TUIs with `show`, not logs.
+Read alternate-screen TUIs with CLI `show` or MCP `get_screen`, not logs.
+CLI `logs` and MCP `get_logs {name, window?, ansi?}` read retained scrollback.
+MCP returns `{name, text}` by default, or `{name, ansiBase64}` for exact retained bytes with `ansi: true`.
+Retained bytes are bounded output history, not the active alternate screen.
 Named sessions retain launch settings so status can identify them and restart can reuse them.
 CLI and MCP use the same named sessions across processes in the same runtime directory.
 MCP `list_sessions {all?: boolean}` defaults to false; true includes exited sessions and stale entries, like `terma list --all`.
 MCP launch tools return the same structured details as `get_session_status`, not proof of screen readiness.
 Wait for an app-specific visible cue before input.
+CLI `wait` and MCP `wait_for_text {name, text, window?, pane?, timeoutMs?}` wait for visible text without input or polling.
+Both default to 5000 milliseconds. MCP success returns plain text, not a screen frame.
+CLI `interact` sends the same input atoms as `send`, optionally waits with `--wait-for`, then prints the immediate visible screen.
+CLI wait-only interaction is valid; no input and no wait is invalid. An explicit `--timeout` requires `--wait-for`.
+MCP `interact` retains typed input and permits `input: []` with or without `waitFor`.
+CLI `send` and `resize` correspond to MCP `send_input` and `resize_session`; input delivery is not proof of a visible result.
 Restart preserves prior settings unless overridden. Omit `command` to reuse it; an explicit empty array is invalid.
 Pointer recording requires a recording path, and restart retains enabled pointer recording.
 

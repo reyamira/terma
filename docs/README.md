@@ -13,9 +13,9 @@ Choose an interface based on how you want to control the session:
 
 ## Operate an application
 
-- **Read the screen.** Use [a one-off command](sessions.md#read-a-screen) for a single frame or [a live session](sessions.md#drive-a-live-session) to send input. Use `show` for a full-screen app and `logs` for scrolling output.
+- **Read the screen.** Use [a one-off command](sessions.md#read-a-screen) for a single frame or [a live session](sessions.md#drive-a-live-session) to send input. Use `interact --wait-for` to send, wait, and read. Use `show` for full-screen apps and [`logs`](sessions.md#read-retained-scrollback) for scrolling output.
 - **Share control.** [Attach to a workspace](sessions.md#enter-a-shared-workspace) to watch the agent. Target a stable pane ID to work without switching the human's view.
-- **Connect an MCP client.** [Configure stdio](../README.md#connect-over-mcp), then [send input and wait for a specific result](mcp.md#interact-with-a-session).
+- **Connect an MCP client.** [Configure stdio](../README.md#connect-over-mcp), then [send input and wait for a specific result](mcp.md#interact-with-a-session). Use [`wait_for_text`](mcp.md#wait-without-input) without input or [`get_logs`](mcp.md#read-retained-logs) for retained output.
 - **Follow activity.** [Subscribe from the CLI](mcp.md#watch-session-activity), [read queued events through tools](mcp.md#mcp-tool-subscriptions), or [receive native MCP notifications](mcp.md#native-mcp-events). An event signals activity, not success.
 - **Use named controls.** [Inspect the application snapshot](semantic-controls.md), [find a control](semantic-controls.md#role-and-accessible-name-selectors), then [check its state](semantic-controls.md#semantic-conditions). This requires an application provider.
 

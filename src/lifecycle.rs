@@ -3,12 +3,9 @@
 
 use anyhow::{Result, ensure};
 use clap::{Args, ValueEnum};
-use operation_contract::{ContractError, Exposure, Registry, Surface};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::PathBuf;
-use tarpc::server::Serve;
 use ts_rs::TS;
 
 use crate::{session, shot};
@@ -192,6 +189,11 @@ impl Target {
     pub fn stop(&self) -> Result<()> {
         session::stop(&self.name)
     }
+
+    pub(crate) fn details(self) -> Result<SessionDetails> {
+        let status = self.status()?;
+        Ok(session_details(self.name, status))
+    }
 }
 
 impl List {
@@ -207,117 +209,9 @@ impl List {
         }
         Ok(entries)
     }
-}
 
-// The enabled server adds this projection to the ordinary MCP routes. Default
-// servers never register a handler for either process-launch operation.
-pub(crate) fn launch_surface() -> Surface {
-    Surface::Named("mcp-launch".into())
-}
-
-fn project(name: &str, definition: &Value, surface: Surface) -> Vec<Exposure> {
-    let mut cli = Exposure::new(
-        Surface::Cli,
-        definition["tool"].as_str().expect("CLI command"),
-    );
-    if surface != Surface::Mcp {
-        cli = cli
-            .rename("cell-width", "cellWidth")
-            .rename("cell-height", "cellHeight")
-            .rename("max-bytes", "maxBytes")
-            .rename("record-pointer", "recordPointer");
-    }
-    vec![cli, Exposure::new(surface, name)]
-}
-
-fn standard(name: &str, definition: &Value) -> Vec<Exposure> {
-    project(name, definition, Surface::Mcp)
-}
-
-fn launch(name: &str, definition: &Value) -> Vec<Exposure> {
-    project(name, definition, launch_surface())
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
-struct Failure(String);
-
-impl From<ContractError> for Failure {
-    fn from(error: ContractError) -> Self {
-        Self(error.to_string())
-    }
-}
-
-impl From<anyhow::Error> for Failure {
-    fn from(error: anyhow::Error) -> Self {
-        Self(format!("{error:#}"))
-    }
-}
-
-#[operation_contract::service]
-trait NamedSessions {
-    /// Start a detached named terminal using an explicit argument array. Wait for visible readiness separately.
-    #[operation(exposures = launch, tool = "start")]
-    async fn start_session(request: Start) -> Result<SessionDetails, Failure>;
-    /// Stop and relaunch a direct session. Omitted settings are retained. Requires authorization to replace the process.
-    #[operation(exposures = launch, tool = "restart")]
-    async fn restart_session(request: Restart) -> Result<SessionDetails, Failure>;
-    /// Get structured status and launch details for a named terminal session.
-    #[operation(exposures = standard, tool = "status")]
-    async fn get_session_status(request: Target) -> Result<SessionDetails, Failure>;
-    /// List running local Terma sessions. Set all to include exited and unavailable sessions.
-    #[operation(exposures = standard, tool = "list")]
-    async fn list_sessions(request: List) -> Result<SessionList, Failure>;
-    /// Stop a named terminal session and its child process.
-    #[operation(exposures = standard, tool = "stop")]
-    async fn stop_session(request: Target) -> Result<String, Failure>;
-}
-
-struct Local;
-
-impl NamedSessions for Local {
-    async fn start_session(
-        self,
-        ctx: tarpc::context::Context,
-        request: Start,
-    ) -> Result<SessionDetails, Failure> {
-        self.get_session_status(
-            ctx,
-            Target {
-                name: request.run()?,
-            },
-        )
-        .await
-    }
-
-    async fn restart_session(
-        self,
-        ctx: tarpc::context::Context,
-        request: Restart,
-    ) -> Result<SessionDetails, Failure> {
-        self.get_session_status(
-            ctx,
-            Target {
-                name: request.run()?,
-            },
-        )
-        .await
-    }
-
-    async fn get_session_status(
-        self,
-        _: tarpc::context::Context,
-        request: Target,
-    ) -> Result<SessionDetails, Failure> {
-        let status = request.status()?;
-        Ok(session_details(request.name, status))
-    }
-
-    async fn list_sessions(
-        self,
-        _: tarpc::context::Context,
-        request: List,
-    ) -> Result<SessionList, Failure> {
-        let sessions = request
+    pub(crate) fn summary(self) -> Result<SessionList> {
+        let sessions = self
             .run()?
             .into_iter()
             .map(|entry| {
@@ -337,31 +231,6 @@ impl NamedSessions for Local {
             .collect();
         Ok(SessionList { sessions })
     }
-
-    async fn stop_session(
-        self,
-        _: tarpc::context::Context,
-        request: Target,
-    ) -> Result<String, Failure> {
-        request.stop()?;
-        Ok(format!("stopped {}", request.name))
-    }
-}
-
-/// Named-session contracts. Embedded sessions have distinct ownership and lifetimes.
-pub fn registry() -> &'static Registry {
-    NamedSessionsContract::registry()
-}
-
-pub(crate) fn dispatch(surface: Surface, name: &str, arguments: Value) -> Result<Value, String> {
-    let request = NamedSessionsContract::prepare(surface, name, arguments)
-        .map_err(|error| error.to_string())?;
-    let response =
-        futures_executor::block_on(Local.serve().serve(tarpc::context::current(), request))
-            .map_err(|error| error.to_string())?;
-    NamedSessionsContract::into_result(response)
-        .map(|value| value.0)
-        .map_err(|error| error.0)
 }
 
 pub(crate) fn path_string(path: &std::path::Path) -> String {
@@ -390,7 +259,7 @@ struct SessionSummary {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]
-struct SessionList {
+pub(crate) struct SessionList {
     sessions: Vec<SessionSummary>,
 }
 
@@ -404,7 +273,7 @@ struct ProcessExit {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
-struct SessionDetails {
+pub(crate) struct SessionDetails {
     name: String,
     state: String,
     exit: Option<ProcessExit>,
@@ -447,6 +316,8 @@ fn session_details(name: String, status: session::SessionStatus) -> SessionDetai
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::operations::{launch_surface, registry};
+    use operation_contract::Surface;
 
     #[test]
     fn only_trusted_mcp_can_prepare_named_launches() {

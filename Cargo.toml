@@ -17,12 +17,13 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0"
+base64 = "0.23"
 clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.29"
 futures-executor = "0.3"
 jiff = { version = "1", default-features = false, features = ["std"] }
 libghostty-vt = { version = "0.2.2", default-features = false }
-operation-contract = "0.1.0"
+operation-contract = "0.2.0"
 portable-pty = "0.9.0"
 resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rmcp = { version = "3.13.0", default-features = false, features = ["macros", "server", "transport-io"] }

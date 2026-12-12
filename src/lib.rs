@@ -16,6 +16,8 @@ pub mod lifecycle;
 pub mod mcp;
 #[doc(hidden)]
 pub mod mouse;
+#[doc(hidden)]
+pub mod operations;
 pub mod recording;
 pub mod render;
 mod runtime;

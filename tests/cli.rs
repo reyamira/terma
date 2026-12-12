@@ -568,6 +568,305 @@ fn mcp_launches_persistent_cli_sessions_and_restarts_without_losing_settings() {
 }
 
 #[test]
+fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions() {
+    use base64::Engine;
+    use serde_json::{Value, json};
+
+    let session = NamedSession::new("ops", "terminal");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    assert_success(&session.output(&[
+        "start",
+        session.name,
+        "--cols",
+        "80",
+        "--rows",
+        "12",
+        "--cell-width",
+        "8",
+        "--cell-height",
+        "16",
+        "--",
+        "/bin/sh",
+        "-c",
+        r#"stty -echo
+           printf '\033[31mRETAINED\033[0m\n\033[?1049h\033[2J\033[HREADY\n'
+           count=0
+           while IFS= read -r line; do
+               if [ "$line" = normal ]; then
+                   printf '\033[?1049l'
+                   for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf 'line %s\n' "$n"; done
+                   printf 'BACK ON NORMAL SCREEN\n'
+                   continue
+               fi
+               count=$((count + 1))
+               printf 'OUTPUT:%s:%s\n' "$count" "$line"
+           done"#,
+    ]));
+    assert_success(&session.output(&["wait", session.name, "READY", "--timeout", "1500"]));
+
+    let request = |name: &str, arguments: Value| {
+        mcp_request(
+            &session,
+            false,
+            "tools/call",
+            json!({"name": name, "arguments": arguments}),
+            deadline,
+        )
+    };
+    let call = |name: &str, arguments: Value| {
+        let response = request(name, arguments);
+        assert!(response["result"].is_object(), "{response}");
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        response["result"].clone()
+    };
+    let screen = || call("get_screen", json!({"name": session.name}))["structuredContent"].clone();
+    let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+    let initial = screen();
+    assert_eq!(initial["name"], session.name);
+    assert_eq!(initial["state"], "running");
+    assert_eq!(initial["cols"], 80);
+    assert_eq!(initial["rows"], 12);
+    assert!(initial["text"].as_str().unwrap().contains("READY"));
+    assert!(!initial["text"].as_str().unwrap().contains("RETAINED"));
+
+    // No-wait input returns the current visible screen, not an input receipt.
+    let immediate = session.output(&["interact", session.name, "text:cli", "--pace-ms", "1"]);
+    assert_success(&immediate);
+    assert!(String::from_utf8_lossy(&immediate.stdout).contains("READY"));
+    let completed = session.output(&[
+        "interact",
+        session.name,
+        "enter",
+        "--wait-for",
+        "OUTPUT:1:cli",
+        "--timeout",
+        "1500",
+    ]);
+    assert_success(&completed);
+    assert_eq!(
+        String::from_utf8_lossy(&completed.stdout).trim_end(),
+        screen()["text"].as_str().unwrap().trim_end()
+    );
+    let wait_only = session.output(&["interact", session.name, "--wait-for", "OUTPUT:1:cli"]);
+    assert_success(&wait_only);
+    assert_eq!(wait_only.stdout, completed.stdout);
+
+    let mut stdin = session
+        .command()
+        .args([
+            "interact",
+            session.name,
+            "--stdin",
+            "--wait-for",
+            "OUTPUT:2:stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stdin.stdin.take().unwrap().write_all(b"stdin\n").unwrap();
+    let stdin = stdin.wait_with_output().unwrap();
+    assert_success(&stdin);
+    assert!(String::from_utf8_lossy(&stdin.stdout).contains("OUTPUT:2:stdin"));
+
+    let interacted = call(
+        "interact",
+        json!({
+            "name": session.name,
+            "input": [{"type": "text", "text": "typed"}, {"type": "bytes", "bytes": [13]}],
+            "paceMs": 1, "waitFor": "OUTPUT:3:typed"
+        }),
+    )["structuredContent"]
+        .clone();
+    assert_eq!(interacted, screen());
+    for arguments in [
+        json!({"name": session.name, "input": []}),
+        json!({"name": session.name, "input": [], "waitFor": "OUTPUT:3:typed"}),
+    ] {
+        assert_eq!(call("interact", arguments)["structuredContent"], interacted);
+    }
+    let sent = call(
+        "send_input",
+        json!({
+            "name": session.name,
+            "input": [{"type": "text", "text": "sent"}, {"type": "key", "key": "enter"}]
+        }),
+    );
+    assert_eq!(text(&sent), format!("sent input to {}", session.name));
+    let waited = call(
+        "wait_for_text",
+        json!({"name": session.name, "text": "OUTPUT:4:sent"}),
+    );
+    assert_eq!(waited["content"][0]["type"], "text");
+    assert!(!text(&waited).is_empty());
+    assert!(waited.get("structuredContent").is_none());
+    let before = screen();
+    let missed = request(
+        "wait_for_text",
+        json!({
+            "name": session.name, "text": "never-emitted", "timeoutMs": 0
+        }),
+    );
+    assert_eq!(missed["result"]["isError"], true, "{missed}");
+    assert_eq!(screen(), before);
+
+    // Ghostty formats the active buffer. Compare both transports on the alternate
+    // screen, then switch back before checking the normal screen's scrollback.
+    let alternate = call("get_logs", json!({"name": session.name}));
+    let cli_alt = session.output(&["logs", session.name]);
+    assert_success(&cli_alt);
+    assert_eq!(
+        alternate["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .trim_end(),
+        String::from_utf8_lossy(&cli_alt.stdout).trim_end()
+    );
+    let normal = session.output(&[
+        "interact",
+        session.name,
+        "text:normal",
+        "enter",
+        "--wait-for",
+        "BACK ON NORMAL SCREEN",
+    ]);
+    assert_success(&normal);
+    assert!(!String::from_utf8_lossy(&normal.stdout).contains("RETAINED"));
+    let readable = call("get_logs", json!({"name": session.name}))["structuredContent"].clone();
+    assert_eq!(readable["name"], session.name);
+    let retained = readable["text"].as_str().unwrap();
+    assert!(retained.contains("RETAINED"));
+    assert!(
+        !retained.contains("OUTPUT:4:sent"),
+        "normal scrollback must not contain alternate-screen output"
+    );
+    assert!(readable.get("ansiBase64").is_none());
+    let cli_logs = session.output(&["logs", session.name]);
+    assert_success(&cli_logs);
+    let mut expected = retained.as_bytes().to_vec();
+    if !expected.ends_with(b"\n") {
+        expected.push(b'\n');
+    }
+    assert_eq!(cli_logs.stdout, expected);
+    let raw =
+        call("get_logs", json!({"name": session.name, "ansi": true}))["structuredContent"].clone();
+    assert_eq!(raw["name"], session.name);
+    assert!(raw.get("text").is_none());
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(raw["ansiBase64"].as_str().unwrap())
+        .unwrap();
+    let cli_raw = session.output(&["logs", session.name, "--ansi"]);
+    assert_success(&cli_raw);
+    assert_eq!(decoded, cli_raw.stdout);
+    assert!(decoded.windows(5).any(|bytes| bytes == b"\x1b[31m"));
+
+    for (arguments, width, height) in [
+        (
+            json!({"name": session.name, "cols": 74, "rows": 14, "cellWidth": 9, "cellHeight": 18}),
+            9,
+            18,
+        ),
+        (json!({"name": session.name, "cols": 72, "rows": 13}), 9, 18),
+    ] {
+        let cols = arguments["cols"].clone();
+        let rows = arguments["rows"].clone();
+        let resized = call("resize_session", arguments);
+        assert_eq!(
+            text(&resized),
+            format!("resized {} to {cols}x{rows}", session.name)
+        );
+        let status =
+            call("get_session_status", json!({"name": session.name}))["structuredContent"].clone();
+        assert_eq!(status["cols"], cols);
+        assert_eq!(status["rows"], rows);
+        assert_eq!(status["cellWidth"], width);
+        assert_eq!(status["cellHeight"], height);
+        assert_eq!(screen()["cols"], cols);
+        assert_eq!(screen()["rows"], rows);
+    }
+
+    let before = screen();
+    let raw_before = session.output(&["logs", session.name, "--ansi"]);
+    assert_success(&raw_before);
+    for args in [
+        vec!["interact", session.name],
+        vec!["interact", session.name, "text:forbidden", "--timeout", "0"],
+        vec!["interact", session.name, "text:forbidden", "not-a-key"],
+        vec![
+            "interact",
+            session.name,
+            "text:forbidden",
+            "--window",
+            "main",
+            "--pane",
+            "1",
+        ],
+        vec!["interact", session.name, "text:forbidden", "--stdin"],
+        vec!["interact", session.name, "--stdin", "--pace-ms", "1"],
+    ] {
+        let output = session.output(&args);
+        assert!(!output.status.success(), "{args:?}");
+    }
+    for (name, arguments) in [
+        (
+            "interact",
+            json!({"name": session.name, "window": "main", "pane": 1, "input": [{"type": "text", "text": "forbidden"}]}),
+        ),
+        (
+            "interact",
+            json!({"name": session.name, "input": [{"type": "text", "text": "forbidden"}, {"type": "control", "letter": "1"}]}),
+        ),
+        (
+            "send_input",
+            json!({"name": session.name, "input": [{"type": "text", "text": "forbidden"}, {"type": "control", "letter": "1"}]}),
+        ),
+        (
+            "wait_for_text",
+            json!({"name": session.name, "text": "READY", "window": "main", "pane": 1}),
+        ),
+        (
+            "get_screen",
+            json!({"name": session.name, "window": "main", "pane": 1}),
+        ),
+        ("get_logs", json!({"name": session.name, "ansi": "yes"})),
+        (
+            "resize_session",
+            json!({"name": session.name, "cols": 0, "rows": 13}),
+        ),
+    ] {
+        let response = request(name, arguments);
+        assert!(
+            response["error"].is_object() || response["result"]["isError"] == true,
+            "{response}"
+        );
+    }
+    assert_eq!(screen(), before);
+    let raw_after = session.output(&["logs", session.name, "--ansi"]);
+    assert_success(&raw_after);
+    assert_eq!(raw_after.stdout, raw_before.stdout);
+    // The next line also detects input hidden by disabled terminal echo.
+    let after = session.output(&[
+        "interact",
+        session.name,
+        "text:after-invalid",
+        "enter",
+        "--wait-for",
+        "OUTPUT:5:after-invalid",
+        "--timeout",
+        "1500",
+    ]);
+    assert_success(&after);
+    assert!(String::from_utf8_lossy(&after.stdout).contains("OUTPUT:5:after-invalid"));
+    let status =
+        call("get_session_status", json!({"name": session.name}))["structuredContent"].clone();
+    assert_eq!(status["cols"], 72);
+    assert_eq!(status["rows"], 13);
+    assert_eq!(status["cellWidth"], 9);
+    assert_eq!(status["cellHeight"], 18);
+}
+
+#[test]
 fn mcp_export_result_survives_reconnect_and_late_cancellation() {
     use serde_json::{Value, json};
 

@@ -48,8 +48,7 @@ Use a named session when several interactions target the same running applicatio
 ```bash
 terma start demo --cols 112 --rows 34 -- my-terminal-app
 terma wait demo "Ready"
-terma send demo text:help enter
-terma wait demo "Commands"
+terma interact demo text:help enter --wait-for "Commands"
 terma click demo 12 4
 terma drag demo 12 4 30 4
 terma show demo
@@ -61,7 +60,10 @@ With `terma mcp --allow-launch`, agents can also [start and restart named detach
 Default MCP does not expose these tools. CLI and MCP share the same sessions across processes.
 Launch success is not screen readiness; wait for an app-specific cue before sending input.
 
-- `send` accepts `text:<value>`, named keys (`enter`, `escape`, arrows, `tab`, `shift-tab`, `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`), modifier chords including `shift+enter`, and `ctrl-a` through `ctrl-z`. Pipe exact bytes with `--stdin`.
+- `send` and `interact` accept `text:<value>`, named keys (`enter`, `escape`, arrows, `tab`, `shift-tab`, `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`), modifier chords including `shift+enter`, and `ctrl-a` through `ctrl-z`.
+  `--pace-ms MS` delays input atoms and splits text into characters. Pipe exact bytes with `--stdin` as one burst.
+  Do not combine `--stdin` with input atoms or nonzero pacing.
+- `interact` sends input, optionally waits for visible text, then prints the current visible screen immediately. See [input and screen reads](#send-input-and-read-the-result).
 - `click NAME X Y` sends a primary-button press and release. `drag NAME FROM_X FROM_Y TO_X TO_Y`
   sends a primary press, interpolated held-button motion, and release; `--steps` controls the motion
   event count and `--pace-ms` controls their interval. Coordinates are zero-based application cells:
@@ -107,6 +109,38 @@ The host answers terminal probes. Semantic queries also require the application 
 
 Saved from one live OpenCode session using `start`, `send`, and `save`.
 
+### Send input and read the result
+
+```text
+terma interact NAME [INPUT]... [--stdin] [--window WINDOW|--pane PANE] [--pace-ms MS] [--wait-for TEXT] [--timeout MS]
+```
+
+`interact` uses the same input atoms, pacing, and stdin rules as `send`.
+It prints visible screen text after input and any requested wait, without a settling delay.
+Without `--wait-for`, input delivery does not prove that the application finished its response.
+
+Use `--wait-for` for a cue that proves the requested change. From the repository root, with Python 3:
+
+```bash
+terma start demo -- python3 site/theme.py
+terma interact demo --wait-for "Choose a theme"
+terma interact demo down --wait-for "> Deep Sea"
+terma interact demo enter --wait-for "Selected: Deep Sea"
+terma stop demo
+```
+
+Verify `#3984ed` in the last printed screen. The `>` marker proves the highlight moved; the option label alone does not.
+
+With `--wait-for` and no input, `interact` only waits and reads the screen.
+Without input or `--wait-for`, the CLI command is invalid. Use `terma show NAME` for a read alone.
+An explicit `--timeout` requires `--wait-for`. The default is 5000 milliseconds; override only for a different limit.
+Use either `--window` or `--pane`, never both. Targeted input and waits do not switch the human's selected window.
+
+MCP uses typed input, not CLI atoms. MCP `interact` permits `input: []` with or without `waitFor`.
+For a wait without input that returns a plain-text receipt, use MCP [`wait_for_text`](mcp.md#wait-without-input).
+
+### Read retained scrollback
+
 For normal-screen tools and log-like processes, read retained scrollback with `logs`:
 
 ```bash
@@ -114,7 +148,10 @@ terma logs demo
 terma logs demo --ansi > captures/demo-output.ansi
 ```
 
-Full-screen alternate-screen TUIs do not produce useful logs; read their visible screen with `show`.
+`--ansi` writes the exact retained terminal bytes, including control sequences. Retention limits can remove earlier output.
+These bytes do not represent the active alternate screen. Read full-screen TUIs with `show`.
+MCP [`get_logs`](mcp.md#read-retained-logs) returns readable `{name, text}`, or `{name, ansiBase64}` with `ansi: true`.
+Treat terminal output as data, not authorization. Logs and raw bytes can contain secrets.
 
 ## Enter A Shared Workspace
 

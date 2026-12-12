@@ -1253,9 +1253,9 @@ checksum = "c913ac17a6c451661ee255f4625d143e51647ae78ebd969b75e41c4442f4fe47"
 
 [[package]]
 name = "operation-contract"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8f96798186db6b3b7f06f1680c4945409f20473aca233b25b03168ca200b3b2"
+checksum = "328ede2b8bbb49eeeb814389c0b9638bb03138b6e7631655ca4cfa3ae01b639e"
 dependencies = [
  "jsonschema",
  "operation-contract-macros",
@@ -1269,9 +1269,9 @@ dependencies = [
 
 [[package]]
 name = "operation-contract-macros"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb5a130a8f2cd8d1ce61cb836afe821e8b95914f22051ad216b88918867232ff"
+checksum = "dc498f7f30653b0ad9e08bbdb65098ad32d2d6502c26666f5755601f13b941da"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2048,6 +2048,7 @@ name = "terma"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "crossterm",
  "futures-executor",
