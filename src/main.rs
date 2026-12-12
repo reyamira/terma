@@ -23,6 +23,7 @@ Examples:
   terma attach workspace
   terma wait demo '/connect' && terma send demo text:/connect enter
   terma wait-semantic demo enabled submit
+  terma wait-semantic demo enabled --role button --label 'Save Changes'
   terma assert-semantic demo focused editor --element 42
   terma click demo 12 4
   terma drag demo 12 4 30 4
@@ -149,22 +150,29 @@ Example:
   terma attach workspace";
 
 const ACT_HELP: &str = "\
-Start the application with --host opentui. Read `show NAME --format semantic` first.
-Use an exact node ID and one of its advertised actions. Pass --element from that snapshot
-to reject a replacement control. Focus changes application focus, not workspace selection.
-Activation calls an application handler. Neither action sends a key or a mouse click.
-
+Start the application with --host opentui. Use an exact node ID, --role ROLE, --label NAME,
+or --selector JSON. Role and label match exactly and are case-sensitive. Combine role and label
+to require both. Add --within ID to search strict descendants of one exact semantic ancestor.
+Use --selector JSON for up to eight scopes, ordered outermost first. Every scope must match once.
+Ambiguous matches fail before element or state checks. No match is not an actionable control.
+Pass --element from a snapshot to reject a replacement control. Focus changes application focus,
+not workspace selection. Activation calls an application handler. Neither action sends input.
 Success prints a JSON receipt with action, control and element. After a timeout or disconnect,
 check the application state before trying again. An action may already have run.
 
 Examples:
   terma act demo focus editor
   terma act demo activate submit --element 42
+  terma act demo activate --role button --label 'Save Changes' --within profile
   terma act workspace focus search --window docs";
 
 const SEMANTIC_CONDITION_HELP: &str = "\
-Start the application with --host opentui. Use an exact control ID from `show NAME --format semantic`.
-IDs must contain 1 to 256 UTF-8 bytes. Labels do not match.
+Start the application with --host opentui. Use an exact control ID, --role ROLE, --label NAME,
+or --selector JSON. IDs, roles and names must contain 1 to 256 UTF-8 bytes.
+Role and label match exactly and are case-sensitive. Combine role and label to require both.
+Add --within ID only with --role or --label. It restricts matching to strict descendants.
+Use --selector JSON for up to eight scopes, ordered outermost first. Each scope must match once.
+Ambiguous controls or scopes fail before state or element checks. A missing scope has no matches.
 
 States: present, absent, enabled, disabled, focused, unfocused. Present includes disabled controls.
 Enabled, disabled, focused and unfocused require the control to be present.
@@ -177,10 +185,12 @@ It keeps the resolved pane even if workspace selection changes. Target loss fail
 The provider must support semantic.events to report later changes. A snapshot-only provider can
 satisfy the initial check. Assert checks one fresh snapshot without subscribing.
 Both time limits include all provider requests and must be between 1 and 30000 milliseconds.
-Success prints one JSON object with control, state, pane and element (omitted for absent).
+Success prints one JSON object with state and pane. Matches include control and element.
+For absent, element is omitted. Selector absence also omits control.
 
 Examples:
   terma wait-semantic demo enabled submit
+  terma wait-semantic demo enabled --role button --label 'Save Changes' --within profile
   terma wait-semantic workspace absent loading --window editor --timeout 10000
   terma assert-semantic demo focused editor --element 42 --deadline-ms 1000";
 
@@ -301,7 +311,8 @@ standard output. It is used by the `@terma/test` package; standard output
 contains protocol messages only. Driver sessions support isolated child environments, stable
 captures, SVG evidence, recordings, resizing, and explicit exit waiting. The mouse method sends
 click, move, or drag gestures. Set recordPointer with a recording path to retain pointer events.
-With host set to 'opentui', use semanticAction, waitSemantic and assertSemantic on exact control IDs.
+With host set to 'opentui', semanticAction, waitSemantic and assertSemantic accept an exact control
+ID or a role/name selector. Selector scopes search strict descendants and must each match once.
 Match replies by request ID: actions and input can complete during a pending semantic wait.
 
 Example:
@@ -342,16 +353,16 @@ enum Command {
     Attach(AttachArgs),
     /// Wait until a named session includes visible text.
     Wait(WaitArgs),
-    /// Wait until an exact semantic control has the requested state.
+    /// Wait until a semantic control has the requested state.
     #[command(after_help = SEMANTIC_CONDITION_HELP)]
     WaitSemantic(WaitSemanticArgs),
-    /// Check one fresh semantic snapshot for an exact control state.
+    /// Check one fresh semantic snapshot for a control state.
     #[command(after_help = SEMANTIC_CONDITION_HELP)]
     AssertSemantic(AssertSemanticArgs),
     /// Stream live session notifications as JSON Lines.
     #[command(after_help = EVENTS_HELP)]
     Events(EventsArgs),
-    /// Focus or activate a semantic control by its exact ID.
+    /// Focus or activate a semantic control by ID, role or name.
     #[command(after_help = ACT_HELP)]
     Act(ActArgs),
     /// Send ordered input to a named session.
@@ -677,15 +688,69 @@ struct WaitArgs {
 }
 
 #[derive(Args)]
+#[command(group(clap::ArgGroup::new("semantic_discovery").args(["role", "label"]).multiple(true)))]
+struct SemanticQueryArgs {
+    /// Exact semantic node ID (1 to 256 UTF-8 bytes).
+    #[arg(value_name = "ID", required_unless_present_any = ["role", "label", "selector"], conflicts_with_all = ["role", "label", "within", "selector"])]
+    control: Option<String>,
+    /// Exact case-sensitive semantic role.
+    #[arg(long, value_name = "ROLE", conflicts_with = "selector")]
+    role: Option<String>,
+    /// Exact case-sensitive accessible name.
+    #[arg(long, value_name = "NAME", conflicts_with = "selector")]
+    label: Option<String>,
+    /// Search strict descendants of this exact semantic ancestor ID.
+    #[arg(
+        long,
+        value_name = "ID",
+        requires = "semantic_discovery",
+        conflicts_with = "selector"
+    )]
+    within: Option<String>,
+    /// Role/name selector JSON with optional outermost-first within scopes.
+    #[arg(long, value_name = "JSON", value_parser = parse_semantic_selector)]
+    selector: Option<session::conditions::SemanticSelector>,
+}
+
+impl SemanticQueryArgs {
+    fn into_query(self) -> Result<session::conditions::SemanticQuery> {
+        let selector = self.selector.or_else(|| {
+            if self.role.is_none() && self.label.is_none() {
+                return None;
+            }
+            Some(session::conditions::SemanticSelector {
+                role: self.role,
+                name: self.label,
+                within: self
+                    .within
+                    .map(|control| session::conditions::SemanticScope {
+                        control: Some(control),
+                        role: None,
+                        name: None,
+                    })
+                    .into_iter()
+                    .collect(),
+            })
+        });
+        session::conditions::SemanticQuery::from_parts(self.control, selector)
+    }
+}
+
+fn parse_semantic_selector(
+    value: &str,
+) -> std::result::Result<session::conditions::SemanticSelector, String> {
+    serde_json::from_str(value).map_err(|error| format!("invalid semantic selector JSON: {error}"))
+}
+
+#[derive(Args)]
 struct SemanticConditionArgs {
     /// Name of a running session or workspace.
     name: String,
-    /// State required for the exact control ID.
+    /// State required for the semantic control.
     #[arg(value_enum)]
     state: session::conditions::SemanticState,
-    /// Exact semantic node ID, not a label (1 to 256 UTF-8 bytes).
-    #[arg(value_name = "ID")]
-    control: String,
+    #[command(flatten)]
+    query: SemanticQueryArgs,
     /// Require the snapshot's numeric element; cannot be used with absent.
     #[arg(long)]
     element: Option<u64>,
@@ -747,9 +812,8 @@ struct ActArgs {
     name: String,
     #[arg(value_enum)]
     action: session::SemanticAction,
-    /// Exact semantic node ID from show --format semantic.
-    #[arg(value_name = "ID")]
-    control: String,
+    #[command(flatten)]
+    query: SemanticQueryArgs,
     /// Require the same numeric element as in the snapshot.
     #[arg(long)]
     element: Option<u64>,
@@ -1321,15 +1385,16 @@ fn main() -> Result<()> {
         }
         Command::WaitSemantic(args) => {
             let condition = args.condition;
+            let query = condition.query.into_query()?;
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
-                .block_on(session::conditions::wait_semantic_in(
+                .block_on(session::conditions::wait_query_in(
                     &condition.name,
                     condition.window,
                     condition.pane,
                     condition.state,
-                    &condition.control,
+                    &query,
                     condition.element,
                     Duration::from_millis(args.timeout),
                 ))?;
@@ -1337,12 +1402,13 @@ fn main() -> Result<()> {
         }
         Command::AssertSemantic(args) => {
             let condition = args.condition;
-            let result = session::conditions::assert_semantic_in(
+            let query = condition.query.into_query()?;
+            let result = session::conditions::assert_query_in(
                 &condition.name,
                 condition.window,
                 condition.pane,
                 condition.state,
-                &condition.control,
+                &query,
                 condition.element,
                 Duration::from_millis(args.deadline_ms),
             )?;
@@ -1350,12 +1416,13 @@ fn main() -> Result<()> {
         }
         Command::Events(args) => events(args)?,
         Command::Act(args) => {
-            let result = session::semantic_action_in(
+            let query = args.query.into_query()?;
+            let result = session::conditions::action_query_in(
                 &args.name,
                 args.window,
                 args.pane,
                 args.action,
-                &args.control,
+                &query,
                 args.element,
                 Duration::from_millis(args.deadline_ms),
             )?;
@@ -2424,7 +2491,7 @@ mod tests {
             assert_eq!(limit, 30_000);
             assert_eq!(condition.name, "app");
             assert_eq!(condition.state, session::conditions::SemanticState::Enabled);
-            assert_eq!(condition.control, "submit");
+            assert_eq!(condition.query.control.as_deref(), Some("submit"));
             assert_eq!(condition.element, Some(42));
             assert_eq!(condition.window.as_deref(), Some("editor"));
             assert!(condition.pane.is_none());
@@ -2449,6 +2516,87 @@ mod tests {
                 ])
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn semantic_commands_accept_discovery_and_scoped_json() {
+        for (command, operation) in [
+            ("act", "activate"),
+            ("wait-semantic", "enabled"),
+            ("assert-semantic", "focused"),
+        ] {
+            for flags in [
+                vec![
+                    "--role",
+                    "button",
+                    "--label",
+                    "Save Changes",
+                    "--within",
+                    "profile",
+                ],
+                vec!["--role", "button"],
+                vec!["--label", "Save Changes"],
+                vec![
+                    "--selector",
+                    r#"{"role":"button","within":[{"role":"dialog","name":"Profile"}]}"#,
+                ],
+            ] {
+                let mut argv = vec!["terma", command, "app", operation];
+                argv.extend(flags);
+                let cli = Cli::try_parse_from(argv).unwrap();
+                let query = match cli.command {
+                    Command::Act(args) => args.query,
+                    Command::WaitSemantic(args) => args.condition.query,
+                    Command::AssertSemantic(args) => args.condition.query,
+                    _ => panic!("expected semantic command"),
+                };
+                query.into_query().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_commands_reject_mixed_or_incomplete_queries() {
+        for (command, operation) in [
+            ("act", "activate"),
+            ("wait-semantic", "enabled"),
+            ("assert-semantic", "focused"),
+        ] {
+            for flags in [
+                vec![],
+                vec!["submit", "--role", "button"],
+                vec!["submit", "--label", "Save"],
+                vec!["submit", "--within", "profile"],
+                vec!["--within", "profile"],
+                vec!["submit", "--selector", r#"{"role":"button"}"#],
+                vec!["--selector", r#"{"role":"button"}"#, "--label", "Save"],
+                vec!["--selector", r#"{"role":"button"}"#, "--within", "profile"],
+                vec!["--selector", r#"{"role":"button","unknown":true}"#],
+            ] {
+                let mut argv = vec!["terma", command, "app", operation];
+                argv.extend(flags);
+                assert!(Cli::try_parse_from(argv).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_queries_reject_invalid_text_and_empty_selector_criteria() {
+        let oversized = "é".repeat(129);
+        for flags in [
+            vec!["--role", ""],
+            vec!["--label", oversized.as_str()],
+            vec!["--role", "button", "--within", ""],
+            vec!["--selector", r#"{"within":[{"control":"profile"}]}"#],
+            vec!["--selector", r#"{"name":""}"#],
+        ] {
+            let mut argv = vec!["terma", "act", "app", "activate"];
+            argv.extend(flags);
+            let Command::Act(args) = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("expected semantic action");
+            };
+            assert!(args.query.into_query().is_err());
         }
     }
 

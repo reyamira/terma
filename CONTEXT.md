@@ -127,8 +127,13 @@ operations on `session.mouse`. Set `recordPointer` with a driver recording path 
 
 Driver protocol version 1 adds strict `semanticAction`, `assertSemantic`, and `waitSemantic` parameters.
 The TypeScript client exposes asynchronous `session.semantic.focus`, `activate`, `assert`, and `waitFor`, with launch `host: "opentui"`.
-`session.locator(id)` binds an exact ID, not a cached element. Its `click()` dispatches one semantic activation, not a mouse gesture.
-Actions return `{action, control, element}`; conditions return `{control, state, pane: 0, element?}`, omitting `element` only for `absent`.
+`session.locator(id)` binds an exact ID, not a cached element.
+`session.getByRole(role, {name?}?)` and `session.getByLabel(name)` create role/name locators.
+Both methods chain from any `SemanticLocator`, including an ID locator used as a scope.
+Every operation resolves fresh state; `click()` dispatches one semantic activation, not a mouse gesture.
+Actions return `{action, control, element}` with the resolved ID.
+Present conditions return `{control, state, pane: 0, element}`.
+ID absence retains `control`; selector absence returns only `{state: "absent", pane: 0}`.
 Pending event-driven waits permit overlapping requests and actions; responses correlate by ID and can arrive out of order.
 Stopping a session rejects its pending waits; driver shutdown rejects all pending waits.
 Malformed request shapes use `INVALID_REQUEST`; genuine immediate assertion mismatches use `SEMANTIC_MISMATCH`; other operation failures use `REQUEST_FAILED`.
@@ -193,33 +198,68 @@ A cooperating application advertises `semantic.snapshot` and optionally `semanti
 Without a provider, snapshot reads return an empty snapshot.
 Semantic state complements, but does not replace, visible terminal evidence from `show`.
 The OpenTUI adapter derives snapshots and semantic changes from a live renderer.
+Explicit `provideTerma(renderer, {application, semantics: {profile: {role: "dialog", name: "Profile"}}})` metadata sets roles and accessible names.
+`semanticSnapshot(renderer, {semantics})` supports the same metadata.
+Visible metadata-tagged containers appear even when they are not interactive.
+Snapshot v1 adds optional `parent`, the nearest semantic ancestor's ID; roots omit it.
 After hello/ready, Terma enables `semantic.watch` only while semantic listeners exist and restores it after provider reconnect.
 The provider establishes its baseline and sends `baseline` when observation starts, not at application startup.
 It then sends changes only when semantic state changes and stops observation when the last listener leaves.
 
+### Semantic Selector
+
+Actions, waits, and assertions accept exactly one of `control: string` or
+`selector: {role?: string, name?: string, within?: Array<{role?: string, name?: string, control?: string}>}`.
+The selector requires role or name; both fields mean AND.
+Each scope requires role or name, or `control` alone.
+Role matches node `role`; accessible name matches node `label`, including its fallback.
+Matching is exact and case-sensitive. IDs, roles, and names each contain 1–256 UTF-8 bytes.
+The strict wire shapes reject unknown fields.
+
+`within` permits at most eight scopes, outermost first.
+Each scope must uniquely resolve before searching its strict descendants.
+The target must be a strict descendant of the final scope.
+Omitted or empty scopes search all nodes; a missing scope means no matching descendant.
+Ambiguous scopes or multiple targets always fail before state or element filtering, including `absent` and negated assertions.
+Errors do not expose actual labels or arbitrary provider output.
+
+CLI accepts positional `NAME ACTION` or `NAME STATE`, then an ID or target flags.
+Use `--role ROLE [--label NAME]`, `--label NAME`, or `--selector JSON`.
+`--within ID` scopes role/label shorthand to an exact ancestor.
+Do not combine JSON selectors with positional IDs or shorthand flags.
+MCP and driver methods retain their names and accept a direct selector object.
+
 ### Semantic Action
 
 `terma act NAME focus ID` and `terma act NAME activate ID` target an exact live semantic node.
+For discovery, use `terma act app activate --role button --label "Save Changes" --within profile`.
 Only opted-in applications expose actions. OpenTUI focus targets focusable controls; activation requires an explicit handler for that ID.
 `--element` guards against a replacement with the same ID. Use the same pane or window for discovery and action.
 The target defaults to the active pane. Application focus does not change workspace selection.
 
 MCP `get_semantic_snapshot {name, window?, pane?, deadlineMs?}` returns `{snapshot}`.
-`semantic_action {name, action, control, element?, window?, pane?, deadlineMs?}` returns `{action, control, element}`.
+`semantic_action {name, action, control?, selector?, element?, window?, pane?, deadlineMs?}` returns `{action, control, element}`.
+Exactly one of `control` and `selector` is required.
 The action deadline is 1000 ms by default, with a 30000 ms maximum.
 No action falls back to a key or click. After a timeout or disconnect, verify state before another attempt.
+Selector actions resolve a fresh provider snapshot, then dispatch once with the exact ID and element in the same bound pane.
+An explicit element guard must also match.
+This guards identity, not atomic name or role equality if the same element changes after discovery.
+Actions never retry or replay.
+Named-session selector actions require daemon v16; selector waits and assertions reuse v15 snapshot support.
 
 ### Semantic Condition
 
-A read-only check of an exact control ID in a named session or workspace.
+A read-only check of an exact control ID or role/name selector in a named session or workspace.
 CLI `wait-semantic NAME STATE ID` waits; `assert-semantic NAME STATE ID` checks once.
 For example, use `terma wait-semantic app enabled submit` or `terma assert-semantic app focused editor`.
+For named discovery, use `terma wait-semantic app enabled --role button --label "Save Changes" --within profile`.
 Neither sends input, invokes an action, or changes workspace selection.
 Existing text waits and public event fields stay unchanged.
 
 States are `available`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
 `available` includes disabled controls. All states except `absent` require the control to exist.
-`absent` requires a real provider snapshot without that ID; the unavailable-provider empty fallback cannot establish absence.
+`absent` requires a real provider snapshot without a match; the unavailable-provider empty fallback cannot establish absence.
 Control IDs contain 1–256 UTF-8 bytes.
 An optional nonnegative JavaScript safe integer `element` rejects replacement nodes and cannot accompany `absent`.
 
@@ -236,9 +276,11 @@ The wait timeout defaults to 5000 ms; the assertion read deadline defaults to 10
 Both accept 1–30000 ms and cover all operation phases.
 A false assertion, timeout, provider error, target loss, or subscription loss fails.
 Errors contain no labels or snapshot contents.
-Success contains `{control, state, pane, element?}`; `absent` omits `element`.
+Present success contains `{control, state, pane, element}` with the resolved ID.
+ID absence returns `{control, state: "absent", pane}`; selector absence returns only `{state: "absent", pane}`.
 
-MCP exposes `wait_semantic {name, state, control, element?, pane?, window?, timeoutMs?}` and
-`assert_semantic {name, state, control, element?, pane?, window?, deadlineMs?}`.
+MCP exposes `wait_semantic {name, state, control?, selector?, element?, pane?, window?, timeoutMs?}` and
+`assert_semantic {name, state, control?, selector?, element?, pane?, window?, deadlineMs?}`.
+Exactly one of `control` and `selector` is required.
 Rust exposes asynchronous `session::conditions::wait_semantic_in` and synchronous `assert_semantic_in`.
 See [the Rust API](docs/rust-library.md#semantic-conditions) for arguments and result types.

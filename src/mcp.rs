@@ -144,12 +144,18 @@ fn semantic_deadline_ms() -> u64 {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
 struct SemanticActionRequest {
     #[serde(flatten)]
     target: SemanticTarget,
     action: session::SemanticAction,
-    /// Exact node ID from get_semantic_snapshot, not a label.
-    control: String,
+    /// Exact node ID from get_semantic_snapshot. Supply exactly one of control or selector.
+    #[serde(default, deserialize_with = "present_semantic_field")]
+    #[schemars(length(min = 1, max = 256))]
+    control: Option<String>,
+    /// Exact case-sensitive role/name query with optional outermost-first descendant scopes.
+    #[serde(default, deserialize_with = "present_semantic_field")]
+    selector: Option<session::conditions::SemanticSelector>,
     /// Supply the snapshot's numeric element to reject a replacement with the same ID.
     element: Option<u64>,
 }
@@ -160,9 +166,13 @@ struct SemanticCondition {
     name: String,
     /// Required control state. Present includes disabled controls; absent requires a real provider snapshot.
     state: session::conditions::SemanticState,
-    /// Exact control ID from get_semantic_snapshot, not a label (1 to 256 UTF-8 bytes).
+    /// Exact control ID (1 to 256 UTF-8 bytes). Supply exactly one of control or selector.
+    #[serde(default, deserialize_with = "present_semantic_field")]
     #[schemars(length(min = 1, max = 256))]
-    control: String,
+    control: Option<String>,
+    /// Exact case-sensitive role/name query with optional outermost-first descendant scopes.
+    #[serde(default, deserialize_with = "present_semantic_field")]
+    selector: Option<session::conditions::SemanticSelector>,
     /// Snapshot element guard to reject replacements. Cannot be used with absent.
     #[schemars(range(min = 0, max = 9_007_199_254_740_991_u64))]
     element: Option<u64>,
@@ -174,6 +184,7 @@ struct SemanticCondition {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
 struct WaitSemanticRequest {
     #[serde(flatten)]
     condition: SemanticCondition,
@@ -185,6 +196,7 @@ struct WaitSemanticRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
 struct AssertSemanticRequest {
     #[serde(flatten)]
     condition: SemanticCondition,
@@ -192,6 +204,32 @@ struct AssertSemanticRequest {
     #[serde(default = "semantic_deadline_ms")]
     #[schemars(range(min = 1, max = 30_000))]
     deadline_ms: u64,
+}
+
+fn present_semantic_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn semantic_query_schema(schema: &mut schemars::Schema) {
+    schema.insert(
+        "oneOf".into(),
+        serde_json::json!([
+            {
+                "required": ["control"],
+                "properties": {"control": {"type": "string"}},
+                "not": {"required": ["selector"]}
+            },
+            {
+                "required": ["selector"],
+                "properties": {"selector": {"type": "object"}},
+                "not": {"required": ["control"]}
+            }
+        ]),
+    );
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -968,7 +1006,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Focus or activate an exact control ID with application support. Use get_semantic_snapshot first. Activation can have side effects. Check state after a timeout or disconnect instead of retrying blindly."
+        description = "Focus or activate one control by exact ID or a selector with exact role/name and optional within scopes. Supply exactly one of control or selector. Ambiguity fails before element checks. Activation can have side effects. Check state after a timeout or disconnect instead of retrying blindly."
     )]
     async fn semantic_action(
         &self,
@@ -976,12 +1014,15 @@ impl Terma {
     ) -> Result<Json<session::SemanticActionResult>, String> {
         blocking(move || {
             let target = request.target;
-            session::semantic_action_in(
+            let query =
+                session::conditions::SemanticQuery::from_parts(request.control, request.selector)
+                    .map_err(format_error)?;
+            session::conditions::action_query_in(
                 &target.name,
                 target.window,
                 target.pane,
                 request.action,
-                &request.control,
+                &query,
                 request.element,
                 Duration::from_millis(target.deadline_ms),
             )
@@ -992,23 +1033,26 @@ impl Terma {
     }
 
     #[tool(
-        description = "Wait for an exact control ID to be present, absent, enabled, disabled, focused or unfocused. Checks the initial state, pins the resolved pane, then listens for semantic changes without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
+        description = "Wait for a control state by exact ID or exact role/name selector. Supply exactly one of control or selector. Ambiguity fails before state/element checks. States: present, absent, enabled, disabled, focused, unfocused. Pins the pane and listens without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
     )]
     async fn wait_semantic(
         &self,
         Parameters(request): Parameters<WaitSemanticRequest>,
         context: Context,
-    ) -> Result<Json<session::conditions::SemanticMatch>, String> {
+    ) -> Result<Json<session::conditions::QueryMatch>, String> {
         let condition = request.condition;
+        let query =
+            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)
+                .map_err(format_error)?;
         tokio::select! {
             biased;
             _ = context.ct.cancelled() => Err("semantic wait cancelled or MCP client disconnected".into()),
-            result = session::conditions::wait_semantic_in(
+            result = session::conditions::wait_query_in(
                 &condition.name,
                 condition.window,
                 condition.pane,
                 condition.state,
-                &condition.control,
+                &query,
                 condition.element,
                 Duration::from_millis(request.timeout_ms),
             ) => result.map(Json).map_err(format_error),
@@ -1016,20 +1060,25 @@ impl Terma {
     }
 
     #[tool(
-        description = "Check one fresh semantic snapshot for an exact control ID and state without subscribing. States: present, absent, enabled, disabled, focused, unfocused. Present includes disabled controls; the four attribute states require presence. Absent requires a real provider snapshot and cannot use element."
+        description = "Check one fresh semantic snapshot by exact control ID or exact role/name selector. Supply exactly one of control or selector. Ambiguity fails before state/element checks. States: present, absent, enabled, disabled, focused, unfocused. Attribute states require presence. Absent requires a real provider snapshot and cannot use element. Selector absence omits control and element."
     )]
     async fn assert_semantic(
         &self,
         Parameters(request): Parameters<AssertSemanticRequest>,
-    ) -> Result<Json<session::conditions::SemanticMatch>, String> {
+    ) -> Result<Json<session::conditions::QueryMatch>, String> {
         blocking(move || {
             let condition = request.condition;
-            session::conditions::assert_semantic_in(
+            let query = session::conditions::SemanticQuery::from_parts(
+                condition.control,
+                condition.selector,
+            )
+            .map_err(format_error)?;
+            session::conditions::assert_query_in(
                 &condition.name,
                 condition.window,
                 condition.pane,
                 condition.state,
-                &condition.control,
+                &query,
                 condition.element,
                 Duration::from_millis(request.deadline_ms),
             )
@@ -1469,6 +1518,115 @@ mod tests {
             });
             value[field] = 7.into();
             assert!(serde_json::from_value::<AssertSemanticRequest>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn publishes_exclusive_semantic_query_schemas() {
+        let tools = Terma::tool_router().list_all();
+        for name in ["semantic_action", "wait_semantic", "assert_semantic"] {
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name.as_ref() == name)
+                .unwrap();
+            let schema = serde_json::to_value(&tool.input_schema).unwrap();
+            let alternatives = schema["oneOf"].as_array().unwrap();
+            for (field, other, kind) in [
+                ("control", "selector", "string"),
+                ("selector", "control", "object"),
+            ] {
+                let alternative = alternatives
+                    .iter()
+                    .find(|branch| branch["required"] == serde_json::json!([field]))
+                    .unwrap();
+                assert_eq!(alternative["properties"][field]["type"], kind);
+                assert_eq!(alternative["not"]["required"], serde_json::json!([other]));
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_requests_accept_direct_selectors_and_reject_null_queries() {
+        let action: SemanticActionRequest = serde_json::from_value(serde_json::json!({
+            "name": "app",
+            "action": "activate",
+            "selector": {
+                "role": "button", "name": "Save Changes",
+                "within": [{"role": "dialog", "name": "Profile"}]
+            }
+        }))
+        .unwrap();
+        session::conditions::SemanticQuery::from_parts(action.control, action.selector).unwrap();
+        for waiting in [false, true] {
+            let value = serde_json::json!({
+                "name": "app", "state": "enabled", "selector": {"name": "Save Changes"}
+            });
+            let condition = if waiting {
+                serde_json::from_value::<WaitSemanticRequest>(value)
+                    .unwrap()
+                    .condition
+            } else {
+                serde_json::from_value::<AssertSemanticRequest>(value)
+                    .unwrap()
+                    .condition
+            };
+            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)
+                .unwrap();
+        }
+
+        for field in ["control", "selector"] {
+            let mut value = serde_json::json!({"name": "app", "action": "activate"});
+            value[field] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<SemanticActionRequest>(value).is_err());
+            for waiting in [false, true] {
+                let mut value = serde_json::json!({"name": "app", "state": "enabled"});
+                value[field] = serde_json::Value::Null;
+                if waiting {
+                    assert!(serde_json::from_value::<WaitSemanticRequest>(value).is_err());
+                } else {
+                    assert!(serde_json::from_value::<AssertSemanticRequest>(value).is_err());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn semantic_handlers_reject_mixed_or_missing_queries_before_transport() {
+        for query in [
+            serde_json::json!({}),
+            serde_json::json!({"control": "submit", "selector": {"role": "button"}}),
+        ] {
+            let mut value = serde_json::json!({"name": "unused-session", "action": "activate"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(query.as_object().unwrap().clone());
+            let request = serde_json::from_value(value).unwrap();
+            let error = Terma::default()
+                .semantic_action(Parameters(request))
+                .await
+                .err()
+                .expect("invalid action target");
+            assert!(
+                error.contains("control") && error.contains("selector"),
+                "{error}"
+            );
+
+            let mut value = serde_json::json!({"name": "unused-session", "state": "enabled"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(query.as_object().unwrap().clone());
+            let request = serde_json::from_value(value).unwrap();
+            let error = Terma::default()
+                .assert_semantic(Parameters(request))
+                .await
+                .err()
+                .expect("invalid assertion target");
+            assert!(
+                error.contains("control") && error.contains("selector"),
+                "{error}"
+            );
         }
     }
 

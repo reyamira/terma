@@ -1,4 +1,4 @@
-//! Read-only conditions for a single semantic control in a named session or workspace.
+//! Resolve controls and check their current state without polling the terminal.
 
 use std::fmt;
 use std::sync::Arc;
@@ -10,10 +10,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::events::{self, EventKind, Subscription};
-use super::{MAX_SEMANTIC_ELEMENT, semantic_probe_in, validate_semantic_identity};
+use super::{
+    MAX_SEMANTIC_ELEMENT, SemanticAction, SemanticActionResult, Session, semantic_probe_in,
+    validate_semantic_identity,
+};
 
 mod embedded;
+mod selector;
 pub(crate) use embedded::{EmbeddedWaits, SemanticMismatch, assert_embedded};
+use selector::Node;
+pub use selector::{SemanticQuery, SemanticScope, SemanticSelector};
 
 /// A state of the current control, not the name of an event that may have happened earlier.
 #[derive(
@@ -42,16 +48,39 @@ pub struct SemanticMatch {
     pub element: Option<u64>,
 }
 
+/// Only a selector that matched `absent` lacks a resolved control ID.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QueryMatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<String>,
+    pub state: SemanticState,
+    pub pane: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<u64>,
+}
+
+impl QueryMatch {
+    fn identified(self) -> Result<SemanticMatch> {
+        Ok(SemanticMatch {
+            control: self.control.context("missing exact control ID")?,
+            state: self.state,
+            pane: self.pane,
+            element: self.element,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Condition<'a> {
-    control: &'a str,
+    query: &'a SemanticQuery,
     state: SemanticState,
     element: Option<u64>,
 }
 
 impl Condition<'_> {
     fn validate(self, timeout: Duration) -> Result<()> {
-        validate_semantic_identity(self.control, self.element)?;
+        self.query.validate()?;
+        super::validate_semantic_element(self.element)?;
         ensure!(
             self.state != SemanticState::Absent || self.element.is_none(),
             "absent cannot be combined with an element guard"
@@ -63,8 +92,8 @@ impl Condition<'_> {
         Ok(())
     }
 
-    fn check(self, pane: u32, observed: Observation) -> Result<Option<SemanticMatch>> {
-        let element = match observed {
+    fn check(self, pane: u32, reading: Reading<'_>) -> Result<Option<QueryMatch>> {
+        let element = match reading.observed {
             Observation::NoProvider => return Ok(None),
             Observation::Absent if self.state == SemanticState::Absent => None,
             Observation::Absent => return Ok(None),
@@ -76,8 +105,8 @@ impl Condition<'_> {
                 if let Some(expected) = self.element {
                     ensure!(
                         element == expected,
-                        "stale semantic control {:?}: expected element {expected}, observed {element}",
-                        self.control
+                        "stale semantic {}: expected element {expected}, observed {element}",
+                        self.query
                     );
                 }
                 let matches = match self.state {
@@ -94,8 +123,8 @@ impl Condition<'_> {
                 Some(element)
             }
         };
-        Ok(Some(SemanticMatch {
-            control: self.control.to_owned(),
+        Ok(Some(QueryMatch {
+            control: reading.control.map(str::to_owned),
             state: self.state,
             pane,
             element,
@@ -107,7 +136,7 @@ impl fmt::Display for Condition<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use clap::ValueEnum;
         let state = self.state.to_possible_value().unwrap();
-        write!(f, "control {:?} to be {}", self.control, state.get_name())
+        write!(f, "{} to be {}", self.query, state.get_name())
     }
 }
 
@@ -141,48 +170,56 @@ impl fmt::Display for Observation {
     }
 }
 
-// Borrow only the fields used for matching. Never include labels, snapshot data or
-// deserializer diagnostics containing arbitrary provider output in a mismatch.
-fn observe(snapshot: Option<&Value>, control: &str) -> Result<Observation> {
-    #[derive(Deserialize)]
-    struct Node<'a> {
-        id: &'a str,
-        element: u64,
-        disabled: bool,
-        focused: bool,
-    }
-    let Some(snapshot) = snapshot else {
-        return Ok(Observation::NoProvider);
-    };
+#[derive(Clone, Copy, Debug)]
+struct Reading<'a> {
+    control: Option<&'a str>,
+    observed: Observation,
+}
+
+fn nodes(snapshot: &Value) -> Result<&[Value]> {
     ensure!(
         snapshot["format"] == "terma-semantic-snapshot-v1",
         "semantic conditions require terma-semantic-snapshot-v1"
     );
-    let nodes = snapshot["nodes"]
+    snapshot["nodes"]
         .as_array()
-        .context("semantic snapshot is missing its nodes array")?;
-    let mut observed = Observation::Absent;
-    for value in nodes {
-        let node = Node::deserialize(value)
-            .ok()
-            .context("invalid semantic node: expected id, element, disabled and focused")?;
-        ensure!(
-            !node.id.is_empty() && node.element <= MAX_SEMANTIC_ELEMENT,
-            "invalid semantic node identity"
-        );
-        if node.id == control {
-            ensure!(
-                matches!(observed, Observation::Absent),
-                "ambiguous semantic control {control:?}: duplicate ID"
-            );
-            observed = Observation::Present {
-                element: node.element,
-                disabled: node.disabled,
-                focused: node.focused,
-            };
+        .map(Vec::as_slice)
+        .context("semantic snapshot is missing its nodes array")
+}
+
+fn observe<'a>(snapshot: Option<&'a Value>, query: &'a SemanticQuery) -> Result<Reading<'a>> {
+    let Some(snapshot) = snapshot else {
+        return Ok(Reading {
+            control: None,
+            observed: Observation::NoProvider,
+        });
+    };
+    let values = nodes(snapshot)?;
+    let (control, matched) = match query {
+        SemanticQuery::Control(id) => {
+            // Exact IDs need no ancestry index or role metadata.
+            let mut matched = None;
+            for value in values {
+                let node = Node::parse(value)?;
+                if node.id == id {
+                    ensure!(
+                        matched.is_none(),
+                        "ambiguous semantic control {id:?}: duplicate ID"
+                    );
+                    matched = Some(node);
+                }
+            }
+            (Some(id.as_str()), matched)
         }
-    }
-    Ok(observed)
+        SemanticQuery::Selector(selector) => {
+            let matched = selector.resolve(values)?;
+            (matched.map(|node| node.id), matched)
+        }
+    };
+    Ok(Reading {
+        control,
+        observed: matched.map_or(Observation::Absent, Node::observation),
+    })
 }
 
 /// Check one snapshot without waiting for a transition. A missing provider is not an empty tree.
@@ -195,15 +232,30 @@ pub fn assert_semantic_in(
     element: Option<u64>,
     timeout: Duration,
 ) -> Result<SemanticMatch> {
+    let query = SemanticQuery::Control(control.to_owned());
+    assert_query_in(name, window, pane, state, &query, element, timeout)?.identified()
+}
+
+/// Resolve the target in one fresh snapshot. A missing provider cannot prove absence.
+pub fn assert_query_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    state: SemanticState,
+    query: &SemanticQuery,
+    element: Option<u64>,
+    timeout: Duration,
+) -> Result<QueryMatch> {
     let condition = Condition {
-        control,
+        query,
         state,
         element,
     };
     condition.validate(timeout)?;
     let probe = semantic_probe_in(name, window, pane, timeout)?;
-    let observed = observe(probe.snapshot.as_ref(), control)?;
-    condition.check(probe.pane, observed)?.with_context(|| {
+    let reading = observe(probe.snapshot.as_ref(), query)?;
+    let observed = reading.observed;
+    condition.check(probe.pane, reading)?.with_context(|| {
         format!(
             "semantic assertion failed in pane {}: expected {condition}; observed {observed}",
             probe.pane
@@ -216,15 +268,31 @@ pub fn assert_semantic_in(
 /// Dropping the future drops its event subscription.
 pub async fn wait_semantic_in(
     name: &str,
-    mut window: Option<String>,
-    mut pane: Option<u32>,
+    window: Option<String>,
+    pane: Option<u32>,
     state: SemanticState,
     control: &str,
     element: Option<u64>,
     timeout: Duration,
 ) -> Result<SemanticMatch> {
+    let query = SemanticQuery::Control(control.to_owned());
+    wait_query_in(name, window, pane, state, &query, element, timeout)
+        .await?
+        .identified()
+}
+
+/// Re-resolve the query on each semantic wakeup, bound to the original pane.
+pub async fn wait_query_in(
+    name: &str,
+    mut window: Option<String>,
+    mut pane: Option<u32>,
+    state: SemanticState,
+    query: &SemanticQuery,
+    element: Option<u64>,
+    timeout: Duration,
+) -> Result<QueryMatch> {
     let condition = Condition {
-        control,
+        query,
         state,
         element,
     };
@@ -247,9 +315,10 @@ pub async fn wait_semantic_in(
             })
             .await
             .context("semantic observation worker failed")??;
-            let observed = observe(probe.snapshot.as_ref(), control)?;
+            let reading = observe(probe.snapshot.as_ref(), query)?;
+            let observed = reading.observed;
             last = Some(observed);
-            if let Some(matched) = condition.check(probe.pane, observed)? {
+            if let Some(matched) = condition.check(probe.pane, reading)? {
                 return Ok(matched);
             }
             ensure!(
@@ -284,6 +353,51 @@ pub async fn wait_semantic_in(
     }
 }
 
+/// Select and act in the target daemon, without a second lookup of the active pane.
+pub fn action_query_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    action: SemanticAction,
+    query: &SemanticQuery,
+    element: Option<u64>,
+    timeout: Duration,
+) -> Result<SemanticActionResult> {
+    match query {
+        SemanticQuery::Control(id) => {
+            super::semantic_action_in(name, window, pane, action, id, element, timeout)
+        }
+        SemanticQuery::Selector(selector) => super::semantic_selector_action_in(
+            name, window, pane, action, selector, element, timeout,
+        ),
+    }
+}
+
+pub(crate) fn act_on_selector(
+    session: &mut Session,
+    action: SemanticAction,
+    selector: &SemanticSelector,
+    element: Option<u64>,
+    timeout: Duration,
+) -> Result<SemanticActionResult> {
+    super::validate_semantic_selector_action(selector, element, timeout)?;
+    session.with_action_host(|host, pump| {
+        host.selector_action(action, timeout, pump, |snapshot| {
+            let node = selector
+                .resolve(nodes(snapshot)?)?
+                .context("no control matches the semantic selector")?;
+            if let Some(expected) = element {
+                ensure!(
+                    expected == node.element,
+                    "stale semantic control: expected element {expected}, observed {}",
+                    node.element
+                );
+            }
+            Ok((node.id, node.element))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,14 +409,16 @@ mod tests {
 
     #[test]
     fn only_a_provider_can_confirm_absence_and_missing_is_not_unfocused() {
+        let query = SemanticQuery::Control("search".into());
         let absent = Condition {
-            control: "search",
+            query: &query,
             state: SemanticState::Absent,
             element: None,
         };
-        let unavailable = observe(None, "search").unwrap();
+        let unavailable = observe(None, &query).unwrap();
         assert!(absent.check(1, unavailable).unwrap().is_none());
-        let empty = observe(Some(&snapshot(json!([]))), "search").unwrap();
+        let tree = snapshot(json!([]));
+        let empty = observe(Some(&tree), &query).unwrap();
         let receipt = absent.check(1, empty).unwrap().unwrap();
         assert_eq!(
             serde_json::to_value(receipt).unwrap(),
@@ -320,8 +436,9 @@ mod tests {
 
     #[test]
     fn a_replacement_fails_the_guard_even_when_its_state_matches() {
+        let query = SemanticQuery::Control("submit".into());
         let condition = Condition {
-            control: "submit",
+            query: &query,
             state: SemanticState::Enabled,
             element: Some(12),
         };
@@ -329,7 +446,7 @@ mod tests {
             {"id":"Submit","element":12,"focused":true,"disabled":false},
             {"id":"submit","element":13,"focused":false,"disabled":false}
         ]));
-        let state = observe(Some(&tree), condition.control).unwrap();
+        let state = observe(Some(&tree), &query).unwrap();
         assert!(
             condition
                 .check(0, state)
@@ -355,8 +472,80 @@ mod tests {
             snapshot(json!([{"id":"save","element":3,"focused":"PRIVATE","disabled":false}])),
             snapshot(json!([{"element":4,"focused":false,"disabled":false}])),
         ] {
-            let error = observe(Some(&value), "save").unwrap_err();
+            let error = observe(Some(&value), &SemanticQuery::Control("save".into())).unwrap_err();
             assert!(!format!("{error:#}").contains("PRIVATE"));
         }
+    }
+
+    #[test]
+    fn scope_is_unique_before_descendant_state_or_element_checks() {
+        let tree = snapshot(json!([
+            {"id":"first","parent":"dialog1","role":"button","label":"PRIVATE","element":3,"focused":true,"disabled":false},
+            {"id":"dialog1","role":"dialog","label":"Account","element":1,"focused":false,"disabled":false},
+            {"id":"dialog2","role":"dialog","label":"Settings","element":2,"focused":false,"disabled":false},
+            {"id":"second","parent":"dialog2","role":"button","label":"PRIVATE","element":4,"focused":false,"disabled":true}
+        ]));
+        for selector in [
+            json!({"name":"PRIVATE"}),
+            json!({"role":"button","within":[{"role":"dialog"}]}),
+        ] {
+            let query = SemanticQuery::Selector(serde_json::from_value(selector).unwrap());
+            let error = observe(Some(&tree), &query).unwrap_err().to_string();
+            assert!(error.contains("ambiguous"));
+            assert!(!error.contains("PRIVATE"));
+        }
+        let query = SemanticQuery::Selector(
+            serde_json::from_value(json!({
+                "role":"button","name":"PRIVATE","within":[{"role":"dialog","name":"Account"}]
+            }))
+            .unwrap(),
+        );
+        let reading = observe(Some(&tree), &query).unwrap();
+        assert_eq!(reading.control, Some("first"));
+        let condition = Condition {
+            query: &query,
+            state: SemanticState::Enabled,
+            element: Some(4),
+        };
+        assert!(
+            condition
+                .check(1, reading)
+                .unwrap_err()
+                .to_string()
+                .contains("stale")
+        );
+    }
+
+    #[test]
+    fn malformed_hierarchies_cannot_prove_absence() {
+        let query = SemanticQuery::Selector(SemanticSelector {
+            role: Some("textbox".into()),
+            ..Default::default()
+        });
+        for parent in ["missing", "root"] {
+            let tree = snapshot(json!([
+                {"id":"root","parent":parent,"role":"dialog","element":1,"focused":false,"disabled":false}
+            ]));
+            assert!(
+                observe(Some(&tree), &query)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("parent")
+            );
+        }
+        let empty = snapshot(json!([]));
+        let absence = Condition {
+            query: &query,
+            state: SemanticState::Absent,
+            element: None,
+        };
+        let result = absence
+            .check(7, observe(Some(&empty), &query).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({"pane":7,"state":"absent"})
+        );
     }
 }

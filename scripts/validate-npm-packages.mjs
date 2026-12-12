@@ -16,7 +16,9 @@ try {
   const installableClient = await clientWithLocalNative(temp, clientTarball, nativeTarball)
   await validateBunConsumer(join(temp, "bun-consumer"), installableClient)
   const current = archiveManifest(clientTarball).devDependencies
-  await validateNodeConsumer(join(temp, "node-consumer"), installableClient, current)
+  await validateNodeConsumer(join(temp, "vitest-5-consumer"), installableClient, {
+    ...current, vitest: "^5.1.2",
+  })
   await validateNodeConsumer(join(temp, "vitest-3-consumer"), installableClient, {
     "@types/node": "^24.0.0",
     typescript: "^5.9.0",
@@ -129,9 +131,53 @@ async function validateNodeConsumer(directory, client, tools) {
     },
   }, null, 2))
   await writeFile(join(directory, "client.test.ts"), `import { describe, expect, test } from "vitest"
-import { Terma } from "@terma/test"
+import { Terma, type Session, type SemanticMatch, type SemanticSelector } from "@terma/test"
 import { extendTermaMatchers } from "@terma/test/vitest"
 extendTermaMatchers(expect)
+
+// Compile these signatures against both supported Vitest declaration shapes.
+async function typedDiscovery(session: Session) {
+  const byRole = session.getByRole("button", { name: "Save Changes" })
+  const byLabel = session.getByLabel("Save Changes")
+  const scoped = session.getByRole("dialog", { name: "Profile" }).getByLabel("Save Changes")
+  const idScoped = session.locator("profile").getByRole("button", { name: "Save Changes" })
+  const present = await scoped.waitFor("enabled")
+  const resolvedId: string = present.control
+  const resolvedElement: number = present.element
+  await scoped.focus(present)
+  await scoped.click({ element: resolvedElement, deadlineMs: 100 })
+  await expect(byRole).toHaveSemanticState("enabled", present)
+  await expect(byLabel).not.toHaveSemanticState("focused")
+  await expect(idScoped).toHaveSemanticState("unfocused", { deadlineMs: 100 })
+  await expect(session).toHaveSemanticState({ role: "button", name: "Save Changes" }, "available")
+  await expect(session.semantic).not.toHaveSemanticState("save", "disabled")
+  const selectorAbsent: SemanticMatch<"absent", SemanticSelector> = await byRole.assert("absent")
+  const noControl: undefined = selectorAbsent.control
+  const noElement: undefined = selectorAbsent.element
+  // @ts-expect-error An absent selector has no resolved control ID.
+  const unresolvedId: string = selectorAbsent.control
+  // @ts-expect-error An absent selector has no resolved element.
+  const unresolvedElement: number = selectorAbsent.element
+  const idAbsent: SemanticMatch<"absent"> = await session.locator("save").assert("absent")
+  const retainedId: string = idAbsent.control
+  const directId = await session.semantic.assert<"absent">("save", "absent")
+  const directIdString: string = directId.control
+  const directSelector = await session.semantic.waitFor({ name: "Missing" }, "absent")
+  const directNoControl: undefined = directSelector.control
+  // @ts-expect-error Selectors require a role or a name.
+  const emptySelector: SemanticSelector = {}
+  // @ts-expect-error A scope uses a control ID or role/name, never both.
+  const invalidScope: SemanticSelector = { name: "Save Changes", within: [{ control: "profile", role: "dialog" }] }
+  // @ts-expect-error The role argument is required even when a name is available.
+  session.getByRole()
+  // @ts-expect-error Unknown semantic states are not accepted by the matcher.
+  await expect(byRole).toHaveSemanticState("selected")
+  void [
+    resolvedId, noControl, noElement, unresolvedId, unresolvedElement, retainedId,
+    directIdString, directNoControl, emptySelector, invalidScope,
+  ]
+}
+
 describe("published package", () => {
   test("resolves native binary and matchers", async () => {
     await using client = await Terma.make()
@@ -141,6 +187,9 @@ describe("published package", () => {
     for (const check of [
       () => expect(session).not.toHaveSemanticState("save", "available"),
       () => expect(session.locator("save")).not.toHaveSemanticState("available", { deadlineMs: 500 }),
+      () => expect(session.getByRole("button", { name: "Save Changes" })).not.toHaveSemanticState("enabled", { deadlineMs: 100 }),
+      () => expect(session.locator("profile").getByLabel("Save Changes")).not.toHaveSemanticState("available", { deadlineMs: 100 }),
+      () => expect(session.semantic).not.toHaveSemanticState({ name: "Missing" }, "absent", { deadlineMs: 100 }),
     ]) {
       await check().then(
         () => { throw new Error("negation hid an unavailable semantic host") },

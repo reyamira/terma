@@ -148,9 +148,40 @@ Timeouts, provider errors, target loss, and subscription loss return errors with
 
 CLI examples are `terma wait-semantic app enabled submit` and `terma assert-semantic app focused editor`.
 The CLI defaults are 5000 ms (`--timeout`) and 1000 ms (`--deadline-ms`), respectively.
-MCP exposes `wait_semantic {name, state, control, element?, pane?, window?, timeoutMs?}` and
-`assert_semantic {name, state, control, element?, pane?, window?, deadlineMs?}` with the same defaults and match fields.
+MCP exposes `wait_semantic` and `assert_semantic` with `control` or `selector` and the same defaults.
 Existing text waits and the public event schema stay unchanged.
+
+## Semantic discovery
+
+Use `SemanticQuery::Control(id)` for a known ID or `SemanticQuery::Selector` to search the current snapshot.
+Selectors compare `role` and `name` exactly against the node's `role` and `label`.
+Each scope must identify one ancestor before the next search can start.
+Ambiguity is an error, even if only one candidate is enabled or matches an element guard.
+
+```rust
+use std::time::Duration;
+use terma::session::SemanticAction;
+use terma::session::conditions::{
+    SemanticQuery, SemanticScope, SemanticSelector, SemanticState, action_query_in, wait_query_in,
+};
+
+let save = SemanticQuery::Selector(SemanticSelector {
+    role: Some("button".into()),
+    name: Some("Save Changes".into()),
+    within: vec![SemanticScope { control: Some("account".into()), ..Default::default() }],
+});
+let ready = wait_query_in(
+    "app", None, None, SemanticState::Enabled, &save, None, Duration::from_secs(5),
+).await?;
+action_query_in(
+    "app", None, Some(ready.pane), SemanticAction::Activate, &save, ready.element, Duration::from_secs(1),
+)?;
+```
+
+`assert_query_in` takes the same arguments as `wait_query_in` and checks once, synchronously.
+Both return `QueryMatch`. Only an absent selector match lacks a `control` ID.
+Selector actions require daemon protocol v16. The daemon resolves the selector and dispatches one ID-based action with the observed element guard.
+The guard protects against replacement, not a label change on the same element after resolution.
 
 ## Named Session Events
 

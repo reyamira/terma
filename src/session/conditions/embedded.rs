@@ -1,4 +1,4 @@
-use super::{Condition, Observation, SemanticMatch, SemanticState, observe};
+use super::{Condition, Observation, QueryMatch, SemanticQuery, SemanticState, observe};
 use crate::session::Session;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fmt;
@@ -18,13 +18,13 @@ impl std::error::Error for SemanticMismatch {}
 
 pub(crate) fn assert_embedded(
     session: &mut Session,
-    control: &str,
+    query: &SemanticQuery,
     state: SemanticState,
     element: Option<u64>,
     timeout: Duration,
-) -> Result<SemanticMatch> {
+) -> Result<QueryMatch> {
     let condition = Condition {
-        control,
+        query,
         state,
         element,
     };
@@ -35,11 +35,12 @@ pub(crate) fn assert_embedded(
         Instant::now() < deadline,
         "semantic assertion deadline expired"
     );
-    let observed = observe(probe.snapshot.as_ref(), control)?;
+    let reading = observe(probe.snapshot.as_ref(), query)?;
+    let observed = reading.observed;
     if let (Some(expected), Observation::Absent) = (element, observed) {
-        bail!("expected element {expected} for semantic control {control:?}; observed absent");
+        bail!("expected element {expected} for {query}; observed absent");
     }
-    if let Some(matched) = condition.check(0, observed)? {
+    if let Some(matched) = condition.check(0, reading)? {
         return Ok(matched);
     }
     let message =
@@ -50,10 +51,10 @@ pub(crate) fn assert_embedded(
     Err(SemanticMismatch(message).into())
 }
 
-type Reply = Box<dyn FnOnce(Result<SemanticMatch>) + Send>;
+type Reply = Box<dyn FnOnce(Result<QueryMatch>) + Send>;
 
 struct Pending {
-    control: String,
+    query: SemanticQuery,
     state: SemanticState,
     element: Option<u64>,
     deadline: Instant,
@@ -64,7 +65,7 @@ struct Pending {
 impl Pending {
     fn condition(&self) -> Condition<'_> {
         Condition {
-            control: &self.control,
+            query: &self.query,
             state: self.state,
             element: self.element,
         }
@@ -92,14 +93,14 @@ impl EmbeddedWaits {
     pub(crate) fn start(
         &mut self,
         session: &mut Session,
-        control: String,
+        query: SemanticQuery,
         state: SemanticState,
         element: Option<u64>,
         timeout: Duration,
-        reply: impl FnOnce(Result<SemanticMatch>) + Send + 'static,
+        reply: impl FnOnce(Result<QueryMatch>) + Send + 'static,
     ) {
         let condition = Condition {
-            control: &control,
+            query: &query,
             state,
             element,
         };
@@ -111,8 +112,9 @@ impl EmbeddedWaits {
                 Instant::now() < deadline,
                 "semantic observation deadline expired"
             );
-            let observed = observe(probe.snapshot.as_ref(), &control)?;
-            if let Some(matched) = condition.check(0, observed)? {
+            let reading = observe(probe.snapshot.as_ref(), &query)?;
+            let observed = reading.observed;
+            if let Some(matched) = condition.check(0, reading)? {
                 return Ok((Some(matched), observed));
             }
             ensure!(
@@ -133,7 +135,7 @@ impl EmbeddedWaits {
             Ok((None, observed)) => observed,
         };
         self.pending.push(Pending {
-            control,
+            query,
             state,
             element,
             deadline,
@@ -212,9 +214,10 @@ impl EmbeddedWaits {
                 if Instant::now() >= wait.deadline {
                     return Err(wait.timeout());
                 }
-                let observed = observe(probe.snapshot.as_ref(), &wait.control)?;
-                wait.last = observed;
-                let matched = wait.condition().check(0, observed)?;
+                let reading = observe(probe.snapshot.as_ref(), &wait.query)?;
+                wait.last = reading.observed;
+                let observed = wait.last;
+                let matched = wait.condition().check(0, reading)?;
                 if matched.is_none() {
                     ensure!(
                         probe.snapshot.is_none() || probe.events,

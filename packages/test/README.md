@@ -36,7 +36,8 @@ import { extendTermaMatchers } from "@terma/test/vitest"
 
 extendTermaMatchers(expect)
 await using session = await terminal.launch({ command: ["my-tui"], host: "opentui" })
-const submit = session.locator("submit")
+const submit = session.getByRole("dialog", { name: "Profile" })
+  .getByRole("button", { name: "Save Changes" })
 const { element } = await submit.waitFor("enabled")
 await submit.focus({ element })
 await expect(submit).toHaveSemanticState("focused", { element })
@@ -44,8 +45,25 @@ await submit.click({ element })
 ```
 
 The application must provide `semantic.snapshot` and opt in to `semantic.actions` for supported actions.
-`session.locator("submit")` returns the exported `SemanticLocator` synchronously.
-Every call resolves the exact ID afresh; the locator never caches an element handle.
+`session.locator("submit")` still selects an exact ID.
+`session.getByRole(role, { name? }?)` and `session.getByLabel(name)` select role or accessible name.
+All return the exported `SemanticLocator` synchronously and support the same methods and matcher.
+
+```ts
+const save = session.locator("profile").getByRole("button", { name: "Save Changes" })
+await session.getByLabel("Email").focus()
+await expect(save).toHaveSemanticState("enabled")
+await save.click()
+```
+
+Role and name match node `role` and `label` exactly and case-sensitively, including label fallbacks.
+Both fields must match when supplied.
+IDs, roles, and names each contain 1–256 UTF-8 bytes.
+Chain `getByRole` or `getByLabel` from any locator to search strict descendants of its uniquely resolved scope.
+At most eight scopes are allowed, outermost first.
+A missing scope means no matching descendant.
+Ambiguous scopes or multiple targets fail before state or element filtering, including `absent` and `.not`.
+Every operation resolves fresh state; locators never cache element handles or resolved IDs.
 
 | Locator method | Optional options |
 | --- | --- |
@@ -59,8 +77,13 @@ Locator methods preserve typed condition and action receipts and existing guard 
 An `element` guard rejects a replacement control with the same ID and cannot accompany `absent`.
 The example explicitly guards `click` with the receipt from `waitFor`.
 `click` dispatches one opted-in semantic `activate`; it never waits automatically, sends mouse input, or replays.
+Role/name actions use a fresh snapshot, then one exact ID action guarded by its element.
+The guard rejects replacements, but does not make name or role equality atomic after the snapshot.
 Conditions support `available`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
-`absent` requires a real provider snapshot and returns no `element`; an unavailable provider cannot prove absence.
+`absent` requires a real provider snapshot; an unavailable provider cannot prove absence.
+ID absence returns `{control, state: "absent", pane: 0}`.
+Role/name absence returns `{state: "absent", pane: 0}`, without `control` or `element`.
+All other successful matches include the resolved ID and element.
 `waitFor` uses semantic events, not screen polling, and permits overlapping actions.
 Its timeout defaults to 5000 ms; immediate `assert`, actions, and semantic matchers default to a 1000 ms deadline.
 Both limits accept 1–30000 ms.

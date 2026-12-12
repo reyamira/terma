@@ -555,6 +555,54 @@ mod implementation {
             {
                 bail!("application semantic action requires a connected provider");
             }
+            self.dispatch_action(
+                action,
+                control,
+                element,
+                deadline,
+                deadline_unix_ms,
+                pump_session,
+            )
+        }
+
+        pub(crate) fn selector_action(
+            &mut self,
+            action: crate::session::SemanticAction,
+            timeout: Duration,
+            mut pump_session: impl FnMut() -> Result<bool>,
+            resolve: impl FnOnce(&Value) -> Result<(&str, u64)>,
+        ) -> Result<crate::session::SemanticActionResult> {
+            let deadline = Instant::now() + timeout;
+            let deadline_unix_ms = super::deadline_unix_ms(timeout)?;
+            let (snapshot, _) = self.snapshot_probe(timeout, &mut pump_session)?;
+            let snapshot = snapshot.context("no connected semantic provider")?;
+            let (control, element) = resolve(&snapshot)?;
+            crate::session::validate_semantic_identity(control, Some(element))?;
+            if pump_session()? {
+                bail!("semantic action target has exited");
+            }
+            // Do not pump the host or wait for a provider here: either can accept
+            // a replacement that reuses the snapshot's control and element IDs.
+            // start_request checks EOF on the original socket before writing.
+            self.dispatch_action(
+                action,
+                control,
+                Some(element),
+                deadline,
+                deadline_unix_ms,
+                pump_session,
+            )
+        }
+
+        fn dispatch_action(
+            &mut self,
+            action: crate::session::SemanticAction,
+            control: &str,
+            element: Option<u64>,
+            deadline: Instant,
+            deadline_unix_ms: u64,
+            mut pump_session: impl FnMut() -> Result<bool>,
+        ) -> Result<crate::session::SemanticActionResult> {
             let operation = Operation::Action {
                 action,
                 control,
@@ -1605,6 +1653,66 @@ mod implementation {
                 BTreeMap::from([("submit".to_owned(), vec![SemanticChange::Focused])])
             );
             application.join().unwrap();
+        }
+
+        #[test]
+        fn a_replacement_provider_cannot_receive_an_action_from_an_old_snapshot() {
+            use crate::session::SemanticAction::Activate;
+
+            let mut host = Host::bind().unwrap();
+            let mut peer = capability_peer(&mut host, &["semantic.snapshot", "semantic.actions"]);
+            let path = host.path().unwrap().to_owned();
+            let application = thread::spawn(move || {
+                let request = read_provider_message(&mut peer);
+                assert_eq!(request["type"], "semantic.snapshot");
+                write_json_line(
+                    peer.get_mut(),
+                    &serde_json::json!({
+                        "type":"result", "id":request["id"], "value":{"id":"save","element":12}
+                    }),
+                )
+                .unwrap();
+                peer
+            });
+            let mut replacement = UnixStream::connect(path).unwrap();
+            write_json_line(
+                &mut replacement,
+                &serde_json::json!({
+                    "type":"hello","protocolVersion":1,"application":{"name":"replacement"},
+                    "capabilities":["semantic.snapshot","semantic.actions"]
+                }),
+            )
+            .unwrap();
+
+            let error = host
+                .selector_action(
+                    Activate,
+                    Duration::from_secs(1),
+                    || Ok(false),
+                    |snapshot| {
+                        // Force a disconnect after the response but before dispatch, with
+                        // the replacement's handshake already queued on the listener.
+                        let peer = application.join().unwrap();
+                        peer.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+                        Ok((
+                            snapshot["id"].as_str().unwrap(),
+                            snapshot["element"].as_u64().unwrap(),
+                        ))
+                    },
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("disconnected"), "{error:#}");
+            wait_until_ready(&mut host);
+            let mut replacement = BufReader::new(replacement);
+            assert_eq!(read_provider_message(&mut replacement)["type"], "ready");
+            replacement.get_mut().set_nonblocking(true).unwrap();
+            assert_eq!(
+                replacement
+                    .read_line(&mut String::new())
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::WouldBlock
+            );
         }
 
         #[test]
@@ -2781,6 +2889,16 @@ impl Host {
         _: impl FnMut() -> anyhow::Result<bool>,
     ) -> anyhow::Result<(Option<serde_json::Value>, bool)> {
         anyhow::bail!("application semantic conditions require Unix sockets")
+    }
+
+    pub(crate) fn selector_action(
+        &mut self,
+        _: crate::session::SemanticAction,
+        _: std::time::Duration,
+        _: impl FnMut() -> anyhow::Result<bool>,
+        _: impl FnOnce(&serde_json::Value) -> anyhow::Result<(&str, u64)>,
+    ) -> anyhow::Result<crate::session::SemanticActionResult> {
+        anyhow::bail!("application semantic actions require Unix sockets")
     }
 
     pub(crate) fn action(

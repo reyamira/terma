@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::render;
-use crate::session::conditions::{EmbeddedWaits, SemanticMismatch, SemanticState, assert_embedded};
+use crate::session::conditions::{
+    EmbeddedWaits, SemanticMismatch, SemanticQuery, SemanticState, act_on_selector, assert_embedded,
+};
 use crate::session::{SemanticAction, Session};
 use crate::shot::{ColorMode, Options};
 
@@ -250,7 +252,8 @@ enum Key {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SemanticActionParams {
     action: SemanticAction,
-    control: String,
+    #[serde(flatten)]
+    query: SemanticQuery,
     element: Option<u64>,
     #[serde(default = "default_semantic_deadline_ms")]
     deadline_ms: u64,
@@ -259,7 +262,8 @@ struct SemanticActionParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AssertSemanticParams {
-    control: String,
+    #[serde(flatten)]
+    query: SemanticQuery,
     state: SemanticState,
     element: Option<u64>,
     #[serde(default = "default_semantic_deadline_ms")]
@@ -269,7 +273,8 @@ struct AssertSemanticParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WaitSemanticParams {
-    control: String,
+    #[serde(flatten)]
+    query: SemanticQuery,
     state: SemanticState,
     element: Option<u64>,
     #[serde(default = "default_timeout_ms")]
@@ -409,7 +414,7 @@ impl ManagedSession {
                         }
                         waits.start(
                             &mut session,
-                            params.control,
+                            params.query,
                             params.state,
                             params.element,
                             Duration::from_millis(params.timeout_ms),
@@ -533,12 +538,15 @@ fn dispatch(
         }
         Method::SemanticAction(params) => {
             session(sessions, &request.session_id)?.call(move |session| {
-                let receipt = session.semantic_action(
-                    params.action,
-                    &params.control,
-                    params.element,
-                    Duration::from_millis(params.deadline_ms),
-                )?;
+                let timeout = Duration::from_millis(params.deadline_ms);
+                let receipt = match &params.query {
+                    SemanticQuery::Control(id) => {
+                        session.semantic_action(params.action, id, params.element, timeout)
+                    }
+                    SemanticQuery::Selector(selector) => {
+                        act_on_selector(session, params.action, selector, params.element, timeout)
+                    }
+                }?;
                 Ok(serde_json::to_value(receipt)?)
             })
         }
@@ -546,7 +554,7 @@ fn dispatch(
             session(sessions, &request.session_id)?.call(move |session| {
                 let matched = assert_embedded(
                     session,
-                    &params.control,
+                    &params.query,
                     params.state,
                     params.element,
                     Duration::from_millis(params.deadline_ms),
@@ -941,13 +949,21 @@ mod tests {
             r#"{"id":43,"method":"waitSemantic","sessionId":"app","params":{"control":"save","state":"focused","deadlineMs":10}}"#,
             "\n",
             r#"{"id":44,"method":"assertSemantic","sessionId":"app","params":{"control":"save","state":"focused","timeoutMs":10}}"#,
+            "\n",
+            r#"{"id":45,"method":"semanticAction","sessionId":"app","params":{"control":"save","selector":{"role":"button"},"action":"activate"}}"#,
+            "\n",
+            r#"{"id":46,"method":"semanticAction","sessionId":"app","params":{"selector":{"role":"button","name":null},"action":"activate"}}"#,
+            "\n",
+            r#"{"id":47,"method":"assertSemantic","sessionId":"app","params":{"selector":{"name":"Save","within":[{"contorl":"form"}]},"state":"enabled"}}"#,
+            "\n",
+            r#"{"id":48,"method":"waitSemantic","sessionId":"app","params":{"state":"absent"}}"#,
             "\n"
         );
         let mut output = Vec::new();
         serve(requests.as_bytes(), &mut output).unwrap();
         let messages = String::from_utf8(output).unwrap();
         let mut lines = messages.lines().skip(1);
-        for id in 41..=44 {
+        for id in 41..=48 {
             let error = serde_json::from_str::<Value>(lines.next().unwrap()).unwrap();
             assert_eq!(error["id"], id);
             assert_eq!(error["error"]["code"], "INVALID_REQUEST");

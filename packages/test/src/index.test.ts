@@ -253,15 +253,33 @@ const semanticApplication = `
   import { createTestRenderer } from "@opentui/core/testing"
   import { provideTerma } from "./src/index.ts"
 
-  const { renderer, renderOnce } = await createTestRenderer({ width: 20, height: 5 })
+  const { renderer, renderOnce } = await createTestRenderer({ width: 40, height: 20 })
   const makeSubmit = () => new BoxRenderable(renderer, {
     id: "submit", width: 10, height: 1, focusable: true,
   })
   let submit = makeSubmit()
+  const profile = new BoxRenderable(renderer, { id: "profile", width: 20, height: 3 })
+  const toolbar = new BoxRenderable(renderer, { id: "toolbar", width: 20, height: 2 })
+  toolbar.add(submit)
+  profile.add(toolbar)
+  const archive = new BoxRenderable(renderer, { id: "archive", width: 20, height: 3 })
+  const archivedSave = new BoxRenderable(renderer, {
+    id: "archived-save", width: 10, height: 1, focusable: true,
+  })
+  Reflect.set(archivedSave, "disabled", true)
+  archive.add(archivedSave)
+  const firstGroup = new BoxRenderable(renderer, { id: "first-group", width: 20, height: 2 })
+  firstGroup.add(new BoxRenderable(renderer, {
+    id: "unique-child", width: 10, height: 1, focusable: true,
+  }))
+  const secondGroup = new BoxRenderable(renderer, { id: "second-group", width: 20, height: 2 })
   const hide = new BoxRenderable(renderer, {
     id: "hide", width: 10, height: 1, focusable: true,
   })
-  renderer.root.add(submit)
+  renderer.root.add(profile)
+  renderer.root.add(archive)
+  renderer.root.add(firstGroup)
+  renderer.root.add(secondGroup)
   renderer.root.add(hide)
   renderer.root.add(new BoxRenderable(renderer, {
     id: "replace", width: 10, height: 1, focusable: true,
@@ -269,6 +287,16 @@ const semanticApplication = `
   await renderOnce()
   const provider = provideTerma(renderer, {
     application: { name: "client-semantic-test" },
+    semantics: {
+      profile: { role: "dialog", name: "Profile" },
+      toolbar: { role: "group", name: "Actions" },
+      archive: { role: "dialog", name: "Archive" },
+      submit: { role: "button", name: "Save Changes" },
+      "archived-save": { role: "button", name: "Save Changes" },
+      "first-group": { role: "group", name: "Duplicate scope" },
+      "second-group": { role: "group", name: "Duplicate scope" },
+      "unique-child": { role: "button", name: "Unique child" },
+    },
     actions: {
       focus: true,
       activate: {
@@ -277,7 +305,7 @@ const semanticApplication = `
         replace: () => {
           submit.destroy()
           submit = makeSubmit()
-          renderer.root.add(submit)
+          toolbar.add(submit)
         },
       },
     },
@@ -303,16 +331,117 @@ async function launchSemantic(client = terminal) {
 }
 
 describe("semantic controls", () => {
+  test("discovers exact accessible names and scopes through metadata-tagged containers", async () => {
+    await using session = await launchSemantic()
+    const profile = session.getByRole("dialog", { name: "Profile" })
+    expect(await profile.assert("available")).toMatchObject({ control: "profile", element: expect.any(Number) })
+    const save = profile.getByRole("button", { name: "Save Changes" })
+    const receipt = await save.waitFor("enabled", { timeoutMs: 2_000 })
+    expect(receipt).toEqual({
+      control: "submit", pane: 0, state: "enabled", element: expect.any(Number),
+    })
+    expect(await session.locator("profile").getByLabel("Save Changes").assert("enabled")).toEqual(receipt)
+    expect((await termaMatchers.toHaveSemanticState(session, {
+      role: "button", name: "Save Changes", within: [{ control: "profile" }],
+    }, "enabled")).pass).toBe(true)
+    expect(await profile.getByRole("group", { name: "Actions" }).getByLabel("Save Changes").assert("enabled"))
+      .toEqual(receipt)
+    await save.focus(receipt)
+    expect((await termaMatchers.toHaveSemanticState(save, "focused")).pass).toBe(true)
+    const disabled = save.waitFor("disabled", { timeoutMs: 2_000 })
+    expect(await save.click(receipt)).toEqual({
+      action: "activate", control: "submit", element: receipt.element,
+    })
+    expect(await disabled).toEqual({ ...receipt, state: "disabled" })
+    expect((await termaMatchers.toHaveSemanticState.call({ isNot: true }, save, "enabled")).pass).toBe(false)
+
+    for (const missing of [
+      session.getByLabel("Save"),
+      session.getByLabel("save changes"),
+      session.getByLabel(" Save Changes "),
+      session.getByRole("dialog", { name: "Save Changes" }),
+      session.getByRole("Button", { name: "Save Changes" }),
+      session.getByRole("dialog", { name: "Missing" }).getByLabel("Save Changes"),
+      session.locator("missing").getByLabel("Save Changes"),
+      profile.getByLabel("Profile"),
+    ]) {
+      expect(await missing.assert("absent")).toEqual({ state: "absent", pane: 0 })
+      expect(await missing.waitFor("absent", { timeoutMs: 2_000 })).toEqual({ state: "absent", pane: 0 })
+    }
+  })
+
+  test("rejects ambiguous targets and scopes before state or element filtering, including negation", async () => {
+    await using session = await launchSemantic()
+    const { element } = await session.locator("submit").assert("available")
+    const duplicate = session.getByRole("button", { name: "Save Changes" })
+    for (const operation of [
+      () => duplicate.click({ element }),
+      () => duplicate.focus(),
+      () => duplicate.assert("enabled", { element }),
+      () => duplicate.assert("disabled"),
+      () => duplicate.assert("absent"),
+      () => duplicate.waitFor("enabled", { timeoutMs: 100 }),
+      () => termaMatchers.toHaveSemanticState(duplicate, "enabled"),
+      () => termaMatchers.toHaveSemanticState.call({ isNot: true }, duplicate, "enabled"),
+      () => session.getByRole("group").getByLabel("Unique child").assert("available"),
+      () => session.getByLabel("Duplicate scope").getByLabel("Missing").assert("absent"),
+    ]) {
+      await expect(operation()).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    }
+    try {
+      await session.getByRole("button").assert("available")
+      throw new Error("expected an ambiguous role to fail")
+    } catch (error) {
+      expect(error).toMatchObject({ code: "REQUEST_FAILED" })
+      expect((error as Error).message).not.toContain("Save Changes")
+      expect((error as Error).message).not.toContain("Unique child")
+    }
+    expect(await session.locator("submit").assert("unfocused")).toMatchObject({ element })
+    expect(await session.locator("submit").assert("enabled")).toMatchObject({ element })
+  })
+
+  test("rejects invalid selector construction instead of broadening the query", async () => {
+    await using session = await launchSemantic()
+    for (const construct of [
+      () => session.getByRole(""),
+      () => session.getByRole(undefined as unknown as string, { name: "Save Changes" }),
+      () => session.getByRole("button", { name: "" }),
+      () => session.getByLabel(""),
+      () => session.getByLabel("é".repeat(129)),
+      () => session.getByRole("é".repeat(129)),
+      () => session.getByLabel("Profile").getByRole("", { name: "Save Changes" }),
+      () => session.getByLabel("Profile").getByLabel(""),
+    ]) {
+      expect(construct).toThrow(TypeError)
+    }
+    for (const selector of [
+      {}, { name: "" }, { role: "", name: "Save Changes" },
+      { role: "button", within: [{ role: "" }] },
+      { role: "button", within: [{ control: "profile", name: "Profile" }] },
+    ]) {
+      await expect(session.semantic.assert(selector as never, "absent")).rejects.toBeInstanceOf(TypeError)
+    }
+    let nested = session.getByLabel("Profile")
+    for (let depth = 0; depth < 8; depth++) nested = nested.getByLabel("nested")
+    expect(() => nested.getByLabel("too deep")).toThrow(TypeError)
+    expect(await session.getByLabel("é".repeat(128)).assert("absent")).toEqual({ state: "absent", pane: 0 })
+    expect(await session.locator("submit").assert("enabled")).toMatchObject({ control: "submit" })
+  })
+
   test("locators follow the ID across replacements unless an element guard pins the target", async () => {
     await using session = await launchSemantic()
     const submit = session.locator("submit")
+    const discovered = session.getByLabel("Profile").getByRole("button", { name: "Save Changes" })
     const { element } = await submit.waitFor("enabled")
+    expect((await discovered.assert("enabled")).element).toBe(element)
     await session.locator("replace").click()
     await expect(submit.click({ element })).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    await expect(discovered.click({ element })).rejects.toMatchObject({ code: "REQUEST_FAILED" })
     await expect(termaMatchers.toHaveSemanticState(submit, "enabled", { element }))
       .rejects.toMatchObject({ code: "REQUEST_FAILED" })
     const current = await submit.assert("enabled")
     expect(current.element).not.toBe(element)
+    expect(await discovered.assert("enabled")).toEqual(current)
     await submit.focus(current)
     expect((await termaMatchers.toHaveSemanticState(submit, "focused", current)).pass).toBe(true)
     const disabled = submit.waitFor("disabled", current)
@@ -447,6 +576,20 @@ describe("semantic controls", () => {
       expect(metadata.sessionId).toBe(session.id)
       expect((await readFile(join(directory, "semantic-state", "screen.svg"), "utf8")).startsWith("<svg")).toBe(true)
       expect((await termaMatchers.toHaveSemanticState(session.semantic, "submit", "unfocused")).pass).toBe(true)
+      for (const selector of [
+        session.getByLabel("Profile").getByLabel("Save Changes"),
+        session.getByRole("dialog", { name: "Profile" }).getByRole("button", { name: "Save Changes" }),
+        session.locator("profile").getByLabel("Save Changes"),
+      ]) {
+        const selectorMismatch = await termaMatchers.toHaveSemanticState(selector, "focused")
+        expect(selectorMismatch.pass).toBe(false)
+        expect(selectorMismatch.message()).toContain(join(directory, "semantic-state"))
+        const negated = await termaMatchers.toHaveSemanticState.call({ isNot: true }, selector, "enabled")
+        expect(negated.pass).toBe(true)
+        expect(negated.message()).toContain(join(directory, "semantic-state"))
+        expect(JSON.stringify(selector)).not.toContain("command")
+        expect(JSON.stringify(selector)).not.toContain("cwd")
+      }
       await expect(session.semantic.assert("submit", "focused")).rejects.toMatchObject({
         name: "TermaError", code: "SEMANTIC_MISMATCH",
       })

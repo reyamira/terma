@@ -160,6 +160,19 @@ export type WaitOptions = {
 export type SemanticState = "available" | "absent" | "enabled" | "disabled" | "focused" | "unfocused"
 export type SemanticAction = "focus" | "activate"
 
+type SemanticIdentity = { role: string; name?: string } | { role?: never; name: string }
+
+export type SemanticScope =
+  | (SemanticIdentity & { control?: never })
+  | { control: string; role?: never; name?: never }
+
+export type SemanticSelector = SemanticIdentity & {
+  within?: readonly SemanticScope[]
+}
+
+export type SemanticTarget = string | SemanticSelector
+export type SemanticRoleOptions = { name?: string }
+
 export type SemanticOptions = {
   element?: number
   deadlineMs?: number
@@ -169,10 +182,11 @@ export type SemanticWaitOptions = WaitOptions & {
   element?: number
 }
 
-export type SemanticMatch<S extends SemanticState = SemanticState> = {
-  control: string
-  pane: 0
-} & (S extends "absent" ? { state: S; element?: never } : { state: S; element: number })
+export type SemanticMatch<
+  S extends SemanticState = SemanticState, T extends SemanticTarget = string,
+> = S extends "absent"
+  ? { state: S; pane: 0; element?: never } & (T extends string ? { control: string } : { control?: never })
+  : { state: S; pane: 0; control: string; element: number }
 
 export type SemanticActionResult<A extends SemanticAction = SemanticAction> = {
   action: A
@@ -487,6 +501,17 @@ export class Session implements AsyncDisposable {
     return new SemanticLocator(this, control)
   }
 
+  /** Find an exact semantic role, optionally with an exact accessible name. */
+  getByRole(role: string, options?: SemanticRoleOptions): SemanticLocator<SemanticSelector> {
+    return new SemanticLocator(this, roleSelector(role, options))
+  }
+
+  /** Find an exact accessible name, regardless of role. */
+  getByLabel(name: string): SemanticLocator<SemanticSelector> {
+    semanticString(name, "name")
+    return new SemanticLocator(this, { name })
+  }
+
   status(): Promise<SessionStatus> {
     return this.request<WireSessionStatus>("status", undefined, this.id).then((status) => ({
       state: status.state,
@@ -725,69 +750,151 @@ function safeInteger(value: number, name: string): void {
   if (!Number.isSafeInteger(value)) throw new RangeError(`${name} must be a safe integer`)
 }
 
-function semanticTarget(control: string, { element, deadlineMs }: SemanticOptions) {
-  if (element !== undefined) safeInteger(element, "element")
-  if (deadlineMs !== undefined) safeInteger(deadlineMs, "deadlineMs")
-  return { control, element, deadlineMs }
+function semanticString(value: unknown, field: string): asserts value is string {
+  const bytes = typeof value === "string" ? Buffer.byteLength(value, "utf8") : 0
+  if (bytes < 1 || bytes > 256) {
+    throw new TypeError(`semantic ${field} must contain 1..256 UTF-8 bytes`)
+  }
 }
 
-/** Exact-ID operations on controls provided by an application launched with host: "opentui". */
+function semanticIdentity(value: unknown, scope: boolean): SemanticScope {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("semantic selector must be an object")
+  }
+  const identity = value as Record<string, unknown>
+  if (identity.control !== undefined) {
+    if (!scope || identity.role !== undefined || identity.name !== undefined) {
+      throw new TypeError("semantic control scope cannot include role or name")
+    }
+    semanticString(identity.control, "control")
+    return { control: identity.control }
+  }
+  if (identity.role === undefined && identity.name === undefined) {
+    throw new TypeError("semantic selector requires a role or name")
+  }
+  if (identity.role !== undefined) semanticString(identity.role, "role")
+  if (identity.name !== undefined) semanticString(identity.name, "name")
+  return identity.role === undefined
+    ? { name: identity.name as string }
+    : { role: identity.role as string, ...(identity.name === undefined ? {} : { name: identity.name as string }) }
+}
+
+function validateSelector(selector: SemanticSelector): SemanticSelector {
+  const identity = semanticIdentity(selector, false) as SemanticIdentity
+  for (const key of Object.keys(selector)) {
+    if (key !== "role" && key !== "name" && key !== "within") {
+      throw new TypeError("semantic selector has an unknown field")
+    }
+  }
+  if (selector.within === undefined) return Object.freeze(identity)
+  if (!Array.isArray(selector.within) || selector.within.length > 8) {
+    throw new TypeError("semantic selector within must contain at most 8 scopes")
+  }
+  const within = Array.from(selector.within, (scope) => {
+    const identity = semanticIdentity(scope, true)
+    for (const key of Object.keys(scope)) {
+      if (key !== "role" && key !== "name" && key !== "control") {
+        throw new TypeError("semantic scope has an unknown field")
+      }
+    }
+    return Object.freeze(identity)
+  })
+  return Object.freeze({ ...identity, within: Object.freeze(within) })
+}
+
+function roleSelector(role: string, options: SemanticRoleOptions = {}): SemanticSelector {
+  // Validate the required role before adding a name, so invalid calls cannot broaden discovery.
+  semanticString(role, "role")
+  return validateSelector({ role, name: options.name })
+}
+
+function semanticTarget(target: SemanticTarget, { element, deadlineMs }: SemanticOptions) {
+  if (element !== undefined) safeInteger(element, "element")
+  if (deadlineMs !== undefined) safeInteger(deadlineMs, "deadlineMs")
+  return {
+    ...(typeof target === "string" ? { control: target } : { selector: validateSelector(target) }),
+    element, deadlineMs,
+  }
+}
+
+/** Fresh semantic operations on applications launched with host: "opentui". */
 export class Semantic {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
-  async focus(control: string, options: SemanticOptions = {}): Promise<SemanticActionResult<"focus">> {
-    return this.request("semanticAction", { ...semanticTarget(control, options), action: "focus" }, this.sessionId)
+  async focus(target: SemanticTarget, options: SemanticOptions = {}): Promise<SemanticActionResult<"focus">> {
+    return this.request("semanticAction", { ...semanticTarget(target, options), action: "focus" }, this.sessionId)
   }
 
-  async activate(control: string, options: SemanticOptions = {}): Promise<SemanticActionResult<"activate">> {
-    return this.request("semanticAction", { ...semanticTarget(control, options), action: "activate" }, this.sessionId)
+  async activate(target: SemanticTarget, options: SemanticOptions = {}): Promise<SemanticActionResult<"activate">> {
+    return this.request("semanticAction", { ...semanticTarget(target, options), action: "activate" }, this.sessionId)
   }
 
   /** Check one fresh snapshot. Only an observed mismatch rejects with SEMANTIC_MISMATCH. */
-  async assert<S extends SemanticState>(
-    control: string, state: S, options: SemanticOptions = {},
-  ): Promise<SemanticMatch<S>> {
-    return this.request("assertSemantic", { ...semanticTarget(control, options), state }, this.sessionId)
+  async assert<S extends SemanticState, T extends SemanticTarget = string>(
+    target: T, state: S, options: SemanticOptions = {},
+  ): Promise<SemanticMatch<S, T>> {
+    return this.request("assertSemantic", { ...semanticTarget(target, options), state }, this.sessionId)
   }
 
   /** Wait for provider changes without blocking input or actions on the same session. */
-  async waitFor<S extends SemanticState>(
-    control: string, state: S, { element, timeoutMs }: SemanticWaitOptions = {},
-  ): Promise<SemanticMatch<S>> {
-    if (element !== undefined) safeInteger(element, "element")
+  async waitFor<S extends SemanticState, T extends SemanticTarget = string>(
+    target: T, state: S, { element, timeoutMs }: SemanticWaitOptions = {},
+  ): Promise<SemanticMatch<S, T>> {
     if (timeoutMs !== undefined) safeInteger(timeoutMs, "timeoutMs")
-    return this.request("waitSemantic", { control, state, element, timeoutMs }, this.sessionId)
+    return this.request("waitSemantic", { ...semanticTarget(target, { element }), state, timeoutMs }, this.sessionId)
   }
 }
 
-/** A reusable control ID. Pass an element receipt to guard against replacement. */
-export class SemanticLocator {
+/** A reusable ID or selector. Each operation resolves a fresh provider snapshot. */
+export class SemanticLocator<T extends SemanticTarget = string> {
   // Keep session configuration and its environment out of matcher diagnostics.
   readonly #session: Session
+  readonly target: T
 
-  constructor(session: Session, readonly control: string) {
+  constructor(session: Session, target: T) {
     this.#session = session
+    this.target = (typeof target === "string" ? target : validateSelector(target)) as T
   }
 
   get session(): Session {
     return this.#session
   }
 
+  get control(): T extends string ? string : undefined {
+    return (typeof this.target === "string" ? this.target : undefined) as T extends string ? string : undefined
+  }
+
+  getByRole(role: string, options?: SemanticRoleOptions): SemanticLocator<SemanticSelector> {
+    return this.descendant(roleSelector(role, options))
+  }
+
+  getByLabel(name: string): SemanticLocator<SemanticSelector> {
+    semanticString(name, "name")
+    return this.descendant({ name })
+  }
+
+  private descendant(selector: SemanticSelector): SemanticLocator<SemanticSelector> {
+    const within: SemanticScope[] = typeof this.target === "string"
+      ? [{ control: this.target }]
+      : [...(this.target.within ?? []), semanticIdentity(this.target, false)]
+    return new SemanticLocator(this.#session, { ...selector, within })
+  }
+
   focus(options?: SemanticOptions): Promise<SemanticActionResult<"focus">> {
-    return this.#session.semantic.focus(this.control, options)
+    return this.#session.semantic.focus(this.target, options)
   }
 
   /** Invoke the opted-in activation handler once, without mouse input or automatic waits. */
   click(options?: SemanticOptions): Promise<SemanticActionResult<"activate">> {
-    return this.#session.semantic.activate(this.control, options)
+    return this.#session.semantic.activate(this.target, options)
   }
 
-  assert<S extends SemanticState>(state: S, options?: SemanticOptions): Promise<SemanticMatch<S>> {
-    return this.#session.semantic.assert(this.control, state, options)
+  assert<S extends SemanticState>(state: S, options?: SemanticOptions): Promise<SemanticMatch<S, T>> {
+    return this.#session.semantic.assert(this.target, state, options)
   }
 
-  waitFor<S extends SemanticState>(state: S, options?: SemanticWaitOptions): Promise<SemanticMatch<S>> {
-    return this.#session.semantic.waitFor(this.control, state, options)
+  waitFor<S extends SemanticState>(state: S, options?: SemanticWaitOptions): Promise<SemanticMatch<S, T>> {
+    return this.#session.semantic.waitFor(this.target, state, options)
   }
 }
 

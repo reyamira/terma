@@ -85,13 +85,26 @@ No action falls back to keyboard or mouse input.
 
 | Method | Required `params` | Optional `params` |
 | --- | --- | --- |
-| `semanticAction` | `{control, action}` | `{element, deadlineMs}` |
-| `assertSemantic` | `{control, state}` | `{element, deadlineMs}` |
-| `waitSemantic` | `{control, state}` | `{element, timeoutMs}` |
+| `semanticAction` | `{action}` and exactly one of `{control}` or `{selector}` | `{element, deadlineMs}` |
+| `assertSemantic` | `{state}` and exactly one of `{control}` or `{selector}` | `{element, deadlineMs}` |
+| `waitSemantic` | `{state}` and exactly one of `{control}` or `{selector}` | `{element, timeoutMs}` |
 
 Each requires `sessionId`.
 The new parameter objects are strict: unknown fields and malformed shapes return `INVALID_REQUEST`.
 `control` is an exact node ID of 1–256 UTF-8 bytes.
+`selector` is a direct object: `{role?: string, name?: string, within?: Scope[]}`.
+At least one of `role` or `name` is required.
+Each scope is `{role?: string, name?: string}` with at least one field, or `{control: string}` alone.
+`within` permits at most eight scopes, outermost first.
+Roles, names, and scope IDs each contain 1–256 UTF-8 bytes.
+Role and name match exact, case-sensitive node `role` and `label` values; both fields mean AND.
+The label includes any provider fallback.
+Each scope must uniquely resolve before searching its strict descendants.
+The target must be a strict descendant of the final scope.
+Omitted or empty `within` searches all nodes; a missing scope means no matching descendant.
+Ambiguous scopes or multiple targets always fail before state or element filtering, including `absent`.
+No first-match selection occurs.
+See [the semantic protocol](semantic-protocol.md#role-and-accessible-name-discovery) for snapshot parent links and provider metadata.
 `action` is `"focus"` or `"activate"`.
 `state` is `"available"`, `"absent"`, `"enabled"`, `"disabled"`, `"focused"`, or `"unfocused"`.
 Optional `element` is a nonnegative JavaScript safe integer that rejects replacement nodes.
@@ -113,12 +126,25 @@ An element beyond JavaScript's safe integer range is an operation error if it fi
 {"type":"error","id":12,"error":{"code":"SEMANTIC_MISMATCH","message":"<state mismatch>"}}
 ```
 
+Selector requests use the same methods and protocol version:
+
+```json
+{"id":13,"method":"semanticAction","sessionId":"app","params":{"action":"activate","selector":{"role":"button","name":"Save Changes","within":[{"role":"dialog","name":"Profile"}]}}}
+{"type":"response","id":13,"result":{"action":"activate","control":"save","element":43}}
+{"id":14,"method":"waitSemantic","sessionId":"app","params":{"state":"absent","selector":{"role":"dialog","name":"Profile"}}}
+{"type":"response","id":14,"result":{"state":"absent","pane":0}}
+```
+
+Reject both targets, neither target, unknown fields, and malformed selector shapes with `INVALID_REQUEST`.
+Empty or oversized selector strings and excessive scope depth are operation errors.
+
 `available` includes disabled controls.
 All states except `absent` require a matching live control.
-`absent` requires a real provider snapshot without that ID; an unavailable provider's empty fallback cannot establish absence.
+`absent` requires a real provider snapshot without a match; an unavailable provider's empty fallback cannot establish absence.
 Condition receipts always use `pane: 0`.
-An `absent` receipt omits `element`; other successful condition receipts include it.
-Semantic error messages contain no labels or snapshot contents.
+ID-based absence retains `control`; selector-based absence omits `control`.
+Both absence receipts omit `element`; all other matches include the resolved `control` and `element`.
+Semantic errors, including ambiguity errors, contain no actual labels or arbitrary provider output.
 
 `assertSemantic` reads state once.
 Only a genuine state mismatch returns `SEMANTIC_MISMATCH`; invalid guards, stale elements, and unavailable providers are not mismatches.
@@ -127,6 +153,11 @@ Malformed requests return `INVALID_REQUEST`; other semantic operation failures r
 Action receipts confirm the action, control, and actual element, not a subsequent application state.
 After an action timeout or disconnect, inspect state before retrying; the handler might have run.
 The driver never automatically retries or replays actions.
+Selector actions resolve a fresh provider snapshot, then dispatch once using its exact ID and element in the same session.
+An explicit element guard must also match.
+This guards identity, not atomic name or role equality if the same element changes after the snapshot.
+Driver requests use embedded sessions; named-session selector actions require daemon v16.
+Named-session selector waits and assertions reuse v15 snapshots, without a v16 requirement.
 
 `waitSemantic` checks initially, subscribes, and checks again before waiting.
 A snapshot-only provider can satisfy the initial check.

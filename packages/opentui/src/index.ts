@@ -15,6 +15,11 @@ export type SemanticActions = {
   readonly activate?: Readonly<Record<string, () => void | Promise<void>>>
 }
 
+export type Semantics = Readonly<Record<string, {
+  readonly role?: string
+  readonly name?: string
+}>>
+
 export type InteractableElement = {
   readonly id: string
   readonly num: number
@@ -32,6 +37,7 @@ export type SemanticNode = {
   readonly id: string
   readonly role: string
   readonly label?: string
+  readonly parent?: string
   readonly element: number
   readonly focused: boolean
   readonly disabled: boolean
@@ -69,7 +75,7 @@ function receivesClick(renderer: CliRenderer, renderable: Renderable) {
   return false
 }
 
-function liveElements(renderer: CliRenderer) {
+function liveElements(renderer: CliRenderer, semantics?: Semantics) {
   return all(renderer.root).flatMap((renderable) => {
     const bounds = visibleBounds(renderer, renderable)
     if (!bounds) return []
@@ -82,7 +88,9 @@ function liveElements(renderer: CliRenderer) {
       clickable: hasMouseListeners(renderable) && receivesClick(renderer, renderable),
       editor: renderer.currentFocusedEditor === renderable,
     }
-    return element.focusable || element.clickable || element.editor ? [{ renderable, element }] : []
+    const interactive = element.focusable || element.clickable || element.editor
+    const metadata = semantics && Object.hasOwn(semantics, renderable.id) ? semantics[renderable.id] : undefined
+    return interactive || metadata !== undefined ? [{ renderable, element, interactive, metadata }] : []
   })
 }
 
@@ -111,22 +119,40 @@ function supportedActions(renderable: Renderable, id: string, actions: SemanticA
   return supported
 }
 
-function semanticEntries(renderer: CliRenderer, actions?: SemanticActions) {
+function semanticEntries(renderer: CliRenderer, options?: { readonly actions?: SemanticActions; readonly semantics?: Semantics }) {
+  const entries = liveElements(renderer, options?.semantics)
   const ids = new Set<string>()
-  return liveElements(renderer).map(({ renderable, element }) => {
-    const preferred = element.id || `renderable-${element.num}`
-    let id = preferred
-    for (let suffix = element.num; ids.has(id); suffix++) id = `${preferred}-${suffix}`
-    ids.add(id)
+  const nodeIds = new Map<number, string>()
+  // Metadata-only scopes must not change the IDs of existing interactive controls.
+  for (const interactive of [true, false]) {
+    for (const { element, interactive: isInteractive } of entries) {
+      if (isInteractive !== interactive) continue
+      const preferred = element.id || `renderable-${element.num}`
+      let id = preferred
+      for (let suffix = element.num; ids.has(id); suffix++) id = `${preferred}-${suffix}`
+      ids.add(id)
+      nodeIds.set(element.num, id)
+    }
+  }
+  return entries.map(({ renderable, element, interactive, metadata }) => {
+    const id = nodeIds.get(element.num)!
+    let parent: string | undefined
+    for (let ancestor = renderable.parent; ancestor; ancestor = ancestor.parent) {
+      parent = nodeIds.get(ancestor.num)
+      if (parent !== undefined) break
+    }
     const isDisabled = disabled(renderable)
     const node: SemanticNode = {
       id,
-      role: element.editor ? "textbox" : element.clickable ? "button" : "control",
-      label: label(renderer, renderable, element),
+      role: metadata?.role ?? (element.editor ? "textbox" : element.clickable ? "button" : "control"),
+      label: metadata?.name ?? label(renderer, renderable, element),
+      ...(parent === undefined ? {} : { parent }),
       element: element.num,
       focused: element.focused || element.editor,
       disabled: isDisabled,
-      ...(actions === undefined ? {} : { actions: isDisabled ? [] : supportedActions(renderable, id, actions) }),
+      ...(options?.actions === undefined
+        ? {}
+        : { actions: isDisabled || !interactive ? [] : supportedActions(renderable, id, options.actions) }),
     }
     return { renderable, node }
   })
@@ -134,11 +160,11 @@ function semanticEntries(renderer: CliRenderer, actions?: SemanticActions) {
 
 export function semanticSnapshot(
   renderer: CliRenderer,
-  options?: { readonly actions?: SemanticActions },
+  options?: { readonly actions?: SemanticActions; readonly semantics?: Semantics },
 ): SemanticSnapshot {
   return {
     format: "terma-semantic-snapshot-v1",
-    nodes: semanticEntries(renderer, options?.actions).map(({ node }) => node),
+    nodes: semanticEntries(renderer, options).map(({ node }) => node),
   }
 }
 
@@ -174,6 +200,7 @@ export function provideTerma(
   options: {
     readonly application: { readonly name: string; readonly version?: string }
     readonly actions?: SemanticActions
+    readonly semantics?: Semantics
     readonly socketPath?: string
     readonly onError?: (error: unknown) => void
   },
@@ -193,7 +220,7 @@ export function provideTerma(
             renderer.requestRender()
             await renderer.idle()
             assertCurrent()
-            const entry = semanticEntries(renderer, options.actions).find(
+            const entry = semanticEntries(renderer, options).find(
               ({ node }) => node.id === request.control,
             )
             if (!entry) throw semanticError("CONTROL_NOT_FOUND", "The semantic control is not present")
@@ -283,6 +310,7 @@ function snapshotChanges(
       node.id !== old.id ||
       node.role !== old.role ||
       node.label !== old.label ||
+      node.parent !== old.parent ||
       node.actions?.length !== old.actions?.length ||
       node.actions?.some((action, index) => action !== old.actions?.[index])
     ) {

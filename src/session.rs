@@ -41,7 +41,8 @@ const SEMANTIC_EVENTS_PROTOCOL_VERSION: u8 = 12;
 const SEMANTIC_FILTERS_PROTOCOL_VERSION: u8 = 13;
 const SEMANTIC_ACTIONS_PROTOCOL_VERSION: u8 = 14;
 const SEMANTIC_CONDITIONS_PROTOCOL_VERSION: u8 = 15;
-const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_CONDITIONS_PROTOCOL_VERSION;
+const SEMANTIC_SELECTORS_PROTOCOL_VERSION: u8 = 16;
+const CURRENT_PROTOCOL_VERSION: u8 = SEMANTIC_SELECTORS_PROTOCOL_VERSION;
 pub(crate) const MAX_SEMANTIC_ELEMENT: u64 = 9_007_199_254_740_991;
 const ATTACHED_TERMINAL_ERROR: &str = "workspace already has an attached terminal";
 
@@ -82,6 +83,10 @@ pub(crate) fn validate_semantic_identity(control: &str, element: Option<u64>) ->
     if control.is_empty() || control.len() > 256 {
         bail!("semantic control id must contain 1 to 256 UTF-8 bytes");
     }
+    validate_semantic_element(element)
+}
+
+fn validate_semantic_element(element: Option<u64>) -> Result<()> {
     if element.is_some_and(|element| element > MAX_SEMANTIC_ELEMENT) {
         bail!("semantic element must be a nonnegative JavaScript-safe integer");
     }
@@ -94,6 +99,10 @@ pub(crate) fn validate_semantic_action(
     timeout: Duration,
 ) -> Result<()> {
     validate_semantic_identity(control, element)?;
+    validate_semantic_action_timeout(timeout)
+}
+
+fn validate_semantic_action_timeout(timeout: Duration) -> Result<()> {
     if timeout.is_zero() || timeout > Duration::from_secs(30) {
         bail!("semantic action timeout must be greater than zero and at most 30 seconds");
     }
@@ -124,6 +133,16 @@ fn semantic_action_timeout(
     let timeout = semantic::remaining(deadline_unix_ms)?;
     validate_semantic_action(control, element, timeout)?;
     Ok(timeout)
+}
+
+fn validate_semantic_selector_action(
+    selector: &conditions::SemanticSelector,
+    element: Option<u64>,
+    timeout: Duration,
+) -> Result<()> {
+    selector.validate()?;
+    validate_semantic_element(element)?;
+    validate_semantic_action_timeout(timeout)
 }
 
 struct Output {
@@ -800,10 +819,20 @@ impl Session {
         timeout: Duration,
     ) -> Result<SemanticActionResult> {
         validate_semantic_action(control, element, timeout)?;
+        self.with_action_host(|host, pump| host.action(action, control, element, timeout, pump))
+    }
+
+    fn with_action_host(
+        &mut self,
+        run: impl FnOnce(
+            &mut semantic::Host,
+            &mut dyn FnMut() -> Result<bool>,
+        ) -> Result<SemanticActionResult>,
+    ) -> Result<SemanticActionResult> {
         let mut semantic = self.semantic.take().context(
             "semantic actions require an application semantic host; start with --host opentui",
         )?;
-        let result = semantic.action(action, control, element, timeout, || {
+        let result = run(&mut semantic, &mut || {
             self.consume_output_batch()?;
             Ok(self.has_exited()? || self.stopped)
         });
@@ -1386,6 +1415,17 @@ enum Request {
         #[serde(default)]
         window: Option<String>,
     },
+    SemanticSelectorAction {
+        action: SemanticAction,
+        selector: conditions::SemanticSelector,
+        #[serde(default)]
+        element: Option<u64>,
+        deadline_unix_ms: u64,
+        #[serde(default)]
+        pane: Option<crate::workspace::PaneId>,
+        #[serde(default)]
+        window: Option<String>,
+    },
     Stop,
 }
 
@@ -1405,6 +1445,7 @@ enum ProtocolCapability {
     SemanticFilters,
     SemanticActions,
     SemanticConditions,
+    SemanticSelectors,
 }
 
 impl ProtocolCapability {
@@ -1424,6 +1465,7 @@ impl ProtocolCapability {
             Self::SemanticFilters => SEMANTIC_FILTERS_PROTOCOL_VERSION,
             Self::SemanticActions => SEMANTIC_ACTIONS_PROTOCOL_VERSION,
             Self::SemanticConditions => SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
+            Self::SemanticSelectors => SEMANTIC_SELECTORS_PROTOCOL_VERSION,
         }
     }
 
@@ -1470,6 +1512,9 @@ impl ProtocolCapability {
             }
             Self::SemanticConditions => {
                 "running session predates semantic conditions; restart it with the current terma"
+            }
+            Self::SemanticSelectors => {
+                "running session predates semantic selectors; restart it with the current terma"
             }
         }
     }
@@ -1527,6 +1572,7 @@ impl Request {
             Self::SemanticSnapshot { .. } => ProtocolCapability::Semantic,
             Self::SemanticAction { .. } => ProtocolCapability::SemanticActions,
             Self::SemanticProbe { .. } => ProtocolCapability::SemanticConditions,
+            Self::SemanticSelectorAction { .. } => ProtocolCapability::SemanticSelectors,
             Self::Mouse { input, .. }
                 if input
                     .iter()
@@ -2028,6 +2074,59 @@ pub fn semantic_action_in(
         .semantic_action
         .context("session did not return a semantic action result; outcome is unknown; the action was not retried")?;
     validate_semantic_action_result(&result, action, control, element)
+        .context("semantic action outcome is unknown; the action was not retried")?;
+    Ok(result)
+}
+
+pub(crate) fn semantic_selector_action_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    action: SemanticAction,
+    selector: &conditions::SemanticSelector,
+    element: Option<u64>,
+    timeout: Duration,
+) -> Result<SemanticActionResult> {
+    validate_name(name)?;
+    validate_semantic_selector_action(selector, element, timeout)?;
+    let target = terminal_target(window, pane)?;
+    let deadline_unix_ms = semantic::deadline_unix_ms(timeout)?;
+    let socket = socket_path(name)?;
+    let response: Response = semantic::request(
+        &socket,
+        &Request::Ping,
+        semantic::remaining(deadline_unix_ms)?,
+    )?;
+    ProtocolCapability::SemanticSelectors.require(&response)?;
+    if let Some(error) = response.error {
+        bail!(error);
+    }
+    let (window, pane) = match target {
+        TerminalTarget::Selected => (None, None),
+        TerminalTarget::Window(window) => (Some(window), None),
+        TerminalTarget::Pane(pane) => (None, Some(pane)),
+    };
+    let response: Response = semantic::request(
+        &socket,
+        &Request::SemanticSelectorAction {
+            action,
+            selector: selector.clone(),
+            element,
+            deadline_unix_ms,
+            pane,
+            window,
+        },
+        semantic::remaining(deadline_unix_ms)?,
+    )
+    .context("semantic action outcome is unknown; the action was not retried")?;
+    ProtocolCapability::SemanticSelectors.require(&response)?;
+    if let Some(error) = response.error {
+        bail!(error);
+    }
+    let result = response
+        .semantic_action
+        .context("session did not return a semantic action result; outcome is unknown; the action was not retried")?;
+    validate_semantic_action_result(&result, action, &result.control, element)
         .context("semantic action outcome is unknown; the action was not retried")?;
     Ok(result)
 }
@@ -3756,6 +3855,26 @@ mod implementation {
                 response.semantic_action =
                     Some(session.semantic_action(action, &control, element, timeout)?);
             }
+            Request::SemanticSelectorAction {
+                action,
+                selector,
+                element,
+                deadline_unix_ms,
+                pane,
+                window,
+            } => {
+                let timeout = crate::semantic::remaining(deadline_unix_ms)?;
+                super::validate_semantic_selector_action(&selector, element, timeout)?;
+                if window.is_some() {
+                    bail!("only workspaces support named windows");
+                }
+                if pane.is_some_and(|pane| pane != 0) {
+                    bail!("single sessions only contain pane 0");
+                }
+                response.semantic_action = Some(super::conditions::act_on_selector(
+                    session, action, &selector, element, timeout,
+                )?);
+            }
             Request::Windows
             | Request::WorkspaceContext { .. }
             | Request::SetTabPosition { .. }
@@ -3913,6 +4032,25 @@ mod implementation {
                     pane,
                     action,
                     &control,
+                    element,
+                    timeout,
+                )?);
+            }
+            Request::SemanticSelectorAction {
+                action,
+                selector,
+                element,
+                deadline_unix_ms,
+                pane,
+                window,
+            } => {
+                let timeout = crate::semantic::remaining(deadline_unix_ms)?;
+                super::validate_semantic_selector_action(&selector, element, timeout)?;
+                response.semantic_action = Some(workspace.semantic_selector_action_in(
+                    window.as_deref(),
+                    pane,
+                    action,
+                    &selector,
                     element,
                     timeout,
                 )?);
@@ -4207,6 +4345,36 @@ mod implementation {
                     expected,
                 )
             })
+            .chain(
+                [
+                    (None, 1, "timed out"),
+                    (
+                        None,
+                        crate::semantic::deadline_unix_ms(Duration::from_secs(60)).unwrap(),
+                        "at most 30 seconds",
+                    ),
+                    (
+                        Some(9_007_199_254_740_992),
+                        deadline,
+                        "JavaScript-safe integer",
+                    ),
+                ]
+                .into_iter()
+                .map(|(element, deadline_unix_ms, expected)| {
+                    (
+                        Request::SemanticSelectorAction {
+                            action: crate::session::SemanticAction::Activate,
+                            selector: serde_json::from_value(serde_json::json!({"role": "button"}))
+                                .unwrap(),
+                            element,
+                            deadline_unix_ms,
+                            pane: None,
+                            window: None,
+                        },
+                        expected,
+                    )
+                }),
+            )
             .collect()
         }
 
@@ -4950,9 +5118,23 @@ mod tests {
                 .to_string()
                 .contains("restart it with the current terma")
         );
+        let before_semantic_selectors = Response {
+            protocol_version: SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
+            ..Response::default()
+        };
+        ProtocolCapability::SemanticConditions
+            .require(&before_semantic_selectors)
+            .unwrap();
+        assert!(
+            ProtocolCapability::SemanticSelectors
+                .require(&before_semantic_selectors)
+                .unwrap_err()
+                .to_string()
+                .contains("restart it with the current terma")
+        );
         assert_eq!(
             Response::default().protocol_version,
-            SEMANTIC_CONDITIONS_PROTOCOL_VERSION
+            SEMANTIC_SELECTORS_PROTOCOL_VERSION
         );
     }
 
@@ -5033,6 +5215,22 @@ mod tests {
                     window: None,
                 },
                 Some(ProtocolCapability::SemanticActions),
+                false,
+            ),
+            (
+                Request::SemanticSelectorAction {
+                    action: SemanticAction::Activate,
+                    selector: serde_json::from_value(serde_json::json!({
+                        "role": "button",
+                        "name": "Submit"
+                    }))
+                    .unwrap(),
+                    element: Some(42),
+                    deadline_unix_ms: 1,
+                    pane: None,
+                    window: None,
+                },
+                Some(ProtocolCapability::SemanticSelectors),
                 false,
             ),
             (
@@ -5173,6 +5371,19 @@ mod tests {
                 pane: Some(3),
                 window: None,
             },
+            Request::SemanticSelectorAction {
+                action: SemanticAction::Focus,
+                selector: serde_json::from_value(serde_json::json!({
+                    "role": "button",
+                    "name": "Submit",
+                    "within": [{"control": "profile"}]
+                }))
+                .unwrap(),
+                element: Some(42),
+                deadline_unix_ms: 1,
+                pane: Some(3),
+                window: None,
+            },
             Request::MouseInput {
                 input: vec![MouseInput {
                     x: 2,
@@ -5261,6 +5472,83 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn selector_action_results_reject_invalid_resolved_identities() {
+        for (control, element) in [("", 42), ("submit", MAX_SEMANTIC_ELEMENT + 1)] {
+            let result = SemanticActionResult {
+                action: SemanticAction::Activate,
+                control: control.to_owned(),
+                element,
+            };
+            assert!(
+                validate_semantic_action_result(
+                    &result,
+                    SemanticAction::Activate,
+                    &result.control,
+                    None,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selector_actions_never_dispatch_to_an_old_daemon() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let name = format!("selector-capability-test-{}", std::process::id());
+        let socket = socket_path(&name).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            assert!(matches!(
+                serde_json::from_slice::<Request>(&request).unwrap(),
+                Request::Ping
+            ));
+            stream
+                .write_all(
+                    &serde_json::to_vec(&Response {
+                        protocol_version: SEMANTIC_CONDITIONS_PROTOCOL_VERSION,
+                        ..Response::default()
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            listener
+        });
+        let selector = serde_json::from_value(serde_json::json!({"role": "button"})).unwrap();
+        let error = semantic_selector_action_in(
+            &name,
+            None,
+            None,
+            SemanticAction::Activate,
+            &selector,
+            None,
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        let listener = server.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("restart it with the current terma")
+        );
+        drop(listener);
+        fs::remove_file(socket).unwrap();
     }
 
     #[cfg(unix)]

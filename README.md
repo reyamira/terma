@@ -389,10 +389,19 @@ import { provideTerma } from "@terma/opentui"
 
 const semanticProvider = provideTerma(renderer, {
   application: { name: "my-tui", version: "1.0.0" },
+  semantics: {
+    profile: { role: "dialog", name: "Profile" },
+    save: { role: "button", name: "Save Changes" },
+  },
 })
 
 renderer.once("destroy", () => semanticProvider.close())
 ```
+
+Explicit metadata supplies role and accessible name without changing visible text.
+It also includes visible, non-interactive containers in the semantic tree.
+`semanticSnapshot(renderer, { semantics })` accepts the same metadata.
+Snapshot v1 nodes can include `parent`, the nearest semantic ancestor's ID.
 
 See [docs/semantic-protocol.md](docs/semantic-protocol.md) for the version 1 handshake, snapshots,
 opt-in actions and events, limits, and timeout behavior.
@@ -408,23 +417,55 @@ provideTerma(renderer, {
 })
 ```
 
-Inspect each node's `actions` and use its exact `id`, not its label.
+Inspect each node's `actions`. Target its exact ID or discover it by role and accessible name.
 If the current `submit` node has `element: 42`, you can require that element before activation:
 
 ```bash
 terma show demo --format semantic
 terma act demo focus editor
 terma act demo activate submit --element 42
+terma act demo activate --role button --label "Save Changes" --within profile
+terma act demo focus --label "Email"
 ```
 
 MCP `get_semantic_snapshot {"name":"demo"}` returns `{snapshot}`.
 Call `semantic_action` with `{"name":"demo","action":"activate","control":"submit","element":42}`.
+Or use `{"name":"demo","action":"activate","selector":{"role":"button","name":"Save Changes","within":[{"control":"profile"}]}}`.
+Supply exactly one of `control` or a direct `selector` object.
 Both CLI and MCP actions return a receipt with `action`, `control`, and `element`.
 Use the same `--pane` or `--window` (MCP `pane` or `window`) for discovery and action. Neither changes workspace selection.
 
 The default action deadline is 1000 ms. Set `--deadline-ms` or `deadlineMs` to 1–30000 ms.
 If the connection drops or the deadline expires, check the app before repeating an action. The handler might have run.
 Restart older daemons before using actions. Applications without `semantic.actions` remain read-only through this interface.
+Named-session selector actions require daemon v16; selector waits and assertions reuse v15 snapshot support.
+Selector actions resolve a fresh provider snapshot, then dispatch once with its exact ID and element in the same pane.
+This guards identity, not atomic name or role equality if the same element changes after discovery.
+There is no mouse fallback, retry, or replay.
+
+### Role And Accessible Name Selectors
+
+Role and name matching is exact and case-sensitive against node `role` and `label`, including label fallbacks.
+When both are supplied, both must match.
+Each role, name, and control ID contains 1–256 UTF-8 bytes.
+Use positional session and action/state first, then one target form:
+
+```bash
+terma act app activate --role button --label "Save Changes" --within profile
+terma wait-semantic app enabled --label "Save Changes" --within profile
+terma assert-semantic app available --selector '{"role":"button","name":"Save Changes","within":[{"role":"dialog","name":"Profile"}]}'
+```
+
+Choose a positional ID, `--role ROLE [--label NAME]`, `--label NAME`, or `--selector JSON`.
+`--within ID` scopes role/label shorthand to an exact ancestor.
+Do not combine JSON selectors with positional IDs or shorthand flags.
+JSON `within` permits at most eight scopes, outermost first.
+Each scope uses role, name, or both, or `control` alone.
+Each scope must uniquely resolve before searching its strict descendants.
+The final target must be a strict descendant of the final scope, not that scope itself.
+Omitted or empty scopes search all nodes; a missing scope means no matching descendant.
+Ambiguous scopes or multiple targets always fail before state or element filtering, including `absent` and negated assertions.
+Terma never picks the first match. Errors do not expose actual labels or arbitrary provider output.
 
 ### Semantic Conditions
 
@@ -434,9 +475,10 @@ Check application state without sending input or performing semantic actions:
 terma wait-semantic app enabled submit
 terma assert-semantic app focused editor
 terma wait-semantic workspace enabled submit --pane 3 --element 42 --timeout 10000
+terma wait-semantic app enabled --role button --label "Save Changes" --within profile
 ```
 
-Use an exact snapshot node `id` of 1–256 UTF-8 bytes, not a label.
+Use an exact snapshot node ID or a [role/name selector](#role-and-accessible-name-selectors).
 
 | State | Required snapshot state |
 | --- | --- |
@@ -447,7 +489,7 @@ Use an exact snapshot node `id` of 1–256 UTF-8 bytes, not a label.
 
 Both commands accept `--window NAME` or `--pane ID`, but not both.
 They bind the resolved pane once, even when workspace selection changes or the pane moves.
-Without a selector, they bind the current active pane. Direct sessions use pane 0.
+Without a pane or window target, they bind the current active pane. Direct sessions use pane 0.
 Use the same pane for discovery and checks.
 Optional `--element N` rejects replacement controls with the same ID.
 It accepts nonnegative JavaScript safe integers and cannot accompany `absent`.
@@ -461,7 +503,9 @@ Success prints one JSON object, for example:
 {"control":"submit","state":"enabled","pane":3,"element":42}
 ```
 
-An `absent` match omits `element`.
+An ID-based `absent` match retains `control` and omits `element`.
+A selector-based `absent` match returns only `{state: "absent", pane}`.
+All other successful matches include the resolved `control` and `element`.
 A false assertion, wait timeout, provider error, lost target, or lost subscription fails with an actionable error.
 Errors do not expose labels or snapshot contents.
 
@@ -477,11 +521,13 @@ Existing text `wait` behavior and public event fields stay unchanged.
 
 | MCP tool | Arguments |
 | --- | --- |
-| `wait_semantic` | `{name, state, control, element?, pane?, window?, timeoutMs?}` |
-| `assert_semantic` | `{name, state, control, element?, pane?, window?, deadlineMs?}` |
+| `wait_semantic` | `{name, state, control?, selector?, element?, pane?, window?, timeoutMs?}` |
+| `assert_semantic` | `{name, state, control?, selector?, element?, pane?, window?, deadlineMs?}` |
 
 For example, call `wait_semantic` with `{"name":"app","state":"enabled","control":"submit"}`.
 Call `assert_semantic` with `{"name":"app","state":"focused","control":"editor"}`.
+For role/name discovery, replace `control` with `"selector":{"role":"button","name":"Save Changes"}`.
+Supply exactly one of `control` and `selector`.
 MCP uses the same limits, state meanings, selectors, and success fields.
 Rust callers use [`session::conditions`](docs/rust-library.md#semantic-conditions).
 
@@ -643,15 +689,18 @@ or `session.mouse.drag(2, 1, 8, 3)`. These methods use zero-based cells, not pix
 With `host: "opentui"`, cooperating providers support semantic locators and the existing `session.semantic` methods:
 
 ```ts
-const submit = session.locator("submit")
+const submit = session.getByRole("dialog", { name: "Profile" })
+  .getByRole("button", { name: "Save Changes" })
 const { element } = await submit.waitFor("enabled")
 await submit.click({ element })
 await expect(submit).toHaveSemanticState("enabled")
 await expect(submit).not.toHaveSemanticState("disabled")
 ```
 
-`session.locator("submit")` synchronously returns the exported `SemanticLocator`.
-Every call resolves the exact ID afresh; it never caches an element handle.
+`session.locator("submit")` still selects an exact ID.
+`session.getByRole(role, { name? }?)` and `session.getByLabel(name)` return a `SemanticLocator` synchronously.
+Both methods chain from any locator, including `session.locator(id)` as an exact ancestor scope.
+Every operation resolves fresh state; it never caches an element handle or resolved ID.
 Use `submit.waitFor("enabled", { timeoutMs?, element? })`, `submit.assert("focused", { deadlineMs?, element? })`,
 `submit.focus({ deadlineMs?, element? })`, or `submit.click({ deadlineMs?, element? })`.
 These option shapes describe optional fields; all options are optional.

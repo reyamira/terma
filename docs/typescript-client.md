@@ -113,21 +113,45 @@ await using session = await terminal.launch({
   command: ["my-tui"],
   host: "opentui",
 })
-const submit = session.locator("submit")
+const submit = session.getByRole("dialog", { name: "Profile" })
+  .getByRole("button", { name: "Save Changes" })
 const { element } = await submit.waitFor("enabled")
 await submit.focus({ element })
 await expect(submit).toHaveSemanticState("focused", { element })
 await submit.click({ element })
 ```
 
-Use an exact control ID of 1–256 UTF-8 bytes, not a label.
-The optional `element` guard rejects replacement controls with the same ID.
-It accepts nonnegative JavaScript safe integers and cannot accompany `absent`.
-Actions return `{action, control, element}`.
+Use `session.locator("submit")` for an exact control ID.
+Use `session.getByRole(role, { name? }?)` or `session.getByLabel(name)` for role or accessible name discovery.
+These methods return the exported `SemanticLocator` synchronously.
+All locator forms support `click`, `focus`, `waitFor`, `assert`, and the Vitest matcher.
 
-`session.locator("submit")` returns the exported `SemanticLocator` synchronously.
-Each locator call resolves the exact ID afresh; it never caches an element handle.
-The locator methods preserve the existing typed semantic receipts and element guard rules.
+```ts
+const save = session.locator("profile").getByRole("button", { name: "Save Changes" })
+const email = session.getByLabel("Email")
+await email.focus()
+await save.waitFor("enabled")
+await expect(save).toHaveSemanticState("enabled")
+await save.click()
+```
+
+`getByRole` and `getByLabel` also chain from any `SemanticLocator`.
+Each chained locator searches strict descendants of its uniquely resolved scope, not the scope itself.
+Chains permit at most eight scopes, outermost first.
+A missing scope means no matching descendant.
+Ambiguous scopes or multiple target matches fail before state or element filtering, including `absent` and `.not`.
+Terma never uses state to choose between matches.
+
+Role and name matching is exact and case-sensitive.
+Both supplied fields must match node `role` and `label`, including the label fallback.
+IDs, roles, and names each contain 1–256 UTF-8 bytes.
+Each operation resolves fresh state; locators never cache element handles or resolved IDs.
+Selector actions resolve a fresh snapshot, then dispatch one exact ID action guarded by its element.
+This does not make name or role equality atomic if the same element changes after discovery.
+The optional `element` guard also rejects replacement controls with the same ID.
+It accepts nonnegative JavaScript safe integers and cannot accompany `absent`.
+Actions return `{action, control, element}` with the resolved ID.
+The locator methods preserve typed semantic receipts and element guard rules.
 All options and their fields are optional:
 
 | Locator method | Options | Result |
@@ -144,6 +168,9 @@ It does not wait automatically, send mouse input, or replay the action.
 The example above explicitly passes the receipt from `waitFor` as a guard.
 After a timeout or disconnect, inspect state before another activation; the handler might have run.
 
+The `session.semantic` methods accept an ID string or a `SemanticSelector` as `control`.
+For example, `session.semantic.focus({ role: "textbox", name: "Email" })` focuses the matching textbox.
+Use `within: [{ control: "profile" }]` to search inside an ID, or `within: [{ role: "dialog", name: "Profile" }]` to search inside a named dialog.
 All semantic operations are asynchronous; locator creation is synchronous:
 
 | Method | Options | Result |
@@ -155,9 +182,11 @@ All semantic operations are asynchronous; locator creation is synchronous:
 
 States are `available`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
 `available` includes disabled controls; all states except `absent` require the control to exist.
-`absent` requires a real provider snapshot without the ID and returns `{control, state: "absent", pane: 0}`, without `element`.
+`absent` requires a real provider snapshot without a match.
+An ID locator returns `{control, state: "absent", pane: 0}`.
+A role/name locator returns `{state: "absent", pane: 0}`, without `control` or `element`.
 An unavailable provider's empty snapshot fallback cannot prove absence.
-Other successful condition receipts include `element`.
+Other successful condition receipts include the resolved `control` and `element`.
 
 `assert` checks once; its read deadline and action deadlines default to 1000 ms.
 `waitFor` defaults to 5000 ms.
@@ -165,6 +194,8 @@ All limits accept integer milliseconds from 1 through 30000 and cover the comple
 The client rejects unsafe, fractional, or nonfinite numeric options locally with `RangeError`.
 A timeout, invalid request, stale element, provider error, or session closure rejects.
 Actions never retry automatically.
+Named-session selector actions require daemon v16; selector waits and assertions reuse v15 snapshot support.
+The TypeScript driver uses embedded sessions rather than named-session daemons.
 
 Waits check state, subscribe, and check again before waiting.
 A snapshot-only provider can satisfy the initial check.
@@ -212,6 +243,7 @@ await expect(submit).toHaveSemanticState("enabled", { deadlineMs: 1000 })
 await expect(submit).not.toHaveSemanticState("disabled")
 await expect(session).toHaveSemanticState("submit", "enabled")
 await expect(session.semantic).not.toHaveSemanticState("submit", "disabled")
+await expect(session).toHaveSemanticState({ role: "textbox", name: "Email" }, "focused")
 ```
 
 The locator matcher accepts `await expect(submit).toHaveSemanticState(state, options?)`, including `.not`.

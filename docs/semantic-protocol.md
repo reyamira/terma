@@ -50,12 +50,62 @@ or an application error:
 `error.code` and `error.message` must be strings. Terma preserves the provider's JSON
 value without imposing an application-specific schema. The official OpenTUI adapter emits
 `terma-semantic-snapshot-v1`, whose `nodes` contain unique `id`, `role`, optional `label`, numeric
-`element`, `focused`, and `disabled` fields.
+`element`, `focused`, and `disabled` fields. Optional `parent` is the nearest semantic ancestor's ID.
+Roots omit `parent`. This additive field does not change snapshot format v1.
 
 `terma show NAME --format semantic` uses `--deadline-ms` as one absolute deadline across the named
 session request and application response; the default is 1000 ms. A timeout closes the provider
 connection so a late reply cannot be mistaken for a later request. Providers should reconnect after
 an established connection closes. The official OpenTUI adapter does this automatically.
+
+## Role And Accessible Name Discovery
+
+Actions and conditions accept exactly one target: the existing `control` string or a `selector` object.
+ID-only requests remain unchanged.
+
+```json
+{"selector":{"role":"button","name":"Save Changes","within":[{"role":"dialog","name":"Profile"},{"control":"form"}]}}
+```
+
+A selector has optional `role`, `name`, and `within` fields, with at least one of `role` or `name` required.
+Matching is exact and case-sensitive, not substring or regular-expression matching.
+`role` compares against node `role`; the accessible name compares against node `label`, including its fallback.
+When both fields are present, both must match.
+Each role, name, and control ID contains 1–256 UTF-8 bytes.
+Unknown fields and malformed shapes are rejected.
+
+`within` contains at most eight scopes, outermost first.
+Each scope uses `role`, `name`, or both, or uses only `control` for an exact ID.
+Do not combine `control` with role or name in a scope.
+Each scope must resolve uniquely before the next scope searches its strict descendants.
+The final target must be a strict descendant of the last scope; a scope never matches itself.
+An omitted or empty `within` searches all snapshot nodes.
+A missing scope means no matching descendant.
+
+Multiple target matches or ambiguous scopes always fail before state or element filtering.
+This also applies to `absent`, disabled targets, and negated assertions.
+Terma never picks the first match or uses state to disambiguate.
+Ambiguity errors do not expose actual labels or arbitrary provider output.
+
+The OpenTUI adapter can set explicit metadata keyed by renderable ID:
+
+```ts
+provideTerma(renderer, {
+  application: { name: "my-tui" },
+  semantics: {
+    profile: { role: "dialog", name: "Profile" },
+    save: { role: "button", name: "Save Changes" },
+  },
+  actions: { activate: { save: saveProfile } },
+})
+const snapshot = semanticSnapshot(renderer, {
+  semantics: { profile: { role: "dialog", name: "Profile" } },
+})
+```
+
+Metadata supplies semantic role and accessible name without changing visible text.
+Visible metadata-tagged containers appear even when they are not interactive.
+Parent links follow semantic ancestry, skipping renderables absent from the semantic snapshot.
 
 ## Semantic Conditions
 
@@ -66,6 +116,9 @@ The application socket remains version 1.
 ```bash
 terma wait-semantic app enabled submit
 terma assert-semantic app focused editor
+terma wait-semantic app enabled --role button --label "Save Changes" --within profile
+terma assert-semantic app available --label "Profile"
+terma assert-semantic app absent --selector '{"role":"dialog","name":"Profile"}'
 ```
 
 `STATE` is `available`, `absent`, `enabled`, `disabled`, `focused`, or `unfocused`.
@@ -73,13 +126,17 @@ terma assert-semantic app focused editor
 `absent` requires an actual provider snapshot without the control.
 The unavailable-provider empty fallback cannot establish absence.
 The other four states require a present control with the requested disabled or focus state.
-Control matching uses the exact node `id` of 1–256 UTF-8 bytes.
+Control matching uses the exact node `id` of 1–256 UTF-8 bytes, or the selector rules above.
 Optional `--element N` requires a matching nonnegative JavaScript safe integer and rejects replacements with the same ID.
 An element guard cannot accompany `absent`.
+Use positional `NAME STATE` before target flags.
+Choose a positional ID, `--role ROLE [--label NAME]`, `--label NAME`, or `--selector JSON`.
+`--within ID` scopes the role/label shorthand to one exact ancestor ID.
+Do not combine `--selector` with positional ID or shorthand target flags.
 
 Both commands accept `--window NAME` or `--pane ID`, but not both.
 They resolve and bind one stable pane before checking state.
-Without a selector, they bind the current active pane; direct sessions use pane 0.
+Without a pane or window target, they bind the current active pane; direct sessions use pane 0.
 Later selection changes or pane moves do not retarget the check.
 Neither command sends input, performs semantic actions, or changes workspace selection.
 
@@ -97,14 +154,19 @@ Existing text waits remain unchanged.
 Both accept 1–30000 ms and include all operation phases in that deadline.
 A false assertion, timeout, provider error, target loss, or subscription loss fails with an actionable error.
 Errors contain no labels or snapshot contents.
-Success contains `{control, state, pane, element?}` and omits `element` for `absent`.
+Present matches return `{control, state, pane, element}` with the resolved ID and element.
+ID-based absence returns `{control, state: "absent", pane}`.
+Selector-based absence returns only `{state: "absent", pane}`, without `control` or `element`.
 
 MCP exposes these read-only tools with the same limits and success fields:
 
 | Tool | Arguments |
 | --- | --- |
-| `wait_semantic` | `{name, state, control, element?, pane?, window?, timeoutMs?}` |
-| `assert_semantic` | `{name, state, control, element?, pane?, window?, deadlineMs?}` |
+| `wait_semantic` | `{name, state, control?, selector?, element?, pane?, window?, timeoutMs?}` |
+| `assert_semantic` | `{name, state, control?, selector?, element?, pane?, window?, deadlineMs?}` |
+
+Supply exactly one of `control` or a direct `selector` object, not a JSON string.
+Named-session selector waits and assertions reuse v15 snapshot support; they do not require daemon v16.
 
 Rust exposes asynchronous `session::conditions::wait_semantic_in` and synchronous `assert_semantic_in`.
 See [the Rust API](rust-library.md#semantic-conditions) for their signatures and match types.
@@ -114,6 +176,27 @@ See [the Rust API](rust-library.md#semantic-conditions) for their signatures and
 Applications opt in by adding `semantic.actions` alongside `semantic.snapshot` in the version 1 hello.
 OpenTUI nodes can then include `actions`, an array of supported names such as `["focus","activate"]`.
 Do not infer an action from a label or role. The client must have permission to perform it.
+
+CLI accepts positional `NAME ACTION` followed by the same target forms as conditions:
+
+```bash
+terma act app activate --role button --label "Save Changes" --within profile
+terma act app focus --label "Email"
+terma act app activate --selector '{"role":"button","name":"Save Changes","within":[{"role":"dialog","name":"Profile"}]}'
+```
+
+MCP keeps `semantic_action` and accepts `{name, action, control?, selector?, element?, pane?, window?, deadlineMs?}`.
+Supply exactly one of `control` or `selector`.
+Named-session selector actions require daemon v16; restart an older daemon when requested.
+No application protocol capability or version changes.
+
+Terma resolves role and name from a fresh provider snapshot in the bound pane.
+It then dispatches one exact ID action, guarded by that snapshot's element, in the same pane.
+Discovery and dispatch use the same provider connection. A replacement provider cannot receive an action selected from the previous provider's snapshot.
+An explicit element guard must also match.
+There is no mouse fallback, retry, or replay.
+The ID and element guard rejects replacements, but does not make the name or role atomic with dispatch.
+If the same element changes name or role after discovery, the action can still run.
 
 Terma sends a single request with a unique connection-local request `id` and an absolute deadline in Unix milliseconds:
 

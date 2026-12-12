@@ -34,6 +34,48 @@ numeric element handles without requiring every application to maintain its own 
 `elements(renderer)` and `semanticSnapshot(renderer)` are also exported for tests and custom
 integrations.
 
+## Roles And Accessible Names
+
+Set explicit metadata by renderable ID when inferred roles or labels do not describe the UI:
+
+```ts
+const semantics = {
+  profile: { role: "dialog", name: "Profile" },
+  save: { role: "button", name: "Save Changes" },
+}
+provideTerma(renderer, {
+  application: { name: "my-tui" },
+  semantics,
+  actions: { activate: { save: saveProfile } },
+})
+const snapshot = semanticSnapshot(renderer, { semantics })
+```
+
+Metadata supplies node `role` and `label` without changing visible text.
+Visible metadata-tagged containers appear even when they are not interactive.
+Snapshot v1 nodes can include `parent`, the nearest semantic ancestor's ID.
+Roots omit `parent`; ancestry skips renderables absent from the semantic snapshot.
+Existing ID discovery and label fallbacks remain available.
+
+```bash
+terma act app activate --role button --label "Save Changes" --within profile
+terma wait-semantic app enabled --role button --label "Save Changes" --within profile
+terma assert-semantic app available --label "Profile"
+```
+
+Selectors match exact, case-sensitive roles and accessible names; both fields must match when supplied.
+Each role, name, and control ID contains 1–256 UTF-8 bytes.
+`--within ID` searches strict descendants of that exact ancestor, not the ancestor itself.
+Use `--selector JSON` for up to eight nested scopes, outermost first:
+
+```bash
+terma act app activate --selector '{"role":"button","name":"Save Changes","within":[{"role":"dialog","name":"Profile"}]}'
+```
+
+Every scope must uniquely resolve before descendant matching; a missing scope means no matching descendant.
+Ambiguous scopes or targets fail before state or element filtering, even for `absent`.
+See the source checkout's `docs/semantic-protocol.md` for full selector and wire rules.
+
 ## Semantic actions
 
 Providers are read-only by default. To enable focus and expose a specific activation handler, pass `actions` at startup:
@@ -55,6 +97,10 @@ Only register handlers that a local Terma client may invoke. Keep authorization 
 Read `terma show app --format semantic` for node `actions`. Use `terma act app focus editor` or `terma act app activate submit`.
 Pass `--element` with the node's current numeric handle to reject a replacement. IDs match exactly, including any suffix.
 The provider checks the live tree before dispatch. If an action times out, its handler may still finish.
+Selector actions resolve a fresh snapshot, then dispatch once with its exact ID and element in the same pane.
+This guards identity, not name or role changes on the same element after the snapshot.
+No action uses mouse fallback or automatic retries.
+Named-session selector actions require daemon v16; selector conditions reuse v15 snapshots.
 
 ## Semantic events
 

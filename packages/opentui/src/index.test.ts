@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BoxRenderable, TextRenderable } from "@opentui/core"
+import { BoxRenderable, InputRenderable, TextRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { elements, provideTerma, semanticSnapshot } from "./index"
 import { provideSemanticSnapshot } from "./provider"
@@ -160,6 +160,118 @@ test("keeps generated semantic node ids unique", async () => {
   const ids = semanticSnapshot(setup.renderer).nodes.map((node) => node.id)
   expect(new Set(ids).size).toBe(ids.length)
   setup.renderer.destroy()
+})
+
+test("exposes explicit nested scopes and names without adding container actions", async () => {
+  const setup = await createTestRenderer({ width: 30, height: 10 })
+  const profile = new BoxRenderable(setup.renderer, { id: "profile", width: 20, height: 6 })
+  const settings = new BoxRenderable(setup.renderer, { id: "settings", width: 20, height: 4 })
+  const wrapper = new BoxRenderable(setup.renderer, { width: 20, height: 2 })
+  const save = new BoxRenderable(setup.renderer, { id: "save", focusable: true, width: 10, height: 1 })
+  const input = new InputRenderable(setup.renderer, { id: "display-name", width: 10, value: "Private value" })
+  wrapper.add(save)
+  settings.add(wrapper)
+  settings.add(input)
+  profile.add(settings)
+  setup.renderer.root.add(profile)
+  await setup.renderOnce()
+  const options = {
+    semantics: {
+      profile: { role: "dialog", name: "Profile" },
+      settings: { role: "group", name: "Settings" },
+      save: { role: "button", name: "Save Changes" },
+      "display-name": { role: "textbox", name: "Display Name" },
+    },
+    actions: { focus: true, activate: { profile: () => {}, settings: () => {}, save: () => {} } },
+  }
+  try {
+    expect(semanticSnapshot(setup.renderer, options).nodes).toEqual([
+      { id: "profile", role: "dialog", label: "Profile", element: profile.num, focused: false, disabled: false, actions: [] },
+      { id: "settings", role: "group", label: "Settings", parent: "profile", element: settings.num, focused: false, disabled: false, actions: [] },
+      { id: "save", role: "button", label: "Save Changes", parent: "settings", element: save.num, focused: false, disabled: false, actions: ["focus", "activate"] },
+      { id: "display-name", role: "textbox", label: "Display Name", parent: "settings", element: input.num, focused: false, disabled: false, actions: ["focus"] },
+    ])
+    expect(elements(setup.renderer).map((element) => element.id)).toEqual(["save", "display-name"])
+    input.focus()
+    await setup.renderOnce()
+    expect(semanticSnapshot(setup.renderer, options).nodes.find((node) => node.id === "display-name")).toMatchObject({
+      role: "textbox", label: "Display Name", parent: "settings", focused: true,
+    })
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("keeps interactive IDs when metadata-only scopes have colliding IDs", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const scope = new BoxRenderable(setup.renderer, { id: "same", width: 10, height: 3 })
+  const first = new BoxRenderable(setup.renderer, { id: "same", focusable: true, width: 5, height: 1 })
+  const second = new BoxRenderable(setup.renderer, { id: "same", focusable: true, width: 5, height: 1 })
+  scope.add(first)
+  scope.add(second)
+  setup.renderer.root.add(scope)
+  await setup.renderOnce()
+  try {
+    const before = semanticSnapshot(setup.renderer).nodes
+    const after = semanticSnapshot(setup.renderer, { semantics: { same: { role: "group", name: "Shared" } } }).nodes
+    const scopeId = after.find((node) => node.element === scope.num)!.id
+    expect(after.filter((node) => node.element !== scope.num).map((node) => node.id)).toEqual(before.map((node) => node.id))
+    expect(new Set(after.map((node) => node.id)).size).toBe(3)
+    expect(after.filter((node) => node.element !== scope.num).map((node) => node.parent)).toEqual([scopeId, scopeId])
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("uses only own semantic metadata entries including prototype-shaped IDs", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 8 })
+  const inherited = new BoxRenderable(setup.renderer, { id: "inherited", width: 5, height: 1 })
+  const own = new BoxRenderable(setup.renderer, { id: "own", width: 5, height: 1 })
+  const prototype = new BoxRenderable(setup.renderer, { id: "__proto__", width: 5, height: 1 })
+  const control = new BoxRenderable(setup.renderer, { id: "toString", focusable: true, width: 5, height: 1 })
+  for (const renderable of [inherited, own, prototype, control]) setup.renderer.root.add(renderable)
+  await setup.renderOnce()
+  const semantics = Object.create(
+    { inherited: { role: "dialog", name: "Not exposed" }, toString: { role: "button", name: "Not inherited" } },
+    {
+      own: { value: { name: "Own scope" } },
+      ["__proto__"]: { value: { role: "group", name: "Prototype scope" } },
+    },
+  )
+  try {
+    expect(semanticSnapshot(setup.renderer, { semantics }).nodes.map(({ id, role, label }) => ({ id, role, label }))).toEqual([
+      { id: "own", role: "control", label: "Own scope" },
+      { id: "__proto__", role: "group", label: "Prototype scope" },
+      { id: "toString", role: "control", label: "toString" },
+    ])
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("omits hidden, transparent and clipped metadata scopes and their descendants", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const hidden = new BoxRenderable(setup.renderer, { id: "hidden", visible: false, width: 5, height: 1 })
+  const faded = new BoxRenderable(setup.renderer, { id: "faded", opacity: 0, width: 5, height: 1 })
+  const clipped = new BoxRenderable(setup.renderer, {
+    id: "clipped", position: "absolute", left: 25, width: 5, height: 1,
+  })
+  for (const scope of [hidden, faded, clipped]) {
+    scope.add(new BoxRenderable(setup.renderer, { id: `${scope.id}-child`, focusable: true, width: 5, height: 1 }))
+    setup.renderer.root.add(scope)
+  }
+  await setup.renderOnce()
+  try {
+    expect(semanticSnapshot(setup.renderer, {
+      semantics: {
+        hidden: { role: "dialog", name: "Hidden" },
+        faded: { role: "group", name: "Transparent" },
+        clipped: { role: "group", name: "Outside" },
+      },
+    }).nodes).toEqual([])
+  } finally {
+    setup.renderer.destroy()
+  }
 })
 
 test("provides semantic snapshots over the discovered Terma socket", async () => {
@@ -540,6 +652,75 @@ test("reports only semantic changes from rendered state and explicit application
     await host.watch(true)
     expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
     setup.renderer.destroy()
+  } finally {
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("publishes explicit role, name and nearest parent changes from fresh provider snapshots", async () => {
+  const setup = await createTestRenderer({ width: 30, height: 8 })
+  const profile = new BoxRenderable(setup.renderer, { id: "profile", width: 20, height: 5 })
+  const group = new BoxRenderable(setup.renderer, { id: "group", width: 20, height: 3 })
+  const save = new BoxRenderable(setup.renderer, { id: "save", focusable: true, width: 10, height: 1 })
+  group.add(save)
+  profile.add(group)
+  setup.renderer.root.add(profile)
+  await setup.renderOnce()
+  const semantics: Record<string, { role?: string; name?: string }> = {
+    profile: { role: "dialog", name: "Profile" },
+    group: { role: "group", name: "Settings" },
+    save: { role: "button", name: "Save Changes" },
+  }
+  const host = await semanticHost()
+  let activations = 0
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    semantics,
+    actions: { focus: true, activate: { profile: () => { activations++ }, save: () => { activations++ } } },
+  })
+  const changed = (changes: string[], control?: string) => ({
+    type: "semantic.changed", changes, ...(control === undefined ? {} : { control }),
+  })
+  try {
+    await provider.ready
+    await host.watch(true, ["save"])
+    expect(await host.next("semantic.changed")).toEqual(changed(["baseline"]))
+    expect((await host.request({ type: "semantic.snapshot" })).value).toEqual(
+      semanticSnapshot(setup.renderer, { semantics, actions: { focus: true, activate: { profile: () => {}, save: () => {} } } }),
+    )
+    expect(await host.action("activate", "profile")).toMatchObject({
+      type: "error", error: { code: "ACTION_UNSUPPORTED" },
+    })
+    expect(activations).toBe(0)
+
+    semantics.save!.role = "menuitem"
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"], "save"))
+
+    semantics.save!.name = "Apply Changes"
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"], "save"))
+
+    delete semantics.group
+    await setup.renderOnce()
+    expect(await host.next("semantic.changed")).toEqual(changed(["removed", "updated"]))
+    expect(await host.next("semantic.changed")).toEqual(changed(["updated"], "save"))
+    const snapshot = await host.request({ type: "semantic.snapshot" })
+    expect(snapshot.value).toMatchObject({
+      nodes: [
+        { id: "profile", role: "dialog", label: "Profile" },
+        { id: "save", role: "menuitem", label: "Apply Changes", parent: "profile", actions: ["focus", "activate"] },
+      ],
+    })
+    expect(await host.action("activate", "save", { element: save.num })).toMatchObject({
+      type: "result", value: { action: "activate", control: "save", element: save.num },
+    })
+    expect(activations).toBe(1)
   } finally {
     provider.close()
     setup.renderer.destroy()

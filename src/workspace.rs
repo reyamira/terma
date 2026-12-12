@@ -855,6 +855,19 @@ impl Workspace {
             .semantic_action(action, control, element, timeout)
     }
 
+    pub(crate) fn semantic_selector_action_in(
+        &mut self,
+        name: Option<&str>,
+        pane: Option<PaneId>,
+        action: crate::session::SemanticAction,
+        selector: &crate::session::conditions::SemanticSelector,
+        element: Option<u64>,
+        timeout: Duration,
+    ) -> Result<crate::session::SemanticActionResult> {
+        let session = self.semantic_target(name, pane)?.1;
+        crate::session::conditions::act_on_selector(session, action, selector, element, timeout)
+    }
+
     fn semantic_target(
         &mut self,
         name: Option<&str>,
