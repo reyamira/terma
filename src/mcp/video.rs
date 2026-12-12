@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use rmcp::model::{CallToolResult, ContentBlock};
 
-use crate::operations::recording::{VideoRequest, local_file};
+use crate::operations::recording::{VideoArtifact, VideoRequest, local_file};
 
 pub(super) fn export(
     request: VideoRequest,
@@ -172,9 +172,12 @@ fn export_staged(
             )
         }
     })?;
-    let path = output.to_string_lossy();
-    let mut result = CallToolResult::structured(serde_json::json!({ "path": path }));
-    result.content = vec![ContentBlock::text(format!("Exported video to {path}"))];
+    let artifact = VideoArtifact {
+        path: output.to_string_lossy().into_owned(),
+    };
+    let receipt = format!("Exported video to {}", artifact.path);
+    let mut result = CallToolResult::structured(serde_json::to_value(artifact)?);
+    result.content = vec![ContentBlock::text(receipt)];
     Ok(Some(result))
 }
 

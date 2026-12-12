@@ -29,7 +29,16 @@ pub use selector::{SemanticQuery, SemanticRelative, SemanticScope, SemanticSelec
 
 /// A state of the current control, not the name of an event that may have happened earlier.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    clap::ValueEnum,
+    schemars::JsonSchema,
+    ts_rs::TS,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum SemanticState {
@@ -45,23 +54,26 @@ pub enum SemanticState {
 }
 
 /// The observed pane and element can guard a subsequent semantic action.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 pub struct SemanticMatch {
     pub control: String,
     pub state: SemanticState,
     pub pane: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub element: Option<u64>,
 }
 
 /// Only a selector that matched `absent` lacks a resolved control ID.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 pub struct QueryMatch {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub control: Option<String>,
     pub state: SemanticState,
     pub pane: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub element: Option<u64>,
 }
 

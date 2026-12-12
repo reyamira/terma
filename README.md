@@ -162,6 +162,8 @@ Screen reads and input work without app integration. Semantic controls require a
 
 ### MCP tool reference
 
+For an existing MCP connection, use [typed named-session requests](docs/typescript-client.md#named-session-tools) from `@terma/test`.
+
 <details>
 <summary>Show tools by task</summary>
 

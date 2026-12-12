@@ -10,7 +10,9 @@ mod hub;
 pub(crate) use hub::{Hub, Layout, Source, Window};
 
 /// A notification describes activity, not the contents of a terminal frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum EventKind {
     Ready,
@@ -36,6 +38,7 @@ pub enum EventKind {
     Serialize,
     Deserialize,
     schemars::JsonSchema,
+    ts_rs::TS,
     clap::ValueEnum,
 )]
 #[serde(rename_all = "lowercase")]
@@ -101,7 +104,7 @@ impl SemanticFilter {
 }
 
 /// Changes are coalesced per daemon turn. Sequence numbers are local to one subscription.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 pub struct Event {
     pub seq: u64,
     pub kind: EventKind,

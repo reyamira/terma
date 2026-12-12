@@ -424,12 +424,15 @@ struct Cli {
 enum Command {
     /// Print the visible screen of a session, command, or terminal stream.
     #[command(after_help = SHOW_HELP)]
+    #[command(name = terma::operations::cli::get_screen)]
     Show(ShowArgs),
     /// Save selected artifact formats from a session, command, or terminal stream.
     #[command(after_help = SAVE_HELP)]
+    #[command(name = terma::operations::cli::save_screen)]
     Save(SaveArgs),
     /// Launch a named persistent terminal application for an agent.
     #[command(after_help = START_HELP)]
+    #[command(name = terma::operations::cli::start_session)]
     Start(lifecycle::Start),
     /// Play a validated deterministic terminal demo script.
     #[command(after_help = PLAY_HELP)]
@@ -441,33 +444,43 @@ enum Command {
     #[command(after_help = ATTACH_HELP)]
     Attach(AttachArgs),
     /// Wait until a named session includes visible text.
+    #[command(name = terma::operations::cli::wait_for_text)]
     Wait(terminal::Wait),
     /// Wait until a semantic control has the requested state.
     #[command(after_help = SEMANTIC_CONDITION_HELP)]
+    #[command(name = terma::operations::cli::wait_semantic)]
     WaitSemantic(WaitSemanticArgs),
     /// Check one fresh semantic snapshot for a control state.
     #[command(after_help = SEMANTIC_CONDITION_HELP)]
+    #[command(name = terma::operations::cli::assert_semantic)]
     AssertSemantic(AssertSemanticArgs),
     /// Count or list controls from one fresh semantic snapshot.
     #[command(after_help = SEMANTIC_QUERY_HELP)]
+    #[command(name = terma::operations::cli::query_semantic)]
     QuerySemantic(QuerySemanticArgs),
     /// Wait until a semantic query has exactly the requested number of matches.
     #[command(after_help = SEMANTIC_COUNT_HELP)]
+    #[command(name = terma::operations::cli::wait_semantic_count)]
     WaitCount(WaitCountArgs),
     /// Check one fresh semantic snapshot for an exact match count.
     #[command(after_help = SEMANTIC_COUNT_HELP)]
+    #[command(name = terma::operations::cli::assert_semantic_count)]
     AssertCount(AssertCountArgs),
     /// Stream live session notifications as JSON Lines.
     #[command(after_help = EVENTS_HELP)]
+    #[command(name = terma::operations::cli::subscribe_events)]
     Events(SubscribeRequest),
     /// Focus or activate a semantic control by ID, role or name.
     #[command(after_help = ACT_HELP)]
+    #[command(name = terma::operations::cli::semantic_action)]
     Act(ActArgs),
     /// Send ordered input to a named session.
     #[command(after_help = SEND_HELP)]
+    #[command(name = terma::operations::cli::send_input)]
     Send(SendArgs),
     /// Send input, optionally wait for visible text, and print the resulting screen.
     #[command(after_help = INTERACT_HELP)]
+    #[command(name = terma::operations::cli::interact)]
     Interact(InteractArgs),
     /// Send a primary mouse click to a live session.
     #[command(after_help = CLICK_HELP)]
@@ -476,57 +489,81 @@ enum Command {
     #[command(after_help = DRAG_HELP)]
     Drag(DragArgs),
     /// Inspect lifecycle state and launch settings of a named session.
+    #[command(name = terma::operations::cli::get_session_status)]
     Status(StatusArgs),
     /// List named local sessions and their states.
+    #[command(name = terma::operations::cli::list_sessions)]
     List(ListArgs),
     /// Remove retained exited sessions and stale sockets.
     Prune(PruneArgs),
     /// List panes in a running workspace.
+    #[command(name = terma::operations::cli::list_panes)]
     Panes(PanesArgs),
     /// List named windows in a running workspace.
+    #[command(name = terma::operations::cli::list_windows)]
     Windows(WindowsArgs),
     /// Resolve this pane's authoritative workspace, window, and pane identity.
+    #[command(name = terma::operations::cli::get_workspace_context)]
     Current(CurrentArgs),
     /// Move a live workspace tab strip between the top and bottom.
+    #[command(name = terma::operations::cli::set_workspace_tab_position)]
     TabPosition(TabPositionArgs),
     /// Reorder one workspace window.
+    #[command(name = terma::operations::cli::move_workspace_window)]
     MoveWindow(MoveWindowArgs),
     /// Create and select a named workspace window.
+    #[command(name = terma::operations::cli::create_workspace_window)]
     NewWindow(NewWindowArgs),
     /// Select one named workspace window for the attached terminal.
+    #[command(name = terma::operations::cli::select_workspace_window)]
     SelectWindow(WindowActionArgs),
     /// Rename one workspace window.
+    #[command(name = terma::operations::cli::rename_workspace_window)]
     RenameWindow(RenameWindowArgs),
     /// Terminate one workspace window and all of its panes.
+    #[command(name = terma::operations::cli::close_workspace_window)]
     CloseWindow(WindowActionArgs),
     /// Declaratively arrange one, two, or four workspace panes.
+    #[command(name = terma::operations::cli::set_workspace_layout)]
     Layout(LayoutArgs),
     /// Intentionally move human focus to one workspace pane.
+    #[command(name = terma::operations::cli::focus_workspace_pane)]
     Focus(PaneActionArgs),
     /// Terminate exactly one workspace pane.
+    #[command(name = terma::operations::cli::close_workspace_pane)]
     ClosePane(PaneActionArgs),
     /// Move one running pane into another named window without restarting it.
+    #[command(name = terma::operations::cli::move_workspace_pane)]
     MovePane(MovePaneArgs),
     /// Grow one pane toward a neighboring boundary.
+    #[command(name = terma::operations::cli::resize_workspace_pane)]
     ResizePane(ResizePaneArgs),
     /// Toggle one pane between its split and full-window presentation.
+    #[command(name = terma::operations::cli::toggle_workspace_zoom)]
     ZoomPane(PaneActionArgs),
     /// Resize a named live session.
+    #[command(name = terma::operations::cli::resize_session)]
     Resize(terminal::Resize),
     /// Add a named moment to an active recording for later editing.
     #[command(after_help = MARK_HELP)]
+    #[command(name = terma::operations::cli::mark_recording)]
     Mark(MarkRequest),
     /// List named moments in a recording.
     #[command(after_help = MARKERS_HELP)]
+    #[command(name = terma::operations::cli::list_markers)]
     Markers(MarkersArgs),
     /// Print retained readable terminal output or exact ANSI/VT bytes.
+    #[command(name = terma::operations::cli::get_logs)]
     Logs(terminal::Logs),
     /// Restart a named session, reusing launch settings by default.
+    #[command(name = terma::operations::cli::restart_session)]
     Restart(lifecycle::Restart),
     /// Terminate a named session.
+    #[command(name = terma::operations::cli::stop_session)]
     Stop(lifecycle::Target),
     /// Export a video from a recorded persistent session.
     #[command(after_help = VIDEO_HELP)]
+    #[command(name = terma::operations::cli::export_video)]
     Video(VideoArgs),
     /// Serve isolated sessions for external testing clients.
     #[command(after_help = DRIVER_HELP)]
@@ -3003,59 +3040,54 @@ mod tests {
         use clap::CommandFactory;
         use operation_contract::Surface;
         let cli = Cli::command();
-        for registry in [
-            terma::operations::registry(),
-            terma::operations::interactive_registry(),
-        ] {
-            let operations = registry.operations(Surface::Cli);
-            for operation in operations.as_array().unwrap() {
-                let name = operation["tool"].as_str().unwrap();
-                let command = cli
-                    .find_subcommand(name)
-                    .expect("missing named-session command");
-                let mut actual: Vec<_> = command
-                    .get_arguments()
-                    .map(|arg| arg.get_long().unwrap_or_else(|| arg.get_id().as_str()))
-                    .filter(|id| !matches!(*id, "json" | "stdin"))
-                    .collect();
-                let mut expected: Vec<_> = operation["inputSchema"]["properties"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .map(String::as_str)
-                    .collect();
-                // These commands also handle other sources and rendering options.
-                if matches!(name, "show" | "save" | "video") {
-                    for field in expected {
-                        assert!(actual.contains(&field), "{name} is missing {field}");
-                    }
-                    continue;
+        let operations = terma::operations::registry().operations(Surface::Cli);
+        for operation in operations.as_array().unwrap() {
+            let name = operation["tool"].as_str().unwrap();
+            let command = cli
+                .find_subcommand(name)
+                .expect("missing named-session command");
+            let mut actual: Vec<_> = command
+                .get_arguments()
+                .map(|arg| arg.get_long().unwrap_or_else(|| arg.get_id().as_str()))
+                .filter(|id| !matches!(*id, "json" | "stdin"))
+                .collect();
+            let mut expected: Vec<_> = operation["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            // These commands also handle other sources and rendering options.
+            if matches!(name, "show" | "save" | "video") {
+                for field in expected {
+                    assert!(actual.contains(&field), "{name} is missing {field}");
                 }
-                if name == "layout" {
-                    assert!(actual.contains(&"grid"));
-                    actual.retain(|id| *id != "grid");
-                    actual.extend(["columns", "rows"]);
-                }
-                if actual.contains(&"selector") {
-                    // The CLI folds discovery flags into a single selector object.
-                    actual.retain(|id| {
-                        !matches!(
-                            *id,
-                            "role"
-                                | "label"
-                                | "within"
-                                | "index"
-                                | "first"
-                                | "last"
-                                | "has"
-                                | "has-not"
-                        )
-                    });
-                }
-                actual.sort();
-                expected.sort();
-                assert_eq!(actual, expected, "{name}");
+                continue;
             }
+            if name == "layout" {
+                assert!(actual.contains(&"grid"));
+                actual.retain(|id| *id != "grid");
+                actual.extend(["columns", "rows"]);
+            }
+            if actual.contains(&"selector") {
+                // The CLI folds discovery flags into a single selector object.
+                actual.retain(|id| {
+                    !matches!(
+                        *id,
+                        "role"
+                            | "label"
+                            | "within"
+                            | "index"
+                            | "first"
+                            | "last"
+                            | "has"
+                            | "has-not"
+                    )
+                });
+            }
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected, "{name}");
         }
     }
 

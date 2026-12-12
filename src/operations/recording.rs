@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{recording, render, session};
 
-#[derive(Args, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Args, Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkRequest {
     /// Name of a running session started with --record.
@@ -24,7 +24,7 @@ impl MarkRequest {
     }
 }
 
-#[derive(Args, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Args, Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkersRequest {
     /// Recording created by `terma start --record`.
@@ -52,19 +52,19 @@ impl MarkersRequest {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Marker {
     at_ms: u64,
     name: String,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
 pub(crate) struct MarkerList {
     markers: Vec<Marker>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SaveScreenRequest {
     pub name: String,
@@ -108,7 +108,7 @@ impl SaveScreenRequest {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScreenArtifact {
     name: String,
@@ -117,7 +117,12 @@ pub(crate) struct ScreenArtifact {
     rows: u16,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
+pub(crate) struct VideoArtifact {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct VideoRequest {
     pub input: PathBuf,

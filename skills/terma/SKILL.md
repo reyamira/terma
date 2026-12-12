@@ -171,6 +171,7 @@ Verify the outcome. Never replay a timed-out action automatically: the handler m
 
 Assertions read once. Pending waits require semantic events. See [selectors, actions, and conditions](../../docs/semantic-controls.md) for CLI and MCP arguments.
 For isolated tests, see [TypeScript and Vitest](../../docs/typescript-client.md). Use a wait receipt's `element` to guard a later locator action.
+For an existing MCP connection, use [`namedSessionRequest`](../../docs/typescript-client.md#named-session-tools) to build typed calls. The embedded driver does not control named sessions.
 
 ## Subscribe instead of polling
 

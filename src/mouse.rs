@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use rmcp::schemars;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::recording::{PointerButton, PointerPhase};
 use crate::session::MouseInput;
@@ -22,7 +22,7 @@ fn default_pace_ms() -> u64 {
 }
 
 /// One operation in zero-based application cells, relative to the target pane.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",

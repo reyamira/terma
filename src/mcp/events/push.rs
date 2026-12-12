@@ -89,7 +89,7 @@ fn list(params: Option<Value>) -> Result<CustomResult, ErrorData> {
             "name": EVENT_NAME,
             "description": "Live session or workspace activity. Set semantic for UI changes, optionally filtered by changes and control. No screen contents or replay.",
             "delivery": ["push"],
-            "inputSchema": operations::interactive_registry()
+            "inputSchema": operations::registry()
                 .definition("subscribe_events")
                 .expect("subscribe_events operation")["inputSchema"],
             "payloadSchema": schemars::schema_for!(Event),

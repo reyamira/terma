@@ -2,17 +2,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rmcp::{
-    ErrorData,
-    handler::server::wrapper::{Json, Parameters},
-    model::ErrorCode,
-    schemars, tool, tool_router,
-};
-use serde::{Deserialize, Serialize};
+use rmcp::{ErrorData, model::ErrorCode};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::operations::events::SubscribeRequest;
+use crate::operations::events::{
+    NextEvent, NextRequest, SubscribeRequest, Subscribed, UnsubscribeRequest,
+};
 use crate::session::events::{Event, EventKind, Subscription};
 
 use super::{Context, Terma, format_error};
@@ -25,71 +21,34 @@ pub(super) mod push;
 const MAX_SUBSCRIPTIONS: usize = 64;
 const MAX_TIMEOUT_MS: u64 = 30_000;
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct NextRequest {
-    pub subscription: String,
-    #[serde(default = "super::default_timeout_ms")]
-    #[schemars(
-        description = "Maximum wait in milliseconds, at most 30000; omit for the default 5000",
-        range(max = 30_000)
-    )]
-    pub timeout_ms: u64,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct UnsubscribeRequest {
-    pub subscription: String,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(super) struct Subscribed {
-    pub subscription: String,
-    pub event: Event,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(super) struct NextEvent {
-    pub event: Option<Event>,
-}
-
-#[tool_router(router = events_router, vis = "pub(super)")]
 impl Terma {
-    #[tool(
-        description = "Subscribe to live daemon events. Set semantic for UI events, optionally filtered by changes and control. Returns ready without replay; use next_event for notices. Omit selectors for all panes."
-    )]
-    async fn subscribe_events(
+    pub(super) async fn subscribe_events(
         &self,
-        Parameters(request): Parameters<SubscribeRequest>,
+        request: SubscribeRequest,
         context: Context,
-    ) -> Result<Json<Subscribed>, String> {
+    ) -> Result<Subscribed, String> {
         tokio::select! {
             biased;
             _ = self.events.cancelled(&context) => Err("event subscription cancelled or MCP client disconnected".into()),
-            result = self.events.subscribe(request) => result.map(Json),
+            result = self.events.subscribe(request) => result,
         }
     }
 
-    #[tool(
-        description = "Wait for the next event on a subscription. Returns null on timeout without consuming an event. Only one wait per subscription is allowed; closed events and failures remove the subscription"
-    )]
-    async fn next_event(
+    pub(super) async fn next_event(
         &self,
-        Parameters(request): Parameters<NextRequest>,
+        request: NextRequest,
         context: Context,
-    ) -> Result<Json<NextEvent>, String> {
+    ) -> Result<NextEvent, String> {
         tokio::select! {
             biased;
             _ = self.events.cancelled(&context) => Err("event wait cancelled or MCP client disconnected".into()),
-            result = self.events.next(request) => result.map(Json),
+            result = self.events.next(request) => result,
         }
     }
 
-    #[tool(description = "Drop an event subscription and cancel any pending next_event call")]
-    async fn unsubscribe_events(
+    pub(super) async fn unsubscribe_events(
         &self,
-        Parameters(UnsubscribeRequest { subscription }): Parameters<UnsubscribeRequest>,
+        UnsubscribeRequest { subscription }: UnsubscribeRequest,
     ) -> Result<String, String> {
         self.events.unsubscribe(&subscription)?;
         Ok(format!("unsubscribed {subscription}"))
@@ -300,9 +259,9 @@ mod tests {
         register(&second.events, second_reader);
 
         first
-            .unsubscribe_events(Parameters(UnsubscribeRequest {
+            .unsubscribe_events(UnsubscribeRequest {
                 subscription: id.clone(),
-            }))
+            })
             .await
             .unwrap();
         assert!(first.events.next(request(&id)).await.is_err());

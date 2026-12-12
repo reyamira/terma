@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::session::events::{self, Event, Subscription};
 
-#[derive(Args, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Args, Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct SubscribeRequest {
     #[arg(help = "Name of a running session.")]
@@ -59,6 +59,39 @@ pub struct SubscribeRequest {
     )]
     #[serde(default)]
     pub control: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NextRequest {
+    pub subscription: String,
+    #[serde(default = "default_timeout_ms")]
+    #[schemars(
+        description = "Maximum wait in milliseconds, at most 30000; omit for the default 5000",
+        range(max = 30_000)
+    )]
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnsubscribeRequest {
+    pub subscription: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
+pub(crate) struct Subscribed {
+    pub subscription: String,
+    pub event: Event,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
+pub(crate) struct NextEvent {
+    pub event: Option<Event>,
+}
+
+fn default_timeout_ms() -> u64 {
+    5000
 }
 
 impl SubscribeRequest {

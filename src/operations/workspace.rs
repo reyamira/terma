@@ -5,9 +5,10 @@ use clap::{Args, ValueEnum};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::lifecycle::{path_string, state};
 use crate::session;
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowScopeRequest {
     #[arg(help = "Name of a running workspace.")]
@@ -26,7 +27,7 @@ impl WindowScopeRequest {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[schemars(rename = "Target")]
 pub struct WindowsRequest {
@@ -40,7 +41,7 @@ impl WindowsRequest {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextRequest {
     #[arg(help = "Name of a running workspace.")]
@@ -58,7 +59,7 @@ impl ContextRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 pub enum TabPosition {
     Top,
@@ -74,7 +75,7 @@ impl From<TabPosition> for session::TabPosition {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "TabPositionRequest")]
 pub struct TabPositionArgs {
@@ -90,7 +91,7 @@ impl TabPositionArgs {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "MoveWindowRequest")]
 pub struct MoveWindowArgs {
@@ -109,7 +110,7 @@ impl MoveWindowArgs {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "CreateWindowRequest")]
 pub struct NewWindowArgs {
@@ -139,7 +140,7 @@ impl NewWindowArgs {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "WindowRequest")]
 pub struct WindowActionArgs {
@@ -161,7 +162,7 @@ impl WindowActionArgs {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "RenameWindowRequest")]
 pub struct RenameWindowArgs {
@@ -179,7 +180,7 @@ impl RenameWindowArgs {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LayoutRequest {
     #[schemars(description = "Named Terma workspace")]
@@ -216,7 +217,7 @@ impl LayoutRequest {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "PaneRequest")]
 pub struct PaneActionArgs {
@@ -242,7 +243,7 @@ impl PaneActionArgs {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "MovePaneRequest")]
 pub struct MovePaneArgs {
@@ -267,7 +268,7 @@ impl MovePaneArgs {
     }
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, ValueEnum, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 pub enum PaneResizeDirection {
     Left,
@@ -287,7 +288,7 @@ impl From<PaneResizeDirection> for session::PaneDirection {
     }
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[schemars(rename = "ResizePaneRequest")]
 pub struct ResizePaneArgs {
@@ -315,4 +316,118 @@ impl ResizePaneArgs {
 
 fn default_resize_cells() -> u16 {
     1
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PaneSummary {
+    id: u32,
+    active: bool,
+    visible: bool,
+    state: String,
+    x: u16,
+    y: u16,
+    cols: u16,
+    rows: u16,
+    title: String,
+    command: Vec<String>,
+    cwd: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
+pub(crate) struct PaneList {
+    panes: Vec<PaneSummary>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowSummary {
+    index: usize,
+    name: String,
+    active: bool,
+    pane_count: usize,
+    active_pane: Option<u32>,
+    zoomed_pane: Option<u32>,
+    activity: bool,
+    activity_kinds: Vec<String>,
+    cols: u16,
+    rows: u16,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
+pub(crate) struct WindowList {
+    windows: Vec<WindowSummary>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceContext {
+    session: String,
+    workspace: String,
+    window_id: u32,
+    window: String,
+    window_index: usize,
+    pane: u32,
+    window_active: bool,
+    pane_active: bool,
+    tab_position: String,
+}
+
+pub(crate) fn pane_list(panes: Vec<session::PaneStatus>) -> PaneList {
+    PaneList {
+        panes: panes
+            .into_iter()
+            .map(|pane| PaneSummary {
+                id: pane.id,
+                active: pane.active,
+                visible: pane.visible,
+                state: state(pane.state).to_owned(),
+                x: pane.x,
+                y: pane.y,
+                cols: pane.cols,
+                rows: pane.rows,
+                title: pane.title,
+                command: pane.command,
+                cwd: path_string(&pane.cwd),
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn window_list(windows: Vec<session::WindowStatus>) -> WindowList {
+    WindowList {
+        windows: windows
+            .into_iter()
+            .map(|window| WindowSummary {
+                index: window.index,
+                name: window.name,
+                active: window.active,
+                pane_count: window.pane_count,
+                active_pane: window.active_pane,
+                zoomed_pane: window.zoomed_pane,
+                activity: window.activity,
+                activity_kinds: window
+                    .activity_kinds
+                    .into_iter()
+                    .map(|kind| kind.as_str().to_owned())
+                    .collect(),
+                cols: window.cols,
+                rows: window.rows,
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn workspace_context(context: session::WorkspaceContext) -> WorkspaceContext {
+    WorkspaceContext {
+        session: context.session,
+        workspace: context.workspace,
+        window_id: context.window_id,
+        window: context.window,
+        window_index: context.window_index,
+        pane: context.pane,
+        window_active: context.window_active,
+        pane_active: context.pane_active,
+        tab_position: context.tab_position.as_str().to_owned(),
+    }
 }

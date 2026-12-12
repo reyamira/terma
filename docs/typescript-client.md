@@ -4,6 +4,25 @@ Use `@terma/test` to drive your terminal app in an isolated session. Each test c
 
 [Install the client](install.md#typescript-and-vitest) · [Run your first test](../packages/test/README.md) · [Vitest matchers](#vitest-matchers-and-failure-evidence)
 
+## Named session tools
+
+If you already have an MCP connection to `terma mcp`, use `namedSessionRequest` to build `tools/call` parameters.
+The helper does not open a connection, start a driver, or send the request.
+
+```ts
+import { namedSessionRequest, type NamedSessionPayload } from "@terma/test"
+
+const request = namedSessionRequest("get_screen", { name: "demo" })
+const result = await client.callTool(request)
+type Screen = NamedSessionPayload<"get_screen">
+```
+
+`NamedSessionTool` lists the available tools. `NamedSessionArguments<N>` and `NamedSessionRequest<N>` describe the arguments and the complete call parameters.
+`NamedSessionPayload<N>` describes the successful value, not the MCP response envelope. Check for tool errors before reading structured content or text.
+For a background video export, read the payload from the completed task. If arguments contain `bigint`, use a lossless JSON codec.
+
+The Rust operation contract generates these types. For an isolated test process instead, use `Terma.make()` below.
+
 ## Launch And Interact
 
 For an app with a `Ready` prompt and a `help` command, configure the viewport and evidence to keep on failure. Replace the executable path with your own.

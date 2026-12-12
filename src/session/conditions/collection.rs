@@ -12,17 +12,18 @@ use super::{
 use crate::session::SemanticProbe;
 
 /// Matches from one provider snapshot, in the order of its node array.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 pub struct SemanticCollection {
     pub pane: u32,
     pub count: usize,
     /// Omitted for count-only queries, empty for a list with no matches.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub items: Option<Vec<SemanticItem>>,
 }
 
 /// The identity and state of a match, without application labels or content.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 pub struct SemanticItem {
     pub control: String,
     pub element: u64,
@@ -31,7 +32,7 @@ pub struct SemanticItem {
 }
 
 /// A successful exact-count condition in one pane.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 pub struct SemanticCountMatch {
     pub pane: u32,
     pub count: u32,

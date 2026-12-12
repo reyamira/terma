@@ -13,7 +13,7 @@ pub(super) use trace::MatchTrace;
 use tree::Tree;
 
 /// Search relative to each candidate, never from the snapshot root.
-#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(remote = "Self", untagged, deny_unknown_fields)]
 pub enum SemanticRelative {
     Control { control: String },
@@ -21,7 +21,7 @@ pub enum SemanticRelative {
 }
 
 /// An exact role, accessible name, or both. Scopes run from outermost to innermost.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct SemanticSelector {
     #[serde(
@@ -29,12 +29,14 @@ pub struct SemanticSelector {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
+    #[ts(optional)]
     pub role: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
+    #[ts(optional)]
     pub name: Option<String>,
     /// Zero-based position among matches in the provider's node array.
     #[serde(
@@ -43,6 +45,7 @@ pub struct SemanticSelector {
         deserialize_with = "present"
     )]
     #[schemars(with = "u32", range(min = 0, max = 4_294_967_295_u32))]
+    #[ts(optional)]
     pub index: Option<u32>,
     /// Choose the last match in provider order instead of an index.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -54,6 +57,7 @@ pub struct SemanticSelector {
         deserialize_with = "present"
     )]
     #[schemars(with = "SemanticRelative")]
+    #[ts(optional)]
     pub has: Option<Box<SemanticRelative>>,
     /// Require no matching strict descendant.
     #[serde(
@@ -63,13 +67,14 @@ pub struct SemanticSelector {
         deserialize_with = "present"
     )]
     #[schemars(with = "SemanticRelative")]
+    #[ts(optional)]
     pub has_not: Option<Box<SemanticRelative>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub within: Vec<SemanticScope>,
 }
 
 /// Identify a unique ancestor by exact ID or by role and/or accessible name.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct SemanticScope {
     #[serde(
@@ -77,18 +82,21 @@ pub struct SemanticScope {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
+    #[ts(optional)]
     pub control: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
+    #[ts(optional)]
     pub role: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
+    #[ts(optional)]
     pub name: Option<String>,
     /// Choose a zero-based role/name match before searching its descendants.
     #[serde(
@@ -97,6 +105,7 @@ pub struct SemanticScope {
         deserialize_with = "present"
     )]
     #[schemars(with = "u32", range(min = 0, max = 4_294_967_295_u32))]
+    #[ts(optional)]
     pub index: Option<u32>,
     /// Select the last matching ancestor, before searching its descendants.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -107,6 +116,7 @@ pub struct SemanticScope {
         deserialize_with = "present"
     )]
     #[schemars(with = "SemanticRelative")]
+    #[ts(optional)]
     pub has: Option<Box<SemanticRelative>>,
     #[serde(
         default,
@@ -115,6 +125,7 @@ pub struct SemanticScope {
         deserialize_with = "present"
     )]
     #[schemars(with = "SemanticRelative")]
+    #[ts(optional)]
     pub has_not: Option<Box<SemanticRelative>>,
 }
 

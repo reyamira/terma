@@ -3,7 +3,11 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
-import { IncompleteCaptureError, resolveTermaBinary, Semantic, SemanticLocator, Terma, TermaError } from "./index"
+import {
+  IncompleteCaptureError, namedSessionRequest, resolveTermaBinary, Semantic,
+  SemanticLocator, Terma, TermaError,
+  type JsonValue, type NamedSessionPayload, type NamedSessionRequest,
+} from "./index"
 import { termaMatchers } from "./vitest"
 
 const binaryPath = process.env.TERMA_TEST_BINARY ?? resolve(import.meta.dir, "../../../target/debug/terma")
@@ -15,6 +19,74 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await terminal.close()
+})
+
+describe("named MCP tool bindings", () => {
+  test("keeps MCP arguments and full-width integers unchanged", () => {
+    const arguments_ = {
+      name: "demo",
+      input: [{ type: "text" as const, text: "hello" }],
+      paceMs: 9_007_199_254_740_993n,
+    }
+    const request = namedSessionRequest("send_input", arguments_)
+    const name: "send_input" = request.name
+    const wire: JsonValue = request
+
+    expect(name).toBe("send_input")
+    expect(request.arguments).toBe(arguments_)
+    expect(wire).toEqual({ name: "send_input", arguments: arguments_ })
+    expect(request.arguments.paceMs).toBe(9_007_199_254_740_993n)
+  })
+
+  test("types tool arguments, exclusive semantic queries, and success payloads", () => {
+    const screen = namedSessionRequest("get_screen", { name: "demo", pane: 0 })
+    const query = namedSessionRequest("query_semantic", {
+      name: "demo",
+      selector: {
+        role: "button",
+        has: { control: "icon" },
+        within: [{ control: "toolbar" }],
+      },
+      countOnly: true,
+    })
+    const receipt: NamedSessionPayload<"send_input"> = "sent input to demo"
+    const payload: NamedSessionPayload<"get_screen"> = {
+      name: "demo", text: "ready", state: "running", cols: 80, rows: 24,
+    }
+    const completion: NamedSessionPayload<"export_video"> = { path: "demo.mp4" }
+    const requests: NamedSessionRequest[] = [screen, query]
+    const queryById = namedSessionRequest("query_semantic", { name: "demo", control: "submit" })
+
+    // Compile these refusals without sending invalid requests or using a transport.
+    const rejected = () => {
+      // @ts-expect-error The embedded driver's launch method is not a named MCP tool.
+      namedSessionRequest("launch", { command: ["sh"] })
+      // @ts-expect-error Named MCP tools require their named-session arguments.
+      namedSessionRequest("get_screen", {})
+      // @ts-expect-error MCP text input uses text, not the embedded driver's value.
+      namedSessionRequest("send_input", { name: "demo", input: [{ type: "text", value: "hello" }] })
+      // @ts-expect-error An exact ID and selector cannot appear in the same semantic query.
+      namedSessionRequest("query_semantic", { name: "demo", control: "submit", selector: { role: "button" } })
+      // @ts-expect-error A semantic query must supply an exact ID or selector.
+      namedSessionRequest("query_semantic", { name: "demo" })
+      // @ts-expect-error A text receipt is not a structured MCP content block.
+      const content: NamedSessionPayload<"send_input"> = { type: "text", text: receipt }
+      // @ts-expect-error A screen payload is structured, not a text receipt.
+      const text: NamedSessionPayload<"get_screen"> = "ready"
+      // @ts-expect-error The request discriminator must agree with its arguments.
+      const mismatch: NamedSessionRequest = { name: "send_input", arguments: { name: "demo", text: "ready" } }
+      // @ts-expect-error A transport task envelope is not the video completion payload.
+      const task: NamedSessionPayload<"export_video"> = { task: { taskId: "task-1" } }
+      void [content, text, mismatch, task]
+    }
+    void rejected
+
+    expect(requests.map((request) => request.name)).toEqual(["get_screen", "query_semantic"])
+    expect(queryById.arguments.control).toBe("submit")
+    expect(receipt).toBe("sent input to demo")
+    expect(payload.text).toBe("ready")
+    expect(completion.path).toBe("demo.mp4")
+  })
 })
 
 describe("isolated terminal sessions", () => {

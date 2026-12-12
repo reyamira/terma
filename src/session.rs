@@ -65,7 +65,16 @@ fn valid_workspace_attachment_size(cols: u16, rows: u16) -> bool {
 
 /// An exact-ID operation on an opted-in application control.
 #[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    clap::ValueEnum,
+    schemars::JsonSchema,
+    ts_rs::TS,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum SemanticAction {
@@ -74,7 +83,7 @@ pub enum SemanticAction {
 }
 
 /// A completed semantic operation and the application element that received it.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticActionResult {
     pub action: SemanticAction,

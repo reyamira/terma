@@ -7,32 +7,27 @@ use std::task::{Context as TaskContext, Poll};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::router::tool::{ToolRoute, ToolRouter},
-    handler::server::wrapper::Parameters,
     model::{
         CallToolResult, CancelTaskParams, ContentBlock, CustomRequest, CustomResult, GetTaskParams,
         GetTaskResult, Implementation, InitializeRequestParams, InitializeResult,
-        ServerCapabilities, ServerConfig, Tool, UpdateTaskParams,
+        ServerCapabilities, ServerConfig, Tool, ToolAnnotations, UpdateTaskParams,
     },
-    schemars,
     service::RequestContext,
-    tool, tool_router,
     transport::stdio,
 };
-use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, ReadBuf, Stdin};
 use tokio_util::sync::CancellationToken;
 
-use crate::operations::terminal::default_timeout_ms;
-use crate::{operations, session};
+use crate::operations::{self, NamedSessionsContract};
 use operation_contract::Surface;
 
 mod artifacts;
+mod dispatch;
 mod events;
 mod semantic;
 mod tasks;
 mod video;
-mod workspace;
 
 #[doc(hidden)]
 pub use tasks::run_video_task;
@@ -55,79 +50,42 @@ impl Default for Terma {
 }
 
 impl Terma {
-    pub(crate) fn interactive_routes() -> &'static ToolRouter<Self> {
-        static ROUTES: LazyLock<ToolRouter<Terma>> = LazyLock::new(|| {
-            Terma::workspace_router()
-                + Terma::semantic_router()
-                + Terma::events_router()
-                + Terma::artifacts_router()
-                + Terma::mouse_router()
-        });
-        &ROUTES
-    }
-
     fn tool_router() -> &'static ToolRouter<Self> {
         // Only immutable schemas and handlers are shared. Event handles and cancellation
         // tokens stay on the individual server instance in the request context.
         static ROUTER: LazyLock<ToolRouter<Terma>> = LazyLock::new(|| {
             let mut router = ToolRouter::new();
-            register_operations(&mut router);
-            let contracts = operations::interactive_registry();
-            let tools: Vec<Tool> = serde_json::from_value(contracts.tools(Surface::Mcp))
-                .expect("interactive tool schemas");
-            for mut tool in tools {
-                let route = &Terma::interactive_routes().map[&tool.name];
-                tool.output_schema = route.attr.output_schema.clone();
-                router.add_route(ToolRoute::new_dyn(tool, move |mut ctx| {
-                    let args = Value::Object(ctx.arguments.take().unwrap_or_default());
-                    let prepared = match contracts.prepare(Surface::Mcp, &ctx.name, args) {
-                        Ok(call) => call,
-                        Err(error) => {
-                            let message = format!("{}: {error}", ctx.name);
-                            return Box::pin(async move {
-                                Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
-                            });
-                        }
-                    };
-                    let Value::Object(arguments) = prepared.request else {
-                        unreachable!("tool inputs are objects")
-                    };
-                    ctx.arguments = Some(arguments);
-                    (route.call)(ctx)
+            let Value::Array(operations) = operations::registry().operations(Surface::Mcp) else {
+                unreachable!("the registry returns an array of operations");
+            };
+            for mut operation in operations {
+                let read_only = operation["readOnly"].as_bool().expect("read-only policy");
+                // MCP outputSchema describes structured content, not text receipts.
+                if operation["outputSchema"]["type"] == "string" {
+                    operation.as_object_mut().unwrap().remove("outputSchema");
+                }
+                let mut tool: Tool = serde_json::from_value(operation).expect("named tool schema");
+                tool.annotations = Some(ToolAnnotations::new().read_only(read_only));
+                router.add_route(ToolRoute::<Terma>::new_dyn(tool, |ctx| {
+                    Box::pin(async move {
+                        let arguments = Value::Object(ctx.arguments.unwrap_or_default());
+                        let result = match NamedSessionsContract::prepare(
+                            Surface::Mcp,
+                            &ctx.name,
+                            arguments,
+                        ) {
+                            Ok(request) => ctx.service.dispatch(request, ctx.request_context).await,
+                            Err(error) => Err(format!("{}: {error}", ctx.name)),
+                        };
+                        Ok(result.unwrap_or_else(|message| {
+                            CallToolResult::error(vec![ContentBlock::text(message)]).into()
+                        }))
+                    })
                 }));
             }
             router
         });
         &ROUTER
-    }
-}
-
-fn register_operations(router: &mut ToolRouter<Terma>) {
-    let operations = operations::registry().operations(Surface::Mcp);
-    let tools: Vec<Tool> = serde_json::from_value(operations).expect("named session tool schemas");
-    for mut tool in tools {
-        // Plain-text receipts have no MCP structured output schema.
-        if tool
-            .output_schema
-            .as_ref()
-            .is_some_and(|schema| schema["type"] == "string")
-        {
-            tool.output_schema = None;
-        }
-        router.add_route(ToolRoute::new_dyn(tool, move |ctx| {
-            Box::pin(async move {
-                let arguments = serde_json::Value::Object(ctx.arguments.unwrap_or_default());
-                let result = blocking(move || operations::dispatch(&ctx.name, arguments)).await;
-                Ok(match result {
-                    Ok(serde_json::Value::String(text)) => {
-                        CallToolResult::success(vec![ContentBlock::text(text)])
-                    }
-                    Ok(value) => CallToolResult::structured(value),
-                    Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
-                }
-                .into())
-            })
-        }));
     }
 }
 
@@ -198,40 +156,6 @@ impl ServerHandler for Terma {
     }
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MouseRequest {
-    name: String,
-    #[serde(default)]
-    #[schemars(
-        description = "Optional stable workspace window name; cannot be combined with pane"
-    )]
-    window: Option<String>,
-    #[serde(default)]
-    #[schemars(description = "Optional workspace pane id; omit for the active pane")]
-    pane: Option<u32>,
-    #[schemars(
-        description = "Mouse gesture using zero-based, target-local terminal cell coordinates"
-    )]
-    gesture: crate::mouse::Gesture,
-}
-
-#[tool_router(router = mouse_router)]
-impl Terma {
-    #[tool(
-        description = "Send a click, unpressed move, or primary-button drag to a named terminal session"
-    )]
-    async fn mouse(&self, Parameters(request): Parameters<MouseRequest>) -> Result<String, String> {
-        blocking(move || {
-            let (input, pace) = request.gesture.into_input().map_err(format_error)?;
-            session::mouse_to_in(&request.name, request.window, request.pane, input, pace)
-                .map_err(format_error)?;
-            Ok(format!("sent input to {}", request.name))
-        })
-        .await
-    }
-}
-
 // rmcp drains in-flight responses before cancelling request tokens on EOF.
 // Stop live watches immediately without cancelling unrelated work in that drain.
 struct ClientInput {
@@ -284,30 +208,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_server_exposes_both_operation_families() {
+    fn default_server_exposes_the_named_operation_contract() {
         let server = Terma::default();
         let mut names = std::collections::BTreeSet::new();
-        for registry in [operations::registry(), operations::interactive_registry()] {
-            for op in registry.operations(Surface::Mcp).as_array().unwrap() {
-                let name = op["tool"].as_str().unwrap();
-                assert!(names.insert(name.to_owned()), "duplicate tool: {name}");
-                let tool = server
-                    .router
-                    .get(name)
-                    .unwrap_or_else(|| panic!("missing {name}"));
+        for op in operations::registry()
+            .operations(Surface::Mcp)
+            .as_array()
+            .unwrap()
+        {
+            let name = op["tool"].as_str().unwrap();
+            assert!(names.insert(name.to_owned()), "duplicate tool: {name}");
+            let tool = server
+                .router
+                .get(name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(
+                serde_json::to_value(&tool.input_schema).unwrap(),
+                op["inputSchema"],
+                "{name}"
+            );
+            assert_eq!(
+                tool.annotations.as_ref().unwrap().read_only_hint,
+                op["readOnly"].as_bool()
+            );
+            if let Some(output) = &tool.output_schema {
                 assert_eq!(
-                    serde_json::to_value(&tool.input_schema).unwrap(),
-                    op["inputSchema"],
+                    serde_json::to_value(output).unwrap(),
+                    op["outputSchema"],
                     "{name}"
                 );
-                if let Some(output) = &tool.output_schema {
-                    assert_eq!(
-                        serde_json::to_value(output).unwrap(),
-                        op["outputSchema"],
-                        "{name}"
-                    );
-                    assert_eq!(output["type"], "object", "{name}");
-                }
+                assert_eq!(output["type"], "object", "{name}");
+            } else {
+                assert_eq!(op["outputSchema"]["type"], "string", "{name}");
             }
         }
         assert_eq!(names.len(), server.router.list_all().len());
@@ -316,8 +248,20 @@ mod tests {
     #[test]
     fn cli_shorthand_and_tool_arguments_select_the_same_operation() {
         use serde_json::json;
-        let contracts = operations::interactive_registry();
+        let contracts = operations::registry();
         for (command, tool, args, canonical) in [
+            (
+                "show",
+                "get_screen",
+                json!({"action":"screen","name":"dev"}),
+                json!({"name":"dev"}),
+            ),
+            (
+                "show",
+                "get_semantic_snapshot",
+                json!({"action":"semantic","name":"dev","deadline-ms":250}),
+                json!({"name":"dev","deadlineMs":250}),
+            ),
             (
                 "rename-window",
                 "rename_workspace_window",
@@ -350,19 +294,16 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn rejects_conflicting_mouse_targets() {
-        let request = serde_json::from_value(serde_json::json!({
+    #[test]
+    fn rejects_conflicting_mouse_targets() {
+        let request: operations::MouseRequest = serde_json::from_value(serde_json::json!({
             "name": "mouse-target-conflict",
             "window": "tests",
             "pane": 3,
             "gesture": {"type": "move", "x": 0, "y": 0}
         }))
         .unwrap();
-        let error = Terma::default()
-            .mouse(Parameters(request))
-            .await
-            .unwrap_err();
+        let error = request.run().unwrap_err().to_string();
         assert_eq!(
             error,
             "window and pane cannot be combined; pane ids are already globally stable"
@@ -425,7 +366,7 @@ mod tests {
         let schema = serde_json::to_value(subscribe.output_schema.as_ref().unwrap()).unwrap();
         assert!(schema["properties"].get("subscription").is_some());
         assert!(schema["properties"].get("event").is_some());
-        let event = &schema["$defs"]["Event"]["properties"];
+        let event = &schema["properties"]["event"]["properties"];
         for field in ["seq", "kind", "pane", "window", "cols", "rows", "changes"] {
             assert!(event.get(field).is_some(), "missing event {field}");
         }
@@ -439,10 +380,14 @@ mod tests {
         assert_eq!(schema["properties"]["timeoutMs"]["default"], 5_000);
         assert_eq!(schema["properties"]["timeoutMs"]["maximum"], 30_000);
         let schema = serde_json::to_value(next.output_schema.as_ref().unwrap()).unwrap();
-        let variants = schema["properties"]["event"]["anyOf"].as_array().unwrap();
-        assert!(variants.iter().any(|variant| variant["type"] == "null"));
+        let event = &schema["properties"]["event"];
+        assert!(
+            operation_contract::SchemaValidator::new(event)
+                .unwrap()
+                .is_valid(&Value::Null)
+        );
         assert_eq!(
-            serde_json::to_value(events::NextEvent { event: None }).unwrap(),
+            serde_json::to_value(operations::events::NextEvent { event: None }).unwrap(),
             serde_json::json!({"event": null})
         );
 

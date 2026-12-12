@@ -6,6 +6,29 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 
+import type {
+  NamedSessionArguments, NamedSessionRequest, NamedSessionTool,
+} from "./operations.generated.js"
+
+export type {
+  JsonValue, NamedSessionArguments, NamedSessionOperations, NamedSessionPayload,
+  NamedSessionRequest, NamedSessionTool,
+} from "./operations.generated.js"
+
+type NamedSessionRequestParameters = {
+  [N in NamedSessionTool]: [name: N, arguments: NamedSessionArguments<N>]
+}[NamedSessionTool]
+
+/**
+ * Build a named-tool call for an existing MCP transport, not the embedded driver.
+ * Arguments stay unchanged. Use a lossless JSON codec when they contain bigint.
+ */
+export function namedSessionRequest<const R extends NamedSessionRequestParameters>(
+  ...request: R
+): NamedSessionRequest<R[0]> {
+  return { name: request[0], arguments: request[1] } as NamedSessionRequest<R[0]>
+}
+
 export type Color = {
   r: number
   g: number
