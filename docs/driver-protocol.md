@@ -7,7 +7,7 @@ terma driver
 ```
 
 The driver writes a `hello` message with protocol and Terma versions, then accepts typed operations:
-`launch`, `status`, `send`, `mouse`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `semanticAction`, `assertSemantic`, `waitSemantic`, `querySemantic`, `stop`, and `shutdown`.
+`launch`, `status`, `send`, `mouse`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `semanticAction`, `assertSemantic`, `waitSemantic`, `querySemantic`, `waitSemanticCount`, `assertSemanticCount`, `stop`, and `shutdown`.
 It serves clients such as `@terma/test`; flat CLI commands remain available for individual workflows.
 
 Each request has a numeric `id`, a `method`, optional `params`, and a `sessionId` for every method
@@ -20,7 +20,7 @@ Responses can arrive out of order; correlate them by `id`, not request order:
 ```
 
 Malformed JSON or request shapes use `INVALID_REQUEST`; input read failures use `READ_ERROR` with a null `id`.
-Only an immediate semantic assertion's genuine state mismatch uses `SEMANTIC_MISMATCH`.
+Only an immediate semantic assertion's genuine state or count mismatch uses `SEMANTIC_MISMATCH`.
 Other operation failures, including semantic wait timeouts and provider failures, use `REQUEST_FAILED`.
 Adding backward-compatible methods or optional fields does not change protocol version 1.
 Breaking request, response, or lifecycle semantics must increment `protocolVersion`.
@@ -89,6 +89,8 @@ No action falls back to keyboard or mouse input.
 | `assertSemantic` | `{state}` and exactly one of `{control}` or `{selector}` | `{element, deadlineMs}` |
 | `waitSemantic` | `{state}` and exactly one of `{control}` or `{selector}` | `{element, timeoutMs}` |
 | `querySemantic` | Exactly one of `{control}` or `{selector}` | `{countOnly, deadlineMs}` |
+| `waitSemanticCount` | `{count}` and exactly one of `{control}` or `{selector}` | `{timeoutMs}` |
+| `assertSemanticCount` | `{count}` and exactly one of `{control}` or `{selector}` | `{deadlineMs}` |
 
 Each requires `sessionId`.
 The new parameter objects are strict: unknown fields and malformed shapes return `INVALID_REQUEST`.
@@ -107,7 +109,7 @@ Omitted or empty `within` searches all nodes; a missing scope means no matching 
 Indexing is explicit opt-in, zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
 Role/name and strict-descendant filters run before indexing; state and element checks run after it.
 Missing scopes and out-of-range indexes mean no match; ambiguous unindexed scopes remain errors.
-Unindexed actions and conditions reject multiple targets before state or element filtering, including `absent`.
+Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent`.
 No implicit first-match selection occurs.
 See [the semantic protocol](semantic-protocol.md#role-and-accessible-name-discovery) for snapshot parent links and provider metadata.
 `action` is `"focus"` or `"activate"`.
@@ -200,4 +202,32 @@ Driver queries always use pane 0 and never include labels.
 Unindexed final selectors can return many items in snapshot array order; exact-ID and indexed targets yield zero or one.
 Missing scopes and out-of-range indexes produce empty results; ambiguous unindexed scopes remain errors.
 No state or element filtering alters membership. Reads add no app socket messages or capabilities.
+
+### Exact-Count Checks
+
+`waitSemanticCount` and `assertSemanticCount` accept exactly one query target and required `count`, an integer from 0 through 4294967295.
+They reject state, element, count-only, and other unknown fields.
+Every matching node counts, including disabled controls; unindexed final selectors may match many nodes.
+Intermediate scopes must still resolve uniquely.
+Success returns only `{pane: 0, count: number}`, without items or labels.
+
+```json
+{"id":17,"method":"waitSemanticCount","sessionId":"app","params":{"selector":{"role":"row"},"count":3,"timeoutMs":5000}}
+{"type":"response","id":17,"result":{"pane":0,"count":3}}
+{"id":18,"method":"assertSemanticCount","sessionId":"app","params":{"selector":{"role":"dialog","name":"Profile"},"count":0,"deadlineMs":1000}}
+{"type":"response","id":18,"result":{"pane":0,"count":0}}
+```
+
+`assertSemanticCount` reads one immediate snapshot; `deadlineMs` defaults to 1000.
+`waitSemanticCount` checks, subscribes, and rechecks to avoid races; `timeoutMs` defaults to 5000.
+Both time limits accept 1–30000 ms for the complete operation.
+Later semantic events trigger fresh snapshots, without polling.
+A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
+A missing or disconnected provider cannot prove zero.
+Pending count waits permit overlapping requests and follow the same stop/shutdown rules as state waits.
+
+Only a genuine immediate count mismatch returns `SEMANTIC_MISMATCH`.
+Malformed requests use `INVALID_REQUEST`; ambiguity, provider failures, and timeouts use `REQUEST_FAILED`, never a negatable mismatch.
+Timeouts report expected and last observed counts, without labels or snapshot contents.
+These methods add no application messages or capabilities and do not change either protocol version.
 

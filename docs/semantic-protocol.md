@@ -88,7 +88,7 @@ Role/name and strict-descendant filters run before indexing, for both targets an
 Disabled, focused, and element checks run after indexing; they never choose another node.
 A missing scope or out-of-range index means no match.
 Ambiguous unindexed intermediate scopes remain errors, including for collection reads.
-Unindexed actions and conditions reject multiple target matches before state or element filtering.
+Unindexed actions and state conditions reject multiple target matches before state or element filtering.
 This also applies to `absent`, disabled targets, and negated assertions.
 No operation implicitly selects the first match.
 Ambiguity errors do not expose actual labels or arbitrary provider output.
@@ -140,8 +140,43 @@ Supply exactly one of `control: string` or a direct `selector` object.
 The driver exposes the same read as `querySemantic` without name, window, or pane parameters.
 Named reads, including indexed conditions, require daemon v15.
 
-On `query-semantic`, `act`, `wait-semantic`, and `assert-semantic`, `--index N` is valid only with role/label shorthand.
+On semantic commands, including `wait-count` and `assert-count`, `--index N` is valid only with role/label shorthand.
 Do not combine it with a positional ID or `--selector`; complex JSON can index role/name targets and scopes.
+
+### Exact-Count Checks
+
+```bash
+terma wait-count app 3 --role row
+terma assert-count app 0 --role dialog --label "Profile"
+```
+
+`wait-count NAME COUNT [ID]` and `assert-count NAME COUNT [ID]` reuse all query target and pane/window options.
+`COUNT` is an integer from 0 through 4294967295.
+They count every match, including disabled controls; no state, element, or count-only option applies.
+Unindexed final selectors can match many controls; intermediate scopes must still resolve uniquely.
+Success contains only `{pane: number, count: number}`, without items or labels.
+
+Assertions take one immediate fresh snapshot.
+Waits check, register the shared semantic watch, and recheck to avoid races.
+Later semantic changes trigger fresh snapshots, without polling.
+A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
+The check stays bound to its initially resolved pane, even after selection changes or pane moves.
+A missing or disconnected provider cannot prove zero; an actual empty snapshot can.
+
+`wait-count` uses `--timeout` (5000 ms); `assert-count` uses `--deadline-ms` (1000 ms).
+Both accept 1–30000 ms for the complete operation.
+Timeout errors report the expected and last observed count, without labels or snapshot contents.
+
+| MCP tool | Arguments |
+| --- | --- |
+| `wait_semantic_count` | `{name, count, control?, selector?, timeoutMs?, window?, pane?}` |
+| `assert_semantic_count` | `{name, count, control?, selector?, deadlineMs?, window?, pane?}` |
+
+Supply exactly one of `control` or a direct `selector` object.
+These checks reuse daemon v15 probes and subscriptions; they add no provider messages or capabilities.
+Driver methods are `waitSemanticCount` and `assertSemanticCount`, without name, window, or pane parameters.
+Only a genuine immediate assertion count mismatch uses `SEMANTIC_MISMATCH` for negation.
+Malformed targets, ambiguity, unavailable providers, and timeouts remain errors, including under `.not`.
 
 ## Semantic Conditions
 

@@ -276,7 +276,7 @@ Each scope uses role, name, or both, or `control` alone.
 Each unindexed scope must uniquely resolve before searching strict descendants.
 The target must be a strict descendant of the final scope, not the scope itself.
 Omitted or empty scopes search all nodes; a missing scope means no matching descendant.
-Unindexed actions and conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
+Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
 Do not use state or element guards to disambiguate.
 Errors do not expose actual labels or arbitrary provider output.
 
@@ -294,7 +294,7 @@ Role/name and strict-descendant filtering run before indexing.
 Disabled, focused, and `element` checks run after indexing; they never choose another node.
 A missing scope or out-of-range index means no match.
 Ambiguous unindexed intermediate scopes remain errors.
-Use `--index N` only with role/label shorthand on `act`, `wait-semantic`, `assert-semantic`, and `query-semantic`.
+Use `--index N` only with role/label shorthand on semantic commands, including `wait-count` and `assert-count`.
 Do not combine `--index` with a positional ID or `--selector`; JSON can carry target and scope indexes.
 
 ### Count or list controls
@@ -316,6 +316,25 @@ MCP `query_semantic` accepts `{name, control?, selector?, countOnly?, deadlineMs
 Supply exactly one of `control` or a direct `selector`; `countOnly` defaults to false.
 Named reads, including indexed conditions, require daemon v15.
 Collections and indexing add no app socket messages or capabilities; the app protocol remains v1.
+
+### Wait for or assert an exact count
+
+```bash
+terma wait-count app 3 --role row
+terma assert-count app 0 --role dialog --label "Profile"
+```
+
+Both use the query's ID, role/label, scope, index, and pane/window targets.
+They count every match, including disabled controls, and return `{pane, count}` without items or labels.
+`COUNT` must be an integer from 0 through 4294967295; state, element, and count-only options do not apply.
+Use `--timeout` for waits (5000 ms) or `--deadline-ms` for one-shot assertions (1000 ms), each within 1–30000 ms.
+Waits check, subscribe, and recheck, then read only after semantic changes, without polling.
+A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
+A missing or disconnected provider cannot prove zero. Checks stay bound to the initially resolved pane.
+Unindexed final selectors can match many controls; intermediate scopes must still resolve uniquely.
+Timeouts report the expected and last observed count.
+MCP `wait_semantic_count` takes `{name, count, control?, selector?, timeoutMs?, window?, pane?}`.
+MCP `assert_semantic_count` replaces `timeoutMs?` with `deadlineMs?`; both require exactly one target.
 
 ### Focus or activate a control
 

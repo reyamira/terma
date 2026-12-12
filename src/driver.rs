@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::render;
 use crate::session::conditions::{
-    EmbeddedWaits, SemanticMismatch, SemanticQuery, SemanticState, act_on_selector,
+    EmbeddedWaits, SemanticMismatch, SemanticQuery, SemanticState, WaitFor, act_on_selector,
     assert_embedded, query_embedded,
 };
 use crate::session::{SemanticAction, Session};
@@ -168,6 +168,8 @@ enum Method {
     SemanticAction(SemanticActionParams),
     AssertSemantic(AssertSemanticParams),
     WaitSemantic(WaitSemanticParams),
+    AssertSemanticCount(AssertSemanticCountParams),
+    WaitSemanticCount(WaitSemanticCountParams),
     WaitForText(WaitForTextParams),
     WaitForIdle(WaitForIdleParams),
     WaitForExit(WaitForExitParams),
@@ -295,6 +297,26 @@ struct WaitSemanticParams {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AssertSemanticCountParams {
+    #[serde(flatten)]
+    query: SemanticQuery,
+    count: u32,
+    #[serde(default = "default_semantic_deadline_ms")]
+    deadline_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WaitSemanticCountParams {
+    #[serde(flatten)]
+    query: SemanticQuery,
+    count: u32,
+    #[serde(default = "default_timeout_ms")]
+    timeout_ms: u64,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WaitForTextParams {
     text: String,
@@ -355,7 +377,9 @@ enum WorkerRequest {
     },
     WaitSemantic {
         id: u64,
-        params: WaitSemanticParams,
+        query: SemanticQuery,
+        expected: WaitFor,
+        timeout: Duration,
         replies: SyncSender<Reply>,
     },
     Stop {
@@ -418,26 +442,21 @@ impl ManagedSession {
                     }
                     Ok(WorkerRequest::WaitSemantic {
                         id,
-                        params,
+                        query,
+                        expected,
+                        timeout,
                         replies,
                     }) => {
                         if let Some(error) = &pump_error {
                             let _ = replies.send(Reply::result(id, Err(anyhow!(error.clone()))));
                             continue;
                         }
-                        waits.start(
-                            &mut session,
-                            params.query,
-                            params.state,
-                            params.element,
-                            Duration::from_millis(params.timeout_ms),
-                            move |result| {
-                                let value = result.and_then(|matched| {
-                                    serde_json::to_value(matched).map_err(Into::into)
-                                });
-                                let _ = replies.send(Reply::result(id, value));
-                            },
-                        );
+                        waits.start(&mut session, query, expected, timeout, move |result| {
+                            let value = result.and_then(|matched| {
+                                serde_json::to_value(matched).map_err(Into::into)
+                            });
+                            let _ = replies.send(Reply::result(id, value));
+                        });
                     }
                     Ok(WorkerRequest::Stop { reply }) => {
                         waits.fail_all("session stopped while waiting for semantic state");
@@ -475,6 +494,26 @@ impl ManagedSession {
             })
             .map_err(|_| anyhow!("session worker has exited"))?;
         receive.recv().context("session worker has exited")?
+    }
+
+    fn wait_semantic(
+        &self,
+        id: u64,
+        query: SemanticQuery,
+        expected: WaitFor,
+        timeout_ms: u64,
+        replies: &SyncSender<Reply>,
+    ) -> Result<Option<Value>> {
+        self.send
+            .send(WorkerRequest::WaitSemantic {
+                id,
+                query,
+                expected,
+                timeout: Duration::from_millis(timeout_ms),
+                replies: replies.clone(),
+            })
+            .map_err(|_| anyhow!("session worker has exited"))?;
+        Ok(None)
     }
 
     fn stop(mut self) -> Result<()> {
@@ -586,16 +625,34 @@ fn dispatch(
                 Ok(serde_json::to_value(matched)?)
             })
         }
+        Method::AssertSemanticCount(params) => {
+            session(sessions, &request.session_id)?.call(move |session| {
+                let matches = query_embedded(
+                    session,
+                    &params.query,
+                    true,
+                    Duration::from_millis(params.deadline_ms),
+                )?;
+                Ok(serde_json::to_value(matches.assert_count(params.count)?)?)
+            })
+        }
         Method::WaitSemantic(params) => {
-            session(sessions, &request.session_id)?
-                .send
-                .send(WorkerRequest::WaitSemantic {
-                    id: request.id,
-                    params,
-                    replies: replies.clone(),
-                })
-                .map_err(|_| anyhow!("session worker has exited"))?;
-            return Ok(None);
+            return session(sessions, &request.session_id)?.wait_semantic(
+                request.id,
+                params.query,
+                WaitFor::State(params.state, params.element),
+                params.timeout_ms,
+                replies,
+            );
+        }
+        Method::WaitSemanticCount(params) => {
+            return session(sessions, &request.session_id)?.wait_semantic(
+                request.id,
+                params.query,
+                WaitFor::Count(params.count),
+                params.timeout_ms,
+                replies,
+            );
         }
         Method::WaitForText(params) => {
             session(sessions, &request.session_id)?.call(move |session| {
@@ -981,13 +1038,19 @@ mod tests {
             r#"{"id":47,"method":"assertSemantic","sessionId":"app","params":{"selector":{"name":"Save","within":[{"contorl":"form"}]},"state":"enabled"}}"#,
             "\n",
             r#"{"id":48,"method":"waitSemantic","sessionId":"app","params":{"state":"absent"}}"#,
+            "\n",
+            r#"{"id":49,"method":"waitSemanticCount","sessionId":"app","params":{"selector":{"role":"row"},"count":0,"element":1}}"#,
+            "\n",
+            r#"{"id":50,"method":"assertSemanticCount","sessionId":"app","params":{"selector":{"role":"row"},"count":-1}}"#,
+            "\n",
+            r#"{"id":51,"method":"waitSemanticCount","sessionId":"app","params":{"control":"save","state":"enabled","count":1}}"#,
             "\n"
         );
         let mut output = Vec::new();
         serve(requests.as_bytes(), &mut output).unwrap();
         let messages = String::from_utf8(output).unwrap();
         let mut lines = messages.lines().skip(1);
-        for id in 41..=48 {
+        for id in 41..=51 {
             let error = serde_json::from_str::<Value>(lines.next().unwrap()).unwrap();
             assert_eq!(error["id"], id);
             assert_eq!(error["error"]["code"], "INVALID_REQUEST");

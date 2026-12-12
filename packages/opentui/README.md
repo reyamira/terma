@@ -62,6 +62,8 @@ terma act app activate --role button --label "Save Changes" --within profile
 terma wait-semantic app enabled --role button --label "Save Changes" --within profile
 terma assert-semantic app available --label "Profile"
 terma query-semantic app --role button --label Delete --count-only
+terma wait-count app 3 --role row
+terma assert-count app 0 --role dialog --label "Profile"
 terma act app activate --role button --label Delete --index 1
 ```
 
@@ -75,14 +77,14 @@ terma act app activate --selector '{"role":"button","name":"Save Changes","withi
 ```
 
 Each unindexed scope must uniquely resolve before descendant matching; a missing scope means no matching descendant.
-Unindexed actions and conditions reject multiple targets before state or element filtering, even for `absent`.
+Unindexed actions and state conditions reject multiple targets before state or element filtering, even for `absent`.
 Indexing is explicit opt-in: role/name selectors and scopes accept non-null `index`, an integer from 0 through 4294967295.
 Exact-ID scopes cannot have an index.
 Positions are zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
 Role/name and strict-descendant filters run before indexing; disabled, focused, and element checks run after it.
 Those checks never select another node.
 A missing scope or out-of-range index means no match; ambiguous unindexed scopes remain errors.
-Use `--index N` only with role/label shorthand on `query-semantic`, `act`, `wait-semantic`, and `assert-semantic`.
+Use `--index N` only with role/label shorthand on semantic commands, including `wait-count` and `assert-count`.
 Do not combine it with an ID or `--selector`; JSON can index targets or scopes.
 
 `query-semantic NAME [ID]` takes one immediate fresh snapshot, without watching, polling, or actions.
@@ -93,6 +95,14 @@ A missing provider is an error, never zero.
 Use `--deadline-ms` to change the 1000 ms default within 1–30000 ms, and `--window` or `--pane` for targeting.
 Collections and indexing need no provider changes: the app socket and snapshot formats remain v1, with no new messages or capabilities.
 See the source checkout's `docs/semantic-protocol.md` for full selector and wire rules.
+
+`wait-count NAME COUNT [ID]` and `assert-count NAME COUNT [ID]` reuse query targets and return only `{pane, count}`.
+They count every match, including disabled controls; `COUNT` accepts integers from 0 through 4294967295.
+State, element, and count-only options do not apply.
+Waits use `--timeout` (5000 ms); assertions use `--deadline-ms` (1000 ms), each within 1–30000 ms.
+Assertions read once. Waits check, subscribe, and recheck, then read only after semantic changes, without polling.
+A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
+A missing or disconnected provider cannot prove zero. No provider changes are needed.
 
 ## Semantic actions
 

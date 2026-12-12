@@ -62,7 +62,7 @@ IDs, roles, and names each contain 1–256 UTF-8 bytes.
 Chain `getByRole` or `getByLabel` from any locator to search strict descendants of its resolved scope.
 At most eight scopes are allowed, outermost first.
 A missing scope means no matching descendant; unindexed scopes must resolve uniquely.
-Unindexed actions and conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
+Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
 Every operation resolves fresh state without cached element handles.
 Role/name locators resolve selectors again; exact-ID locators keep their ID and resolve its current node.
 
@@ -74,6 +74,8 @@ Role/name locators resolve selectors again; exact-ID locators keep their ID and 
 | `submit.click(options?)` | `{deadlineMs?, element?}` |
 | `submit.count(options?)` | `{deadlineMs?}` |
 | `submit.all(options?)` | `{deadlineMs?}` |
+| `submit.waitForCount(count, options?)` | `{timeoutMs?}` |
+| `submit.assertCount(count, options?)` | `{deadlineMs?}` |
 | `submit.nth(index)` | None; synchronous locator creation |
 
 All options and their fields are optional.
@@ -102,6 +104,9 @@ Failed positive or negated state matches on a locator or `session` write configu
 ```ts
 const rows = session.getByRole("row")
 const count = await rows.count()
+await rows.waitForCount(3)
+await rows.assertCount(3)
+await expect(rows).toHaveCount(3)
 const members = await rows.all()
 const items = await session.semantic.all({ role: "row" })
 
@@ -118,7 +123,7 @@ It preserves earlier scopes and supports further discovery chaining.
 It rejects already indexed and exact-ID locators.
 `index` must be an integer from 0 through 4294967295; invalid values throw `RangeError`.
 Role/name `SemanticSelector` and `SemanticScope` objects also accept optional, non-null `index`; exact-ID scopes do not.
-Indexing is explicit opt-in; actions and conditions without indexes stay strict.
+Indexing is explicit opt-in; actions and state conditions without indexes stay strict.
 
 Positions are zero-based in the provider snapshot's `nodes` array, not tree traversal or screen position.
 Role/name and strict-descendant filtering run before indexing; disabled, focused, and element checks run after it.
@@ -140,7 +145,40 @@ Returned locators resolve live exact IDs and add no implicit element guard.
 An ID can resolve to a replacement; pass an explicit item or wait receipt's `element` to reject it.
 Read options use `SemanticReadOptions`, containing only optional `deadlineMs`, defaulting to 1000 ms within 1–30000 ms.
 Each read takes one immediate fresh snapshot, without watching, polling, or actions.
-The existing Vitest matcher works with indexed and returned ID locators; no new matcher is required.
+The state matcher works with indexed and returned ID locators.
+
+## Exact-Count Checks
+
+```ts
+const rows = session.getByRole("row")
+await rows.waitForCount(3, { timeoutMs: 5000 })
+await rows.assertCount(3, { deadlineMs: 1000 })
+await session.semantic.waitForCount({ role: "dialog" }, 0)
+await session.semantic.assertCount({ role: "row" }, 3)
+await expect(rows).toHaveCount(3, { deadlineMs: 1000 })
+await expect(rows).not.toHaveCount(0)
+await expect(session).toHaveCount({ role: "row" }, 3)
+await expect(session.semantic).toHaveCount({ role: "dialog" }, 0)
+```
+
+`waitForCount` and `assertCount` return `Promise<SemanticCountMatch>` with only `{pane: 0, count: number}`.
+Namespace forms take `target, count, options?`; locator forms take `count, options?`.
+They count every match, including disabled controls, using the collection target, scope, and index rules.
+`count` must be an integer from 0 through 4294967295; invalid counts throw `RangeError`.
+No state or element option applies.
+
+Assertions and async `toHaveCount` read once; they do not wait for future changes.
+Waits check, subscribe, and recheck, then read only after semantic events, without polling.
+A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
+A missing or disconnected provider cannot prove zero.
+Waits default to 5000 ms; assertions and matchers default to 1000 ms, each within 1–30000 ms.
+Use `{timeoutMs?}` for waits or `{deadlineMs?}` for assertions and matchers.
+Timeouts report expected and last observed counts.
+
+Only genuine count mismatches use `SEMANTIC_MISMATCH` and can satisfy `.not`.
+Invalid requests, ambiguous scopes, provider failures, and timeouts remain errors under `.not`.
+Session and locator matcher forms preserve configured failure artifacts; semantic namespace forms do not write session artifacts.
+Errors omit labels and snapshot contents, but artifacts remain sensitive.
 
 Named reads, including indexed conditions, require daemon v15.
 Named selector actions without indexes require v16; any target or scope index requires v17.

@@ -224,6 +224,50 @@ struct AssertSemanticRequest {
     deadline_ms: u64,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SemanticCountCondition {
+    /// Named running Terma session or workspace with application-provided semantics.
+    name: String,
+    /// Exact number of current matches, including disabled controls.
+    #[schemars(range(min = 0, max = 4_294_967_295_u64))]
+    count: u32,
+    /// Exact control ID (1 to 256 UTF-8 bytes). Supply exactly one of control or selector.
+    #[serde(default, deserialize_with = "present_semantic_field")]
+    #[schemars(length(min = 1, max = 256))]
+    control: Option<String>,
+    /// Exact role/name query with optional index and outermost-first descendant scopes.
+    #[serde(default, deserialize_with = "present_semantic_field")]
+    selector: Option<session::conditions::SemanticSelector>,
+    /// Exact window name. Targets its active pane; cannot be combined with pane.
+    window: Option<String>,
+    /// Stable pane ID. Omit both selectors for the current pane.
+    pane: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
+struct WaitSemanticCountRequest {
+    #[serde(flatten)]
+    condition: SemanticCountCondition,
+    /// Maximum time in milliseconds for the complete wait, including provider requests.
+    #[serde(default = "default_timeout_ms")]
+    #[schemars(range(min = 1, max = 30_000))]
+    timeout_ms: u64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
+struct AssertSemanticCountRequest {
+    #[serde(flatten)]
+    condition: SemanticCountCondition,
+    /// Maximum time in milliseconds for one fresh snapshot and its reply.
+    #[serde(default = "semantic_deadline_ms")]
+    #[schemars(range(min = 1, max = 30_000))]
+    deadline_ms: u64,
+}
+
 fn present_semantic_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1136,6 +1180,66 @@ impl Terma {
     }
 
     #[tool(
+        description = "Wait until a semantic query has exactly count current matches, including disabled controls. Supply exactly one of control or exact role/name selector. Optional index follows descendant filtering. Unindexed final targets can match many controls; unindexed intermediate scopes must match once. Missing scopes and out-of-range indexes have zero matches. Missing provider cannot prove zero. Pins the pane and listens without polling. Snapshot-only providers can satisfy the initial check; pending waits require semantic.events. Returns only pane and count. Default timeoutMs is 5000; range 1..30000. Cancelling the request ends observation."
+    )]
+    async fn wait_semantic_count(
+        &self,
+        Parameters(request): Parameters<WaitSemanticCountRequest>,
+        context: Context,
+    ) -> Result<Json<session::conditions::SemanticCountMatch>, String> {
+        if !(1..=30_000).contains(&request.timeout_ms) {
+            return Err("timeoutMs must be between 1 and 30000".into());
+        }
+        let condition = request.condition;
+        let query =
+            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)
+                .map_err(format_error)?;
+        tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => Err("semantic wait cancelled or MCP client disconnected".into()),
+            result = session::conditions::wait_count_in(
+                &condition.name,
+                condition.window,
+                condition.pane,
+                &query,
+                condition.count,
+                Duration::from_millis(request.timeout_ms),
+            ) => result.map(Json).map_err(format_error),
+        }
+    }
+
+    #[tool(
+        description = "Check one immediate fresh semantic snapshot for exactly count current matches, including disabled controls, without polling or subscriptions. Supply exactly one of control or exact role/name selector. Optional index follows descendant filtering. Unindexed final targets can match many controls; unindexed intermediate scopes must match once. Missing scopes and out-of-range indexes have zero matches. Missing provider cannot prove zero. Returns only pane and count. Default deadlineMs is 1000; range 1..30000."
+    )]
+    async fn assert_semantic_count(
+        &self,
+        Parameters(request): Parameters<AssertSemanticCountRequest>,
+    ) -> Result<Json<session::conditions::SemanticCountMatch>, String> {
+        if !(1..=30_000).contains(&request.deadline_ms) {
+            return Err("deadlineMs must be between 1 and 30000".into());
+        }
+        blocking(move || {
+            let condition = request.condition;
+            let query = session::conditions::SemanticQuery::from_parts(
+                condition.control,
+                condition.selector,
+            )
+            .map_err(format_error)?;
+            session::conditions::assert_count_in(
+                &condition.name,
+                condition.window,
+                condition.pane,
+                &query,
+                condition.count,
+                Duration::from_millis(request.deadline_ms),
+            )
+            .map(Json)
+            .map_err(format_error)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Save a PNG screenshot of a composed workspace, named window, or stable pane"
     )]
     async fn save_screen(
@@ -1502,6 +1606,7 @@ mod tests {
             names,
             [
                 "assert_semantic",
+                "assert_semantic_count",
                 "close_workspace_pane",
                 "close_workspace_window",
                 "create_workspace_window",
@@ -1534,6 +1639,7 @@ mod tests {
                 "toggle_workspace_zoom",
                 "unsubscribe_events",
                 "wait_semantic",
+                "wait_semantic_count",
             ]
         );
         assert!(tools.iter().all(|tool| {
@@ -1577,6 +1683,8 @@ mod tests {
             "wait_semantic",
             "assert_semantic",
             "query_semantic",
+            "wait_semantic_count",
+            "assert_semantic_count",
         ] {
             let tool = tools
                 .iter()
@@ -1606,6 +1714,8 @@ mod tests {
             "wait_semantic",
             "assert_semantic",
             "query_semantic",
+            "wait_semantic_count",
+            "assert_semantic_count",
         ] {
             let tool = tools
                 .iter()
@@ -1686,6 +1796,100 @@ mod tests {
                     .is_err()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn semantic_count_requests_require_unsigned_counts_and_exact_options() {
+        for waiting in [false, true] {
+            for count in [0, 4_294_967_295_u64] {
+                let value = serde_json::json!({
+                    "name": "app", "selector": {"role": "row", "index": 2}, "count": count,
+                    "window": "editor"
+                });
+                let condition = if waiting {
+                    let request: WaitSemanticCountRequest = serde_json::from_value(value).unwrap();
+                    assert_eq!(request.timeout_ms, 5000);
+                    request.condition
+                } else {
+                    let request: AssertSemanticCountRequest =
+                        serde_json::from_value(value).unwrap();
+                    assert_eq!(request.deadline_ms, 1000);
+                    request.condition
+                };
+                assert_eq!(u64::from(condition.count), count);
+                assert_eq!(condition.window.as_deref(), Some("editor"));
+                session::conditions::SemanticQuery::from_parts(
+                    condition.control,
+                    condition.selector,
+                )
+                .unwrap();
+            }
+            let wrong_limit = if waiting { "deadlineMs" } else { "timeoutMs" };
+            for (field, value) in [
+                ("count", serde_json::Value::Null),
+                ("count", serde_json::json!(-1)),
+                ("count", serde_json::json!(4_294_967_296_u64)),
+                ("count", serde_json::json!(1.5)),
+                ("count", serde_json::json!("3")),
+                ("control", serde_json::Value::Null),
+                ("selector", serde_json::Value::Null),
+                ("element", serde_json::json!(7)),
+                ("state", serde_json::json!("enabled")),
+                ("countOnly", serde_json::json!(true)),
+                ("timeout", serde_json::json!(1000)),
+                (wrong_limit, serde_json::json!(1000)),
+            ] {
+                let mut request = serde_json::json!({"name": "app", "control": "rows", "count": 3});
+                request[field] = value;
+                let invalid = if waiting {
+                    serde_json::from_value::<WaitSemanticCountRequest>(request).is_err()
+                } else {
+                    serde_json::from_value::<AssertSemanticCountRequest>(request).is_err()
+                };
+                assert!(invalid, "{field}");
+            }
+            let missing_count = serde_json::json!({"name": "app", "control": "rows"});
+            if waiting {
+                assert!(serde_json::from_value::<WaitSemanticCountRequest>(missing_count).is_err());
+            } else {
+                assert!(
+                    serde_json::from_value::<AssertSemanticCountRequest>(missing_count).is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn publishes_required_count_and_count_only_receipts() {
+        let tools = Terma::tool_router().list_all();
+        for (name, limit, default) in [
+            ("wait_semantic_count", "timeoutMs", 5000),
+            ("assert_semantic_count", "deadlineMs", 1000),
+        ] {
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name.as_ref() == name)
+                .unwrap();
+            let schema = serde_json::to_value(&tool.input_schema).unwrap();
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.iter().any(|value| value == "name"));
+            assert!(required.iter().any(|value| value == "count"));
+            let properties = &schema["properties"];
+            assert_eq!(properties["count"]["type"], "integer");
+            assert_eq!(properties["count"]["minimum"], 0);
+            assert_eq!(properties["count"]["maximum"], 4_294_967_295_u64);
+            assert_eq!(properties[limit]["default"], default);
+            assert_eq!(properties[limit]["minimum"], 1);
+            assert_eq!(properties[limit]["maximum"], 30_000);
+            for field in ["element", "state", "countOnly"] {
+                assert!(properties.get(field).is_none());
+            }
+            let output = serde_json::to_value(tool.output_schema.as_ref().unwrap()).unwrap();
+            let properties = output["properties"].as_object().unwrap();
+            assert_eq!(properties.len(), 2);
+            assert!(properties.contains_key("pane"));
+            assert!(properties.contains_key("count"));
         }
     }
 
@@ -1787,6 +1991,22 @@ mod tests {
                 error.contains("control") && error.contains("selector"),
                 "{error}"
             );
+
+            let mut value = serde_json::json!({"name": "unused-session", "count": 0});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(query.as_object().unwrap().clone());
+            let request = serde_json::from_value(value).unwrap();
+            let error = Terma::default()
+                .assert_semantic_count(Parameters(request))
+                .await
+                .err()
+                .expect("invalid count assertion target");
+            assert!(
+                error.contains("control") && error.contains("selector"),
+                "{error}"
+            );
         }
     }
 
@@ -1828,6 +2048,36 @@ mod tests {
             .err()
             .expect("indexed exact-ID scope");
         assert!(error.contains("control scope"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn semantic_count_assertions_reject_invalid_deadlines_and_targets() {
+        for deadline in [0, 30_001] {
+            let request = serde_json::from_value(serde_json::json!({
+                "name": "unused-session", "control": "rows", "count": 0, "deadlineMs": deadline
+            }))
+            .unwrap();
+            let error = Terma::default()
+                .assert_semantic_count(Parameters(request))
+                .await
+                .err()
+                .expect("invalid count deadline");
+            assert_eq!(error, "deadlineMs must be between 1 and 30000");
+        }
+        let request = serde_json::from_value(serde_json::json!({
+            "name": "unused-session", "control": "rows", "count": 0,
+            "window": "editor", "pane": 3
+        }))
+        .unwrap();
+        let error = Terma::default()
+            .assert_semantic_count(Parameters(request))
+            .await
+            .err()
+            .expect("conflicting pane and window");
+        assert_eq!(
+            error,
+            "window and pane cannot be combined; pane ids are already globally stable"
+        );
     }
 
     #[tokio::test]

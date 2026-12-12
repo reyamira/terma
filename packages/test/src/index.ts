@@ -198,6 +198,11 @@ type SemanticQueryResult = {
   items?: SemanticItem[]
 }
 
+export type SemanticCountMatch = {
+  pane: 0
+  count: number
+}
+
 export type SemanticWaitOptions = WaitOptions & {
   element?: number
 }
@@ -837,6 +842,18 @@ function roleSelector(role: string, options: SemanticRoleOptions = {}): Semantic
   return validateSelector({ role, name: options.name })
 }
 
+function semanticDeadline(value: unknown, name: string): void {
+  if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 30_000)) {
+    throw new RangeError(`${name} must be an integer in 1..30000`)
+  }
+}
+
+function semanticCount(value: unknown): asserts value is number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+    throw new RangeError("count must be an integer in 0..4294967295")
+  }
+}
+
 function semanticTarget(target: SemanticTarget, { element, deadlineMs }: SemanticOptions) {
   if (element !== undefined) safeInteger(element, "element")
   if (deadlineMs !== undefined) safeInteger(deadlineMs, "deadlineMs")
@@ -852,9 +869,7 @@ export class Semantic {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
   private query(target: SemanticTarget, countOnly: boolean, { deadlineMs }: SemanticReadOptions) {
-    if (deadlineMs !== undefined && (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 30_000)) {
-      throw new RangeError("deadlineMs must be an integer in 1..30000")
-    }
+    semanticDeadline(deadlineMs, "deadlineMs")
     return this.request<SemanticQueryResult>("querySemantic", {
       ...semanticTarget(target, { deadlineMs }), countOnly,
     }, this.sessionId)
@@ -868,6 +883,28 @@ export class Semantic {
   /** Read snapshot members in provider nodes-array order. The default deadline is 1000 ms. */
   async all(target: SemanticTarget, options: SemanticReadOptions = {}): Promise<SemanticItem[]> {
     return (await this.query(target, false, options)).items!
+  }
+
+  /** Check one fresh snapshot's exact count. The default deadline is 1000 ms. */
+  async assertCount(
+    target: SemanticTarget, count: number, { deadlineMs }: SemanticReadOptions = {},
+  ): Promise<SemanticCountMatch> {
+    semanticCount(count)
+    semanticDeadline(deadlineMs, "deadlineMs")
+    return this.request("assertSemanticCount", {
+      ...semanticTarget(target, {}), count, deadlineMs,
+    }, this.sessionId)
+  }
+
+  /** Wait for an exact count through provider events. The default timeout is 5000 ms. */
+  async waitForCount(
+    target: SemanticTarget, count: number, { timeoutMs }: WaitOptions = {},
+  ): Promise<SemanticCountMatch> {
+    semanticCount(count)
+    semanticDeadline(timeoutMs, "timeoutMs")
+    return this.request("waitSemanticCount", {
+      ...semanticTarget(target, {}), count, timeoutMs,
+    }, this.sessionId)
   }
 
   async focus(target: SemanticTarget, options: SemanticOptions = {}): Promise<SemanticActionResult<"focus">> {
@@ -935,6 +972,14 @@ export class SemanticLocator<T extends SemanticTarget = string> {
 
   count(options?: SemanticReadOptions): Promise<number> {
     return this.#session.semantic.count(this.target, options)
+  }
+
+  assertCount(count: number, options?: SemanticReadOptions): Promise<SemanticCountMatch> {
+    return this.#session.semantic.assertCount(this.target, count, options)
+  }
+
+  waitForCount(count: number, options?: WaitOptions): Promise<SemanticCountMatch> {
+    return this.#session.semantic.waitForCount(this.target, count, options)
   }
 
   /**

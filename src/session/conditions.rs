@@ -11,15 +11,18 @@ use serde_json::Value;
 
 use super::events::{self, EventKind, Subscription};
 use super::{
-    MAX_SEMANTIC_ELEMENT, SemanticAction, SemanticActionResult, Session, semantic_probe_in,
-    validate_semantic_identity,
+    MAX_SEMANTIC_ELEMENT, SemanticAction, SemanticActionResult, SemanticProbe, Session,
+    semantic_probe_in, validate_semantic_identity,
 };
 
 mod collection;
 mod embedded;
 mod selector;
 pub(crate) use collection::query_embedded;
-pub use collection::{SemanticCollection, SemanticItem, query_semantic_in};
+pub use collection::{
+    SemanticCollection, SemanticCountMatch, SemanticItem, assert_count_in, query_semantic_in,
+    wait_count_in,
+};
 pub(crate) use embedded::{EmbeddedWaits, SemanticMismatch, assert_embedded};
 use selector::Node;
 pub use selector::{SemanticQuery, SemanticScope, SemanticSelector};
@@ -256,6 +259,106 @@ pub fn assert_query_in(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum WaitFor {
+    State(SemanticState, Option<u64>),
+    Count(u32),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum WaitReceipt {
+    State(QueryMatch),
+    Count(SemanticCountMatch),
+}
+
+#[derive(Clone, Copy)]
+struct WaitCondition<'a> {
+    query: &'a SemanticQuery,
+    expected: WaitFor,
+}
+
+impl fmt::Display for WaitCondition<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.expected {
+            WaitFor::State(state, element) => Condition {
+                query: self.query,
+                state,
+                element,
+            }
+            .fmt(f),
+            WaitFor::Count(count) => write!(f, "count {count}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Last {
+    State(Observation),
+    Count(usize),
+}
+
+impl fmt::Display for Last {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::State(state) => state.fmt(f),
+            Self::Count(count) => write!(f, "count {count}"),
+        }
+    }
+}
+
+impl WaitCondition<'_> {
+    fn validate(self, timeout: Duration) -> Result<()> {
+        match self.expected {
+            WaitFor::State(state, element) => Condition {
+                query: self.query,
+                state,
+                element,
+            }
+            .validate(timeout),
+            WaitFor::Count(_) => {
+                self.query.validate()?;
+                validate_read_timeout(timeout)
+            }
+        }
+    }
+
+    // Both transports use the same predicate and capability checks, including
+    // at the ready boundary. Never interpret a missing provider as zero.
+    fn evaluate(self, probe: &SemanticProbe) -> Result<(Option<WaitReceipt>, Last)> {
+        let Some(snapshot) = probe.snapshot.as_ref() else {
+            return Ok((None, Last::State(Observation::NoProvider)));
+        };
+        let pane = probe.pane;
+        let query = self.query;
+        let (matched, observed) = match self.expected {
+            WaitFor::State(state, element) => {
+                let condition = Condition {
+                    query,
+                    state,
+                    element,
+                };
+                let reading = observe(Some(snapshot), query)?;
+                (
+                    condition.check(pane, reading)?.map(WaitReceipt::State),
+                    Last::State(reading.observed),
+                )
+            }
+            WaitFor::Count(count) => {
+                let actual = collection::collect(query, true, pane, snapshot)?.count;
+                let matched = (actual == count as usize)
+                    .then_some(WaitReceipt::Count(SemanticCountMatch { pane, count }));
+                (matched, Last::Count(actual))
+            }
+        };
+        ensure!(
+            matched.is_some() || probe.events,
+            "expected {self}; observed {observed}; provider lacks semantic.events for further changes"
+        );
+        Ok((matched, observed))
+    }
+}
+
 /// Wait for a snapshot that satisfies the condition. Requires a Tokio runtime with I/O and time.
 /// The first read resolves the pane. Later changes in workspace selection cannot redirect the wait.
 /// Dropping the future drops its event subscription.
@@ -277,18 +380,30 @@ pub async fn wait_semantic_in(
 /// Re-resolve the query on each semantic wakeup, bound to the original pane.
 pub async fn wait_query_in(
     name: &str,
-    mut window: Option<String>,
-    mut pane: Option<u32>,
+    window: Option<String>,
+    pane: Option<u32>,
     state: SemanticState,
     query: &SemanticQuery,
     element: Option<u64>,
     timeout: Duration,
 ) -> Result<QueryMatch> {
-    let condition = Condition {
+    let condition = WaitCondition {
         query,
-        state,
-        element,
+        expected: WaitFor::State(state, element),
     };
+    match wait_for(name, window, pane, condition, timeout).await? {
+        WaitReceipt::State(receipt) => Ok(receipt),
+        WaitReceipt::Count(_) => unreachable!("state waits only produce state matches"),
+    }
+}
+
+async fn wait_for(
+    name: &str,
+    mut window: Option<String>,
+    mut pane: Option<u32>,
+    condition: WaitCondition<'_>,
+    timeout: Duration,
+) -> Result<WaitReceipt> {
     condition.validate(timeout)?;
     let deadline = Instant::now() + timeout;
     let name: Arc<str> = name.into();
@@ -308,16 +423,11 @@ pub async fn wait_query_in(
             })
             .await
             .context("semantic observation worker failed")??;
-            let reading = observe(probe.snapshot.as_ref(), query)?;
-            let observed = reading.observed;
+            let (matched, observed) = condition.evaluate(&probe)?;
             last = Some(observed);
-            if let Some(matched) = condition.check(probe.pane, reading)? {
+            if let Some(matched) = matched {
                 return Ok(matched);
             }
-            ensure!(
-                probe.snapshot.is_none() || probe.events,
-                "expected {condition}; observed {observed}; provider lacks semantic.events for further changes"
-            );
             // Don't hold the provider's private snapshot while the stream is idle.
             drop(probe.snapshot);
             if let Some(stream) = &mut stream {

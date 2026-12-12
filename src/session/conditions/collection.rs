@@ -5,7 +5,10 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Node, SemanticQuery, Session, nodes, semantic_probe_in, validate_read_timeout};
+use super::{
+    Node, SemanticQuery, Session, WaitCondition, WaitFor, WaitReceipt, nodes, semantic_probe_in,
+    validate_read_timeout, wait_for,
+};
 use crate::session::SemanticProbe;
 
 /// Matches from one provider snapshot, in the order of its node array.
@@ -25,6 +28,61 @@ pub struct SemanticItem {
     pub element: u64,
     pub disabled: bool,
     pub focused: bool,
+}
+
+/// A successful exact-count condition in one pane.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SemanticCountMatch {
+    pub pane: u32,
+    pub count: u32,
+}
+
+/// Check an exact count once. Only a real snapshot can establish zero.
+pub fn assert_count_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    query: &SemanticQuery,
+    count: u32,
+    timeout: Duration,
+) -> Result<SemanticCountMatch> {
+    let result = query_semantic_in(name, window, pane, query, true, timeout)?;
+    result.assert_count(count)
+}
+
+impl SemanticCollection {
+    pub(crate) fn assert_count(&self, count: u32) -> Result<SemanticCountMatch> {
+        if self.count != count as usize {
+            return Err(super::SemanticMismatch(format!(
+                "semantic assertion failed in pane {}: expected count {count}; observed count {}",
+                self.pane, self.count
+            ))
+            .into());
+        }
+        Ok(SemanticCountMatch {
+            pane: self.pane,
+            count,
+        })
+    }
+}
+
+/// Wait for an exact number of matches without polling. Dropping the future cancels the watch.
+pub async fn wait_count_in(
+    name: &str,
+    window: Option<String>,
+    pane: Option<u32>,
+    query: &SemanticQuery,
+    count: u32,
+    timeout: Duration,
+) -> Result<SemanticCountMatch> {
+    let condition = WaitCondition {
+        query,
+        expected: WaitFor::Count(count),
+    };
+    match wait_for(name, window, pane, condition, timeout).await? {
+        WaitReceipt::Count(receipt) => Ok(receipt),
+        WaitReceipt::State(_) => unreachable!("count waits only produce counts"),
+    }
 }
 
 /// Read the current matches once. No connected provider is an error, not an empty list.
@@ -71,7 +129,7 @@ fn read(
     Ok(result)
 }
 
-fn collect(
+pub(super) fn collect(
     query: &SemanticQuery,
     count_only: bool,
     pane: u32,

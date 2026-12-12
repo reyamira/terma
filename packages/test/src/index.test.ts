@@ -381,6 +381,85 @@ async function launchSemantic(client = terminal, application = semanticApplicati
 }
 
 describe("semantic controls", () => {
+  test("asserts exact collection counts including disabled members, indexed scopes, and zero", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const deletes = session.getByLabel("Delete")
+    expect(await deletes.assertCount(2)).toEqual({ pane: 0, count: 2 })
+    expect(await deletes.waitForCount(2)).toEqual({ pane: 0, count: 2 })
+    expect(await session.semantic.assertCount("delete-b", 1)).toEqual({ pane: 0, count: 1 })
+    expect(await session.semantic.waitForCount("missing", 0)).toEqual({ pane: 0, count: 0 })
+    expect(await deletes.nth(2).assertCount(0)).toEqual({ pane: 0, count: 0 })
+    expect(await session.getByRole("row").nth(1).getByLabel("Delete").assertCount(1))
+      .toEqual({ pane: 0, count: 1 })
+    expect(await session.getByLabel("Missing").getByLabel("Delete").assertCount(0))
+      .toEqual({ pane: 0, count: 0 })
+    expect((await termaMatchers.toHaveCount(deletes, 2)).pass).toBe(true)
+    expect((await termaMatchers.toHaveCount(session, deletes.target, 2)).pass).toBe(true)
+    expect((await termaMatchers.toHaveCount(session.semantic, "missing", 0)).pass).toBe(true)
+    expect((await termaMatchers.toHaveCount.call({ isNot: true }, deletes, 3)).pass).toBe(false)
+    expect((await termaMatchers.toHaveCount.call({ isNot: true }, deletes, 2)).pass).toBe(true)
+    await expect(deletes.assertCount(3)).rejects.toMatchObject({ code: "SEMANTIC_MISMATCH" })
+    for (const operation of [
+      () => session.getByRole("row").getByLabel("Delete").assertCount(2),
+      () => session.getByRole("row").getByLabel("Missing").waitForCount(0, { timeoutMs: 100 }),
+      () => termaMatchers.toHaveCount.call(
+        { isNot: true }, session.getByRole("row").getByLabel("Delete"), 2,
+      ),
+    ]) {
+      await expect(operation()).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    }
+    await expect(deletes.waitForCount(3, { timeoutMs: 150 })).rejects.toMatchObject({
+      code: "REQUEST_FAILED",
+      message: expect.stringMatching(/count 3; last observed count 2/),
+    })
+  })
+
+  test("shares semantic events across overlapping count and state waits without blocking actions", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const deletes = session.getByLabel("Delete")
+    let settled = false
+    const fewer = deletes.waitForCount(1, { timeoutMs: 2_000 }).then((result) => {
+      settled = true
+      return result
+    })
+    const noSecondRow = session.getByRole("row").nth(1).getByLabel("Delete")
+      .waitForCount(0, { timeoutMs: 2_000 })
+    const removed = session.semantic.waitForCount("delete-b", 0, { timeoutMs: 2_000 })
+    const focused = session.locator("delete-a").waitFor("focused", { timeoutMs: 2_000 })
+    await session.status()
+    expect(settled).toBe(false)
+    await session.locator("delete-a").focus()
+    expect(await focused).toMatchObject({ control: "delete-a", state: "focused" })
+    expect(settled).toBe(false)
+    await session.locator("remove-b").click()
+    expect(await Promise.all([fewer, noSecondRow, removed])).toEqual([
+      { pane: 0, count: 1 }, { pane: 0, count: 0 }, { pane: 0, count: 0 },
+    ])
+    expect(await deletes.assertCount(1)).toEqual({ pane: 0, count: 1 })
+  })
+
+  test("rejects invalid exact counts and bounded deadlines, including negated matchers", async () => {
+    await using session = await launchSemantic(terminal, collectionApplication, "row-a")
+    const rows = session.getByRole("row")
+    for (const count of [null, "2", false, -1, 0.5, Number.NaN, Infinity, 0x1_0000_0000]) {
+      for (const operation of [
+        () => rows.assertCount(count as never),
+        () => rows.waitForCount(count as never),
+        () => session.semantic.assertCount(rows.target, count as never),
+        () => session.semantic.waitForCount(rows.target, count as never),
+        () => termaMatchers.toHaveCount.call({ isNot: true }, rows, count as never),
+      ]) {
+        await expect(operation()).rejects.toBeInstanceOf(RangeError)
+      }
+    }
+    for (const value of [null, "1", 0, -1, 30_001, 1.5, Number.NaN, Infinity]) {
+      await expect(rows.assertCount(2, { deadlineMs: value as never })).rejects.toBeInstanceOf(RangeError)
+      await expect(rows.waitForCount(2, { timeoutMs: value as never })).rejects.toBeInstanceOf(RangeError)
+    }
+    await expect(rows.assertCount(0xffff_ffff)).rejects.toMatchObject({ code: "SEMANTIC_MISMATCH" })
+    expect(await rows.assertCount(2)).toEqual({ pane: 0, count: 2 })
+  })
+
   test("reads ordered snapshot membership without strict-target ambiguity or state filtering", async () => {
     await using session = await launchSemantic(terminal, collectionApplication, "row-a")
     const deletes = session.getByRole("button", { name: "Delete" })
@@ -738,6 +817,15 @@ describe("semantic controls", () => {
     await expect(
       session.getByRole("button").nth(0).all({ deadlineMs: 25 }),
     ).rejects.toMatchObject({ name: "TermaError", code: "REQUEST_FAILED" })
+    await expect(
+      session.locator("missing").assertCount(0, { deadlineMs: 25 }),
+    ).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    await expect(
+      session.semantic.waitForCount({ role: "row" }, 0, { timeoutMs: 25 }),
+    ).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+    await expect(
+      termaMatchers.toHaveCount.call({ isNot: true }, session.getByRole("row"), 0, { deadlineMs: 25 }),
+    ).rejects.toMatchObject({ code: "REQUEST_FAILED" })
   })
 
   test("returns matcher mismatches with configured semantic-state artifacts", async () => {
@@ -769,6 +857,31 @@ describe("semantic controls", () => {
       await expect(session.semantic.assert("submit", "focused")).rejects.toMatchObject({
         name: "TermaError", code: "SEMANTIC_MISMATCH",
       })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("writes count mismatch and negation artifacts without exposing session configuration", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "terma-semantic-count-artifacts-"))
+    try {
+      await using reporting = await Terma.make({ binaryPath, artifacts: { directory } })
+      await using session = await launchSemantic(reporting, collectionApplication, "row-a")
+      const rows = session.getByRole("row")
+      const mismatch = await termaMatchers.toHaveCount(rows, 3)
+      expect(mismatch.pass).toBe(false)
+      expect(mismatch.message()).toContain(join(directory, "semantic-count"))
+      expect(mismatch.message()).toMatch(/\b3\b/)
+      expect(mismatch.message()).toMatch(/\b2\b/)
+      expect(mismatch.message()).not.toContain("command")
+      expect(mismatch.message()).not.toContain("cwd")
+      const metadata = JSON.parse(await readFile(join(directory, "semantic-count", "metadata.json"), "utf8"))
+      expect(metadata.sessionId).toBe(session.id)
+      const negated = await termaMatchers.toHaveCount.call({ isNot: true }, rows, 2)
+      expect(negated.pass).toBe(true)
+      expect(negated.message()).toContain(join(directory, "semantic-count"))
+      expect(JSON.stringify(rows)).not.toContain("command")
+      expect(JSON.stringify(rows)).not.toContain("cwd")
     } finally {
       await rm(directory, { recursive: true, force: true })
     }

@@ -131,7 +131,7 @@ async function validateNodeConsumer(directory, client, tools) {
     },
   }, null, 2))
   await writeFile(join(directory, "client.test.ts"), `import { describe, expect, test } from "vitest"
-import { Terma, type Session, type SemanticItem, type SemanticLocator, type SemanticMatch, type SemanticSelector } from "@terma/test"
+import { Terma, type Session, type SemanticCountMatch, type SemanticItem, type SemanticLocator, type SemanticMatch, type SemanticSelector } from "@terma/test"
 import { extendTermaMatchers } from "@terma/test/vitest"
 extendTermaMatchers(expect)
 
@@ -148,6 +148,32 @@ async function typedDiscovery(session: Session) {
   const directCount: number = await session.semantic.count("save", { deadlineMs: 100 })
   const memberControl: string | undefined = members[0]?.control
   await expect(indexed).toHaveSemanticState("enabled")
+  const waitedCount: SemanticCountMatch = await byRole.waitForCount(2, { timeoutMs: 100 })
+  const assertedCount: SemanticCountMatch = await indexed.assertCount(0, { deadlineMs: 100 })
+  const directWaitedCount: SemanticCountMatch = await session.semantic.waitForCount("save", 1)
+  const directAssertedCount: SemanticCountMatch = await session.semantic.assertCount({ role: "row" }, 3)
+  const pane: 0 = assertedCount.pane
+  const observedCount: number = waitedCount.count
+  await expect(byRole).toHaveCount(2, { deadlineMs: 100 })
+  await expect(indexed).not.toHaveCount(3)
+  await expect(session).toHaveCount({ role: "row" }, 3)
+  await expect(session.semantic).not.toHaveCount("save", 0, { deadlineMs: 100 })
+  // @ts-expect-error Count waits do not accept element guards.
+  await byRole.waitForCount(2, { element: 1 })
+  // @ts-expect-error Count assertions do not accept element guards.
+  await session.semantic.assertCount("save", 1, { element: 1 })
+  // @ts-expect-error Count assertions do not accept wait timeouts.
+  await byRole.assertCount(2, { timeoutMs: 100 })
+  // @ts-expect-error Count waits do not accept assertion deadlines.
+  await session.semantic.waitForCount("save", 1, { deadlineMs: 100 })
+  // @ts-expect-error Counts must be numeric.
+  await byRole.waitForCount("2")
+  // @ts-expect-error Count matchers do not accept element guards.
+  await expect(byRole).toHaveCount(2, { element: 1 })
+  // @ts-expect-error Count matchers do not poll.
+  await expect(session.semantic).toHaveCount("save", 1, { timeoutMs: 100 })
+  // @ts-expect-error Count results do not contain a resolved element.
+  const countElement = assertedCount.element
   // @ts-expect-error Read options do not support an element guard.
   await byRole.count({ element: 1 })
   // @ts-expect-error Read options do not support a polling timeout.
@@ -193,6 +219,7 @@ async function typedDiscovery(session: Session) {
     resolvedId, noControl, noElement, unresolvedId, unresolvedElement, retainedId,
     directIdString, directNoControl, emptySelector, invalidScope,
     count, members, items, directCount, memberControl, indexedControl, indexOnly,
+    waitedCount, assertedCount, directWaitedCount, directAssertedCount, pane, observedCount, countElement,
   ]
 }
 
@@ -210,6 +237,10 @@ describe("published package", () => {
       () => expect(session.semantic).not.toHaveSemanticState({ name: "Missing" }, "absent", { deadlineMs: 100 }),
       () => session.semantic.count("missing", { deadlineMs: 100 }),
       () => session.getByRole("button").nth(0).all({ deadlineMs: 100 }),
+      () => expect(session.locator("save")).not.toHaveCount(0, { deadlineMs: 100 }),
+      () => expect(session).not.toHaveCount({ role: "row" }, 0, { deadlineMs: 100 }),
+      () => expect(session.semantic).not.toHaveCount("missing", 0, { deadlineMs: 100 }),
+      () => session.locator("missing").waitForCount(0, { timeoutMs: 100 }),
     ]) {
       await check().then(
         () => { throw new Error("negation hid an unavailable semantic host") },

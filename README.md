@@ -48,7 +48,7 @@ named window, or one stable pane.
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
 | Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
 | Inspect and use application controls | `get_semantic_snapshot`, `query_semantic`, `semantic_action` |
-| Check application controls | `wait_semantic`, `assert_semantic` |
+| Check application controls | `wait_semantic`, `assert_semantic`, `wait_semantic_count`, `assert_semantic_count` |
 | Watch activity | Native `events/list` and `events/stream`, or `subscribe_events`, `next_event`, `unsubscribe_events` tools |
 | Export a recording | `export_video` (supports [MCP Tasks](#mcp-video-export-tasks)) |
 | Arrange | `create_workspace_window`, `select_workspace_window`, `rename_workspace_window`, `move_workspace_window`, `set_workspace_tab_position`, `set_workspace_layout` |
@@ -149,6 +149,7 @@ terma stop demo
 - `show --format semantic` reads optional structured UI semantics provided by the application.
 - `act NAME focus ID` and `act NAME activate ID` use [opt-in semantic actions](#semantic-actions), not keyboard or mouse input.
 - `wait-semantic NAME STATE ID` waits for a semantic condition. `assert-semantic NAME STATE ID` checks it once. See [semantic conditions](#semantic-conditions).
+- `wait-count NAME COUNT [ID]` waits for an exact collection count. `assert-count NAME COUNT [ID]` checks once.
 - `resize demo --cols 132 --rows 38` tests responsive layouts.
 - `restart demo` relaunches with the stored command, cwd, viewport, and recording settings.
 - An exited session keeps its final screen for `show` until stopped.
@@ -450,7 +451,7 @@ terma query-semantic app --role button --label Delete --count-only
 terma act app activate --role button --label Delete --index 1
 ```
 
-Indexing is explicit opt-in. Without it, actions and conditions still require one match.
+Indexing is explicit opt-in. Without it, actions and state conditions still require one match.
 Role and name match node `role` and `label` exactly and case-sensitively, including label fallbacks.
 Both supplied fields must match. IDs, roles, and names each contain 1–256 UTF-8 bytes.
 Use positional session and action/state first, then one target form:
@@ -472,8 +473,8 @@ Role/name targets and scopes accept `index`, a zero-based integer from 0 through
 Order follows the provider snapshot's `nodes` array, not tree traversal or screen position.
 Role/name and descendant filters run before indexing; state and `element` checks run after it.
 A missing scope or out-of-range index means no match; ambiguous unindexed scopes remain errors.
-Unindexed actions and conditions reject multiple targets, including `absent` and negated assertions.
-Use `--index N` only with role/label shorthand on `act`, `wait-semantic`, `assert-semantic`, or `query-semantic`.
+Unindexed actions and state conditions reject multiple targets, including `absent` and negated assertions.
+Use `--index N` only with role/label shorthand on semantic commands, including `wait-count` and `assert-count`.
 Use JSON for indexed scopes. Do not combine `--index` with an ID or `--selector`.
 
 ### Semantic Collections
@@ -489,6 +490,23 @@ ID and indexed targets return zero or one item. A missing provider is an error, 
 Use `--deadline-ms` for a 1–30000 ms deadline; the default is 1000 ms.
 Use `--window` or `--pane` to target a workspace.
 MCP `query_semantic` accepts `{name, control?, selector?, countOnly?, deadlineMs?, window?, pane?}` with exactly one target.
+
+Use exact-count checks instead of repeatedly reading collections:
+
+```bash
+terma wait-count app 3 --role row
+terma assert-count app 0 --role dialog --label "Profile"
+```
+
+Both accept the query's ID, selector, scope, index, and pane/window targets.
+They count every match, including disabled controls, and return only `{pane, count}`.
+`COUNT` is an integer from 0 through 4294967295; no state, element, or count-only option applies.
+`wait-count` uses `--timeout` (5000 ms); `assert-count` uses `--deadline-ms` (1000 ms), each within 1–30000 ms.
+Assertions read once. Waits check, subscribe, and recheck, then read only after semantic changes, without polling.
+A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
+A disconnected or missing provider cannot prove zero. Checks keep the same bound pane.
+MCP `wait_semantic_count` takes `{name, count, control?, selector?, timeoutMs?, window?, pane?}`.
+MCP `assert_semantic_count` uses `deadlineMs?` instead of `timeoutMs?`; both require exactly one target.
 Collections and indexing add no application socket messages or capabilities; its protocol remains v1.
 
 ### Semantic Conditions

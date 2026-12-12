@@ -140,7 +140,7 @@ Each chained locator searches strict descendants of its resolved scope, not the 
 Chains permit at most eight scopes, outermost first.
 A missing scope means no matching descendant.
 Unindexed scopes must resolve uniquely.
-Unindexed actions and conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
+Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and `.not`.
 Terma never uses state to choose between matches.
 
 Role and name matching is exact and case-sensitive.
@@ -164,6 +164,8 @@ All options and their fields are optional:
 | `submit.click(options?)` | `{deadlineMs?, element?}` | `{action: "activate", control, element}` |
 | `submit.count(options?)` | `{deadlineMs?}` | `Promise<number>` |
 | `submit.all(options?)` | `{deadlineMs?}` | `Promise<SemanticLocator<string>[]>` |
+| `submit.waitForCount(count, options?)` | `{timeoutMs?}` | `Promise<SemanticCountMatch>` |
+| `submit.assertCount(count, options?)` | `{deadlineMs?}` | `Promise<SemanticCountMatch>` |
 | `submit.nth(index)` | None | `SemanticLocator<SemanticSelector>` synchronously |
 
 `waitFor` and `assert` accept all six semantic states listed below.
@@ -186,6 +188,8 @@ All semantic operations are asynchronous; locator creation is synchronous:
 | `assert(control, state, options?)` | `{element?, deadlineMs?}` | `{control, state, pane: 0, element?}` |
 | `count(control, options?)` | `{deadlineMs?}` | `Promise<number>` |
 | `all(control, options?)` | `{deadlineMs?}` | `Promise<SemanticItem[]>` |
+| `waitForCount(target, count, options?)` | `{timeoutMs?}` | `Promise<SemanticCountMatch>` |
+| `assertCount(target, count, options?)` | `{deadlineMs?}` | `Promise<SemanticCountMatch>` |
 
 States are `available`, `absent`, `enabled`, `disabled`, `focused`, and `unfocused`.
 `available` includes disabled controls; all states except `absent` require the control to exist.
@@ -223,7 +227,7 @@ await Promise.all([
 Stopping the session or shutting down the driver rejects pending waits.
 
 The package exports `SemanticLocator`, `Semantic`, `SemanticSelector`, `SemanticScope`, `SemanticReadOptions`, `SemanticItem`,
-`SemanticOptions`, `SemanticWaitOptions`, `SemanticState`, `SemanticMatch`, `SemanticAction`, and `SemanticActionResult`.
+`SemanticOptions`, `SemanticWaitOptions`, `SemanticState`, `SemanticMatch`, `SemanticCountMatch`, `SemanticAction`, and `SemanticActionResult`.
 `SemanticMatch` preserves the requested state in its receipt type.
 
 ### Collections And Explicit Indexing
@@ -231,6 +235,9 @@ The package exports `SemanticLocator`, `Semantic`, `SemanticSelector`, `Semantic
 ```ts
 const rows = session.getByRole("row")
 const count = await rows.count()
+await rows.waitForCount(3)
+await rows.assertCount(3)
+await expect(rows).toHaveCount(3)
 const items = await session.semantic.all({ role: "row" })
 const members = await rows.all()
 
@@ -261,7 +268,7 @@ An explicit `{element}` guard from an item or wait receipt rejects a different s
 Ambiguous unindexed intermediate scopes remain errors.
 A missing scope or out-of-range index means no match.
 It can satisfy `absent`, but not a present-state condition; an element guard still rejects a missing target.
-Actions and conditions without indexes stay strict.
+Actions and state conditions without indexes stay strict.
 
 `session.semantic.count(target, options?)` returns `Promise<number>`.
 `session.semantic.all(target, options?)` returns `Promise<SemanticItem[]>`.
@@ -280,7 +287,28 @@ For identity protection, pass an explicit element from `session.semantic.all` or
 `SemanticReadOptions` contains only optional `deadlineMs`, defaulting to 1000 ms within 1–30000 ms.
 Each collection read takes one immediate fresh snapshot, without watching, polling, or actions.
 Collection reads need only `semantic.snapshot`, not `semantic.events` or `semantic.actions`.
-Use the existing Vitest matcher on indexed or returned ID locators; no collection-specific matcher is required.
+Use the state matcher on indexed or returned ID locators.
+
+### Exact-Count Waits And Assertions
+
+```ts
+const rows = session.getByRole("row")
+const match = await rows.waitForCount(3, { timeoutMs: 5000 })
+await rows.assertCount(3, { deadlineMs: 1000 })
+await session.semantic.waitForCount({ role: "dialog" }, 0)
+await session.semantic.assertCount({ role: "row" }, 3)
+```
+
+Both methods return `Promise<SemanticCountMatch>` with only `{pane: 0, count: number}`.
+They count every match, including disabled controls, using the same target, scope, and index rules as collection reads.
+`count` must be an integer from 0 through 4294967295; state and element options do not apply.
+The client rejects invalid counts with `RangeError`.
+`waitForCount` defaults to 5000 ms; `assertCount` defaults to a 1000 ms deadline, each within 1–30000 ms.
+
+Assertions read once. Waits check, subscribe, and recheck, then read only after semantic events, without polling.
+A snapshot-only provider can satisfy the initial check; pending waits require `semantic.events`.
+A missing or disconnected provider cannot prove zero.
+Timeouts report expected and last observed counts, without labels or snapshot contents.
 
 ## Vitest Matchers And Failure Evidence
 
@@ -325,6 +353,23 @@ Unknown fields and negative or fractional unsigned values are malformed requests
 Failed positive or negated state matches on `expect(session)` or a locator write configured Session failure artifacts named `semantic-state`.
 The `session.semantic` matcher form does not write session artifacts.
 Semantic errors omit labels and snapshot contents; failure artifacts can still contain sensitive application data.
+
+The async count matcher also checks immediately, without polling:
+
+```ts
+const rows = session.getByRole("row")
+await expect(rows).toHaveCount(3, { deadlineMs: 1000 })
+await expect(rows).not.toHaveCount(0)
+await expect(session).toHaveCount({ role: "row" }, 3)
+await expect(session.semantic).toHaveCount({ role: "dialog" }, 0)
+```
+
+Locator forms take `count, options?`; session and semantic namespace forms take `target, count, options?`.
+Options contain only optional `deadlineMs`.
+Only genuine count mismatches use `SEMANTIC_MISMATCH` and can satisfy `.not`.
+Invalid requests, ambiguous scopes, provider failures, and timeouts remain errors under `.not`.
+Session and locator forms preserve configured failure artifacts; the semantic namespace form does not write session artifacts.
+Artifacts can contain sensitive application data, even when errors omit labels and snapshot contents.
 
 Wrap ordinary snapshot assertions when evidence should be saved on any thrown assertion:
 

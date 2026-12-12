@@ -25,6 +25,8 @@ Examples:
   terma wait-semantic demo enabled submit
   terma wait-semantic demo enabled --role button --label 'Save Changes'
   terma assert-semantic demo focused editor --element 42
+  terma wait-count demo 3 --role row
+  terma assert-count demo 0 --label Loading
   terma click demo 12 4
   terma drag demo 12 4 30 4
   terma show demo
@@ -220,6 +222,24 @@ Examples:
   terma query-semantic demo --label Delete --index 1
   terma query-semantic workspace submit --count-only --window editor";
 
+const SEMANTIC_COUNT_HELP: &str = "\
+Count every current match, including disabled controls, without filtering by state.
+Use the same ID, role, label, scope and index queries as query-semantic.
+Unindexed final targets can match many controls. Unindexed intermediate scopes must match once.
+Missing scopes and out-of-range indexes produce no matches. A missing provider cannot prove zero.
+Counts must be integers from 0 through 4294967295. Element guards are not supported.
+Success prints JSON with pane and count, without items.
+
+Wait checks the current snapshot, then listens for semantic changes without polling.
+It keeps the resolved pane. Pending waits require semantic.events; snapshot-only providers can satisfy the initial check.
+Assert checks one fresh snapshot without subscribing.
+The default wait timeout is 5000 milliseconds. The default assertion deadline is 1000 milliseconds.
+Both limits include provider requests and must be between 1 and 30000 milliseconds.
+
+Examples:
+  terma wait-count demo 3 --role row --within results --timeout 10000
+  terma assert-count workspace 0 loading --window editor --deadline-ms 1000";
+
 const EVENTS_HELP: &str = "\
 Events subscribes to live daemon notifications and writes one JSON object per line.
 The first event is ready with sequence 0; later sequence numbers are consecutive.
@@ -338,7 +358,7 @@ contains protocol messages only. Driver sessions support isolated child environm
 captures, SVG evidence, recordings, resizing, and explicit exit waiting. The mouse method sends
 click, move, or drag gestures. Set recordPointer with a recording path to retain pointer events.
 With host set to 'opentui', semanticAction, waitSemantic and assertSemantic accept an exact control
-ID or a role/name selector. querySemantic counts or lists matches from one fresh snapshot.
+ID or a role/name selector. querySemantic reads collections; waitSemanticCount and assertSemanticCount require exact counts.
 Selector scopes search strict descendants. Optional index selects a zero-based match in provider snapshot array order.
 Role/name scopes can include index; ID scopes cannot. Unindexed intermediate scopes must match once.
 Match replies by request ID: actions and input can complete during a pending semantic wait.
@@ -390,6 +410,12 @@ enum Command {
     /// Count or list controls from one fresh semantic snapshot.
     #[command(after_help = SEMANTIC_QUERY_HELP)]
     QuerySemantic(QuerySemanticArgs),
+    /// Wait until a semantic query has exactly the requested number of matches.
+    #[command(after_help = SEMANTIC_COUNT_HELP)]
+    WaitCount(WaitCountArgs),
+    /// Check one fresh semantic snapshot for an exact match count.
+    #[command(after_help = SEMANTIC_COUNT_HELP)]
+    AssertCount(AssertCountArgs),
     /// Stream live session notifications as JSON Lines.
     #[command(after_help = EVENTS_HELP)]
     Events(EventsArgs),
@@ -463,7 +489,7 @@ enum Command {
     Driver,
     /// Serve named sessions, live events and video exports over MCP stdio.
     #[command(
-        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nClients that declare MCP Tasks can track export_video with tasks/get and request cancellation with tasks/cancel. Other clients wait for the export result.\n\nUse get_semantic_snapshot to find control IDs and supported actions. Use query_semantic to count or list controls from one fresh snapshot. Use semantic_action for explicit focus or activation. Use wait_semantic to wait for a control state, or assert_semantic to check one fresh snapshot. These tools require application-provided semantics.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
+        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nClients that declare MCP Tasks can track export_video with tasks/get and request cancellation with tasks/cancel. Other clients wait for the export result.\n\nUse get_semantic_snapshot to find control IDs and supported actions. Use query_semantic to count or list controls from one fresh snapshot. Use semantic_action for explicit focus or activation. Use wait_semantic to wait for a control state, or assert_semantic to check one fresh snapshot. Use wait_semantic_count to wait for an exact collection count, or assert_semantic_count to check one fresh count. These tools require application-provided semantics.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
     )]
     Mcp,
     #[command(name = "__video-task", hide = true)]
@@ -836,6 +862,40 @@ struct QuerySemanticArgs {
     /// Target the active pane of this exact window.
     #[arg(long, conflicts_with = "pane")]
     window: Option<String>,
+    /// Maximum time in milliseconds for the fresh snapshot and its reply.
+    #[arg(long, default_value_t = 1000, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..=30_000))]
+    deadline_ms: u64,
+}
+
+#[derive(Args)]
+struct SemanticCountArgs {
+    /// Name of a running session or workspace.
+    name: String,
+    /// Exact number of matches, including disabled controls.
+    count: u32,
+    #[command(flatten)]
+    query: SemanticQueryArgs,
+    /// Target this stable workspace pane ID.
+    #[arg(long)]
+    pane: Option<u32>,
+    /// Target the active pane of this exact window.
+    #[arg(long, conflicts_with = "pane")]
+    window: Option<String>,
+}
+
+#[derive(Args)]
+struct WaitCountArgs {
+    #[command(flatten)]
+    condition: SemanticCountArgs,
+    /// Maximum time in milliseconds for the complete wait.
+    #[arg(long, default_value_t = 5000, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..=30_000))]
+    timeout: u64,
+}
+
+#[derive(Args)]
+struct AssertCountArgs {
+    #[command(flatten)]
+    condition: SemanticCountArgs,
     /// Maximum time in milliseconds for the fresh snapshot and its reply.
     #[arg(long, default_value_t = 1000, value_name = "MS", value_parser = clap::value_parser!(u64).range(1..=30_000))]
     deadline_ms: u64,
@@ -1483,6 +1543,35 @@ fn main() -> Result<()> {
                 args.pane,
                 &query,
                 args.count_only,
+                Duration::from_millis(args.deadline_ms),
+            )?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::WaitCount(args) => {
+            let condition = args.condition;
+            let query = condition.query.into_query()?;
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(session::conditions::wait_count_in(
+                    &condition.name,
+                    condition.window,
+                    condition.pane,
+                    &query,
+                    condition.count,
+                    Duration::from_millis(args.timeout),
+                ))?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
+        Command::AssertCount(args) => {
+            let condition = args.condition;
+            let query = condition.query.into_query()?;
+            let result = session::conditions::assert_count_in(
+                &condition.name,
+                condition.window,
+                condition.pane,
+                &query,
+                condition.count,
                 Duration::from_millis(args.deadline_ms),
             )?;
             println!("{}", serde_json::to_string(&result)?);
@@ -2599,6 +2688,8 @@ mod tests {
             ("wait-semantic", Some("enabled")),
             ("assert-semantic", Some("focused")),
             ("query-semantic", None),
+            ("wait-count", Some("3")),
+            ("assert-count", Some("0")),
         ] {
             for flags in [
                 vec![
@@ -2627,6 +2718,8 @@ mod tests {
                     Command::WaitSemantic(args) => args.condition.query,
                     Command::AssertSemantic(args) => args.condition.query,
                     Command::QuerySemantic(args) => args.query,
+                    Command::WaitCount(args) => args.condition.query,
+                    Command::AssertCount(args) => args.condition.query,
                     _ => panic!("expected semantic command"),
                 };
                 query.into_query().unwrap();
@@ -2641,6 +2734,8 @@ mod tests {
             ("wait-semantic", Some("enabled")),
             ("assert-semantic", Some("focused")),
             ("query-semantic", None),
+            ("wait-count", Some("3")),
+            ("assert-count", Some("0")),
         ] {
             for flags in [
                 vec![],
@@ -2752,6 +2847,52 @@ mod tests {
             let mut argv = vec!["terma", "query-semantic", "app", "submit"];
             argv.extend(flags);
             assert!(Cli::try_parse_from(argv).is_err());
+        }
+    }
+
+    #[test]
+    fn semantic_counts_enforce_exact_counts_and_limits() {
+        for (command, flag, wrong_flag, default_limit) in [
+            ("wait-count", "--timeout", "--deadline-ms", 5000),
+            ("assert-count", "--deadline-ms", "--timeout", 1000),
+        ] {
+            for count in ["0", "4294967295"] {
+                let cli = Cli::try_parse_from(["terma", command, "app", count, "submit"]).unwrap();
+                let (condition, limit) = match cli.command {
+                    Command::WaitCount(args) => (args.condition, args.timeout),
+                    Command::AssertCount(args) => (args.condition, args.deadline_ms),
+                    _ => panic!("expected semantic count"),
+                };
+                assert_eq!(condition.count.to_string(), count);
+                assert_eq!(limit, default_limit);
+                assert!(matches!(
+                    condition.query.into_query().unwrap(),
+                    session::conditions::SemanticQuery::Control(control) if control == "submit"
+                ));
+            }
+            for count in ["-1", "4294967296", "1.5"] {
+                assert!(Cli::try_parse_from(["terma", command, "app", count, "submit"]).is_err());
+            }
+            for flags in [
+                vec![flag, "0"],
+                vec![flag, "30001"],
+                vec![wrong_flag, "10"],
+                vec!["--element", "7"],
+                vec!["--state", "enabled"],
+                vec!["--count-only"],
+                vec!["--window", "editor", "--pane", "3"],
+            ] {
+                let mut argv = vec!["terma", command, "app", "0", "submit"];
+                argv.extend(flags);
+                assert!(Cli::try_parse_from(argv).is_err());
+            }
+            assert!(
+                Cli::try_parse_from([
+                    "terma", command, "app", "3", "--role", "row", "--index", "2", "--window",
+                    "editor", flag, "30000",
+                ])
+                .is_ok()
+            );
         }
     }
 

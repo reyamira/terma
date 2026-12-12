@@ -125,8 +125,8 @@ The driver `mouse` method takes one gesture as its parameters. MCP places the sa
 move, and drag. They limit total drag pacing to 30 seconds. The TypeScript client exposes these
 operations on `session.mouse`. Set `recordPointer` with a driver recording path for version 2.
 
-Driver protocol version 1 includes strict `semanticAction`, `assertSemantic`, `waitSemantic`, and `querySemantic` parameters.
-The TypeScript client exposes asynchronous semantic actions, conditions, and collection reads, with launch `host: "opentui"`.
+Driver protocol version 1 includes strict `semanticAction`, `assertSemantic`, `waitSemantic`, `querySemantic`, `waitSemanticCount`, and `assertSemanticCount` parameters.
+The TypeScript client exposes asynchronous semantic actions, conditions, collection reads, and exact-count checks, with launch `host: "opentui"`.
 `session.locator(id)` binds an exact ID, not a cached element.
 `session.getByRole(role, {name?}?)` and `session.getByLabel(name)` create role/name locators.
 Both methods chain from any `SemanticLocator`, including an ID locator used as a scope.
@@ -138,6 +138,8 @@ It rejects already indexed and exact-ID locators.
 The latter captures snapshot membership as live exact-ID locators, not positions, without implicit element guards.
 `session.semantic.count(target, options?)` returns a number; `.all(target, options?)` returns `SemanticItem[]`.
 Items contain only `{control: string, element: number, disabled: boolean, focused: boolean}`.
+`locator.waitForCount(count, {timeoutMs?}?)` and `.assertCount(count, {deadlineMs?}?)` return `Promise<SemanticCountMatch>` with `{pane: 0, count}`.
+The matching namespace methods are `session.semantic.waitForCount(target, count, options?)` and `.assertCount(target, count, options?)`.
 Pass an explicit item's or wait receipt's `element` to guard against reorder or replacement.
 Actions return `{action, control, element}` with the resolved ID.
 Present conditions return `{control, state, pane: 0, element}`.
@@ -150,6 +152,9 @@ Vitest `toHaveSemanticState` checks a session, its semantic namespace, or a loca
 `.not` negates only genuine state mismatches, not invalid requests, stale elements, or missing providers.
 Failed positive or negated state matches on a session or locator write configured failure artifacts under `semantic-state`.
 Artifacts remain sensitive; transcript and recording inclusion is opt-in.
+Async Vitest `toHaveCount(count, {deadlineMs?}?)` checks a locator immediately, without polling.
+Session and semantic namespace forms take `target` before `count`; `.not` negates only genuine count mismatches.
+Session and locator forms preserve configured failure artifacts; all artifacts remain sensitive.
 See [the TypeScript guide](docs/typescript-client.md#semantic-actions-and-conditions) for typed usage and [the driver protocol](docs/driver-protocol.md#semantic-actions-and-conditions) for wire shapes.
 
 ### Recording
@@ -232,13 +237,13 @@ Omitted or empty scopes search all nodes; a missing scope means no matching desc
 Indexing is explicit opt-in, zero-based in the provider snapshot's `nodes` array, not tree traversal or visual order.
 Role/name and strict-descendant filters run before indexing; disabled, focused, and element checks run after it.
 A missing scope or out-of-range index means no match; ambiguous unindexed intermediate scopes remain errors.
-Unindexed actions and conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
+Unindexed actions and state conditions reject multiple targets before state or element filtering, including `absent` and negated assertions.
 Errors do not expose actual labels or arbitrary provider output.
 
-CLI accepts positional `NAME ACTION`, `NAME STATE`, or query `NAME`, then an ID or target flags.
+CLI accepts positional `NAME ACTION`, `NAME STATE`, `NAME COUNT`, or query `NAME`, then an ID or target flags.
 Use `--role ROLE [--label NAME]`, `--label NAME`, or `--selector JSON`.
 `--within ID` scopes role/label shorthand to an exact ancestor.
-On all four semantic commands, `--index N` applies only to role/label shorthand, not an ID or `--selector`.
+On semantic commands, `--index N` applies only to role/label shorthand, not an ID or `--selector`.
 JSON can index a role/name target or scope.
 Do not combine JSON selectors with positional IDs or shorthand flags.
 MCP and driver methods accept direct selector objects.
@@ -255,6 +260,19 @@ CLI `query-semantic NAME [ID]` uses existing target syntax plus `--count-only`, 
 MCP `query_semantic` takes `{name, control?, selector?, countOnly?, deadlineMs?, window?, pane?}`.
 Driver `querySemantic` takes `{control?, selector?, countOnly?, deadlineMs?}` and uses pane 0.
 Both require exactly one target. These reads and indexing add no app messages or capabilities; the app protocol stays v1.
+
+Exact-count checks count every match, including disabled controls, without state or element filtering.
+CLI `wait-count NAME COUNT [ID]` uses `--timeout` (5000 ms); `assert-count NAME COUNT [ID]` uses `--deadline-ms` (1000 ms).
+Both reuse query targets and pane/window selection; time limits accept 1–30000 ms.
+`count` is an integer from 0 through 4294967295; state, element, and count-only options are not accepted.
+Success contains only `{pane: number, count: number}`.
+Assertions read once. Waits check, subscribe, and recheck, then read only after semantic changes, without polling.
+Snapshot-only providers can satisfy the initial check; pending waits require `semantic.events`, using the same bound pane.
+A missing or disconnected provider cannot prove zero; timeouts report expected and last observed counts.
+MCP `wait_semantic_count` takes `{name, count, control?, selector?, timeoutMs?, window?, pane?}`.
+MCP `assert_semantic_count` replaces `timeoutMs?` with `deadlineMs?`; both require exactly one target.
+Driver `waitSemanticCount` and `assertSemanticCount` omit name, window, and pane, and return pane 0.
+Only genuine immediate count mismatches use `SEMANTIC_MISMATCH`; malformed targets, ambiguity, provider failures, and timeouts remain errors under `.not`.
 
 ### Semantic Action
 

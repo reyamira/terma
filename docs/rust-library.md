@@ -210,6 +210,26 @@ Terma filters by scope and identity before indexing. It checks state and element
 An out-of-range index matches nothing. An unindexed scope must still resolve uniquely.
 Positions can change between calls. To target the same item later, use its `control` with `Some(item.element)` in the returned pane.
 
+Use `wait_count_in` for an exact collection size, or `assert_count_in` to check it once.
+Both take a `u32` count and return `SemanticCountMatch { pane, count }`.
+
+```rust
+use std::time::Duration;
+use terma::session::conditions::{SemanticQuery, SemanticSelector, assert_count_in, wait_count_in};
+
+let rows = SemanticQuery::Selector(SemanticSelector {
+    role: Some("row".into()),
+    ..Default::default()
+});
+let ready = wait_count_in("app", None, None, &rows, 3, Duration::from_secs(5)).await?;
+assert_count_in("app", None, Some(ready.pane), &rows, 3, Duration::from_secs(1))?;
+```
+
+The wait checks the current snapshot, subscribes to semantic events, then checks again to cover changes during registration.
+After that, only a semantic change triggers a new snapshot. Dropping the future cancels the subscription.
+A snapshot-only provider can satisfy the first check. A disconnected provider cannot confirm zero matches.
+Counts include disabled matches. An indexed selector or an exact ID matches at most one control.
+
 ## Named Session Events
 
 `terma::session::events` provides asynchronous daemon push subscriptions, without polling or embedded-session changes.

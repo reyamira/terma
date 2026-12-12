@@ -1,4 +1,7 @@
-use super::{Condition, Observation, QueryMatch, SemanticQuery, SemanticState, observe};
+use super::{
+    Condition, Last, Observation, QueryMatch, SemanticQuery, SemanticState, WaitCondition, WaitFor,
+    WaitReceipt, observe,
+};
 use crate::session::Session;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fmt;
@@ -6,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// A failed condition against a valid provider snapshot, not a transport or guard failure.
 #[derive(Debug)]
-pub(crate) struct SemanticMismatch(String);
+pub(crate) struct SemanticMismatch(pub(super) String);
 
 impl fmt::Display for SemanticMismatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -51,23 +54,21 @@ pub(crate) fn assert_embedded(
     Err(SemanticMismatch(message).into())
 }
 
-type Reply = Box<dyn FnOnce(Result<QueryMatch>) + Send>;
+type Reply = Box<dyn FnOnce(Result<WaitReceipt>) + Send>;
 
 struct Pending {
     query: SemanticQuery,
-    state: SemanticState,
-    element: Option<u64>,
+    expected: WaitFor,
     deadline: Instant,
-    last: Observation,
+    last: Last,
     reply: Reply,
 }
 
 impl Pending {
-    fn condition(&self) -> Condition<'_> {
-        Condition {
+    fn condition(&self) -> WaitCondition<'_> {
+        WaitCondition {
             query: &self.query,
-            state: self.state,
-            element: self.element,
+            expected: self.expected,
         }
     }
 
@@ -94,34 +95,24 @@ impl EmbeddedWaits {
         &mut self,
         session: &mut Session,
         query: SemanticQuery,
-        state: SemanticState,
-        element: Option<u64>,
+        expected: WaitFor,
         timeout: Duration,
-        reply: impl FnOnce(Result<QueryMatch>) + Send + 'static,
+        reply: impl FnOnce(Result<WaitReceipt>) + Send + 'static,
     ) {
-        let condition = Condition {
+        let condition = WaitCondition {
             query: &query,
-            state,
-            element,
+            expected,
         };
         let deadline = Instant::now() + timeout.min(Duration::from_secs(30));
         let initial = (|| {
             condition.validate(timeout)?;
             let probe = session.semantic_probe(0, timeout)?;
+            let result = condition.evaluate(&probe)?;
             ensure!(
                 Instant::now() < deadline,
                 "semantic observation deadline expired"
             );
-            let reading = observe(probe.snapshot.as_ref(), &query)?;
-            let observed = reading.observed;
-            if let Some(matched) = condition.check(0, reading)? {
-                return Ok((Some(matched), observed));
-            }
-            ensure!(
-                probe.snapshot.is_none() || probe.events,
-                "expected {condition}; observed {observed}; provider lacks semantic.events for further changes"
-            );
-            Ok((None, observed))
+            Ok(result)
         })();
         let observed = match initial {
             Ok((Some(matched), _)) => {
@@ -136,8 +127,7 @@ impl EmbeddedWaits {
         };
         self.pending.push(Pending {
             query,
-            state,
-            element,
+            expected,
             deadline,
             last: observed,
             reply: Box::new(reply),
@@ -214,16 +204,10 @@ impl EmbeddedWaits {
                 if Instant::now() >= wait.deadline {
                     return Err(wait.timeout());
                 }
-                let reading = observe(probe.snapshot.as_ref(), &wait.query)?;
-                wait.last = reading.observed;
-                let observed = wait.last;
-                let matched = wait.condition().check(0, reading)?;
-                if matched.is_none() {
-                    ensure!(
-                        probe.snapshot.is_none() || probe.events,
-                        "expected {}; observed {observed}; provider lacks semantic.events for further changes",
-                        wait.condition()
-                    );
+                let (matched, observed) = wait.condition().evaluate(&probe)?;
+                wait.last = observed;
+                if Instant::now() >= wait.deadline {
+                    return Err(wait.timeout());
                 }
                 Ok(matched)
             })();
