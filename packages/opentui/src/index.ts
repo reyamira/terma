@@ -1,7 +1,19 @@
 import type { CliRenderer, Renderable } from "@opentui/core"
-import { provideSemanticSnapshot, type Provider, type SemanticChange } from "./provider.js"
+import {
+  provideSemanticSnapshot,
+  semanticError,
+  type Provider,
+  type SemanticAction,
+  type SemanticActionRequest,
+  type SemanticChange,
+} from "./provider.js"
 
-export type { Provider, SemanticChange } from "./provider.js"
+export type { Provider, SemanticAction, SemanticChange } from "./provider.js"
+
+export type SemanticActions = {
+  readonly focus?: boolean
+  readonly activate?: Readonly<Record<string, () => void | Promise<void>>>
+}
 
 export type InteractableElement = {
   readonly id: string
@@ -23,6 +35,7 @@ export type SemanticNode = {
   readonly element: number
   readonly focused: boolean
   readonly disabled: boolean
+  readonly actions?: readonly SemanticAction[]
 }
 
 export type SemanticSnapshot = {
@@ -56,48 +69,75 @@ function receivesClick(renderer: CliRenderer, renderable: Renderable) {
   return false
 }
 
-export function elements(renderer: CliRenderer): InteractableElement[] {
-  return all(renderer.root)
-    .flatMap((renderable) => {
-      const bounds = visibleBounds(renderer, renderable)
-      if (!bounds) return []
-      return [
-        {
-          id: renderable.id,
-          num: renderable.num,
-          ...bounds,
-          focusable: renderable.focusable,
-          focused: renderable.focused,
-          clickable: hasMouseListeners(renderable) && receivesClick(renderer, renderable),
-          editor: renderer.currentFocusedEditor === renderable,
-        },
-      ]
-    })
-    .filter((element) => element.focusable || element.clickable || element.editor)
+function liveElements(renderer: CliRenderer) {
+  return all(renderer.root).flatMap((renderable) => {
+    const bounds = visibleBounds(renderer, renderable)
+    if (!bounds) return []
+    const element: InteractableElement = {
+      id: renderable.id,
+      num: renderable.num,
+      ...bounds,
+      focusable: renderable.focusable,
+      focused: renderable.focused,
+      clickable: hasMouseListeners(renderable) && receivesClick(renderer, renderable),
+      editor: renderer.currentFocusedEditor === renderable,
+    }
+    return element.focusable || element.clickable || element.editor ? [{ renderable, element }] : []
+  })
 }
 
-export function semanticSnapshot(renderer: CliRenderer): SemanticSnapshot {
-  const renderables = new Map(all(renderer.root).map((renderable) => [renderable.num, renderable]))
+export function elements(renderer: CliRenderer): InteractableElement[] {
+  return liveElements(renderer).map(({ element }) => element)
+}
+
+function disabled(renderable: Renderable) {
+  return Reflect.get(renderable, "disabled") === true || Reflect.get(renderable, "enabled") === false
+}
+
+function supportedActions(renderable: Renderable, id: string, actions: SemanticActions): SemanticAction[] {
+  for (let current: Renderable | null = renderable; current; current = current.parent) {
+    if (disabled(current)) return []
+  }
+  if (Buffer.byteLength(id, "utf8") > 256) return []
+  const supported: SemanticAction[] = []
+  if (actions.focus === true && renderable.focusable) supported.push("focus")
+  if (
+    actions.activate &&
+    Object.hasOwn(actions.activate, id) &&
+    typeof actions.activate[id] === "function"
+  ) {
+    supported.push("activate")
+  }
+  return supported
+}
+
+function semanticEntries(renderer: CliRenderer, actions?: SemanticActions) {
   const ids = new Set<string>()
+  return liveElements(renderer).map(({ renderable, element }) => {
+    const preferred = element.id || `renderable-${element.num}`
+    let id = preferred
+    for (let suffix = element.num; ids.has(id); suffix++) id = `${preferred}-${suffix}`
+    ids.add(id)
+    const node: SemanticNode = {
+      id,
+      role: element.editor ? "textbox" : element.clickable ? "button" : "control",
+      label: label(renderer, renderable, element),
+      element: element.num,
+      focused: element.focused || element.editor,
+      disabled: disabled(renderable),
+      ...(actions === undefined ? {} : { actions: supportedActions(renderable, id, actions) }),
+    }
+    return { renderable, node }
+  })
+}
+
+export function semanticSnapshot(
+  renderer: CliRenderer,
+  options?: { readonly actions?: SemanticActions },
+): SemanticSnapshot {
   return {
     format: "terma-semantic-snapshot-v1",
-    nodes: elements(renderer).map((element) => {
-      const preferred = element.id || `renderable-${element.num}`
-      let id = preferred
-      for (let suffix = element.num; ids.has(id); suffix++) id = `${preferred}-${suffix}`
-      ids.add(id)
-      const renderable = renderables.get(element.num)
-      return {
-        id,
-        role: element.editor ? "textbox" : element.clickable ? "button" : "control",
-        label: label(renderer, renderable, element),
-        element: element.num,
-        focused: element.focused || element.editor,
-        disabled:
-          renderable !== undefined &&
-          (Reflect.get(renderable, "disabled") === true || Reflect.get(renderable, "enabled") === false),
-      }
-    }),
+    nodes: semanticEntries(renderer, options?.actions).map(({ node }) => node),
   }
 }
 
@@ -132,6 +172,7 @@ export function provideTerma(
   renderer: CliRenderer,
   options: {
     readonly application: { readonly name: string; readonly version?: string }
+    readonly actions?: SemanticActions
     readonly socketPath?: string
     readonly onError?: (error: unknown) => void
   },
@@ -141,8 +182,43 @@ export function provideTerma(
     snapshot: async () => {
       renderer.requestRender()
       await renderer.idle()
-      return semanticSnapshot(renderer)
+      return semanticSnapshot(renderer, options)
     },
+    ...(options.actions === undefined
+      ? {}
+      : {
+          action: async (request: SemanticActionRequest, assertCurrent: () => void) => {
+            assertCurrent()
+            renderer.requestRender()
+            await renderer.idle()
+            assertCurrent()
+            const entry = semanticEntries(renderer, options.actions).find(
+              ({ node }) => node.id === request.control,
+            )
+            if (!entry) throw semanticError("CONTROL_NOT_FOUND", "The semantic control is not present")
+            const { renderable, node } = entry
+            if (request.element !== undefined && request.element !== node.element) {
+              throw semanticError("STALE_ELEMENT", "The semantic control has been replaced")
+            }
+            for (let current: Renderable | null = renderable; current; current = current.parent) {
+              if (disabled(current)) throw semanticError("CONTROL_DISABLED", "The semantic control is disabled")
+            }
+            if (!node.actions?.includes(request.action)) {
+              throw semanticError("ACTION_UNSUPPORTED", "The semantic control does not support this action")
+            }
+            assertCurrent()
+            if (request.action === "focus") {
+              renderable.focus()
+              if (!renderable.focused || renderer.currentFocusedRenderable !== renderable) {
+                throw semanticError("FOCUS_FAILED", "The semantic control did not receive focus")
+              }
+            } else {
+              await options.actions!.activate![node.id]!()
+            }
+            renderer.requestRender()
+            return { action: request.action, control: node.id, element: node.element }
+          },
+        }),
     observe(notify, notifyControl) {
       let previous: SemanticSnapshot | undefined
       let active = true
@@ -154,7 +230,7 @@ export function provideTerma(
         queueMicrotask(() => {
           scheduled = false
           if (!active) return
-          const current = semanticSnapshot(renderer)
+          const current = semanticSnapshot(renderer, options)
           if (previous) snapshotChanges(previous, current, notify, notifyControl)
           else notify("baseline")
           previous = current
@@ -204,7 +280,15 @@ function snapshotChanges(
     }
     if (node.focused !== old.focused) report(node, node.focused ? "focused" : "blurred")
     if (node.disabled !== old.disabled) report(node, node.disabled ? "disabled" : "enabled")
-    if (node.id !== old.id || node.role !== old.role || node.label !== old.label) report(node, "updated")
+    if (
+      node.id !== old.id ||
+      node.role !== old.role ||
+      node.label !== old.label ||
+      node.actions?.length !== old.actions?.length ||
+      node.actions?.some((action, index) => action !== old.actions?.[index])
+    ) {
+      report(node, "updated")
+    }
   }
   if (changes.size === 0) {
     for (const [index, node] of current.nodes.entries()) {

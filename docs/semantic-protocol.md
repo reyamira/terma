@@ -1,8 +1,7 @@
 # Application Semantic Protocol
 
-Terma can read optional structured UI state from a cooperating application. The
-application protocol is separate from terminal output and is available only to commands launched
-with the OpenTUI host profile.
+Terma can read structured UI state, subscribe to changes, and request actions from a cooperating application.
+The protocol is separate from terminal output and is available only to commands launched with the OpenTUI host profile.
 
 ## Transport
 
@@ -57,6 +56,38 @@ value without imposing an application-specific schema. The official OpenTUI adap
 session request and application response; the default is 1000 ms. A timeout closes the provider
 connection so a late reply cannot be mistaken for a later request. Providers should reconnect after
 an established connection closes. The official OpenTUI adapter does this automatically.
+
+## Semantic Actions
+
+Applications opt in by adding `semantic.actions` alongside `semantic.snapshot` in the version 1 hello.
+OpenTUI nodes can then include `actions`, an array of supported names such as `["focus","activate"]`.
+Do not infer an action from a label or role. The client must have permission to perform it.
+
+Terma sends a single request with a unique connection-local request `id` and an absolute deadline in Unix milliseconds:
+
+```json
+{"type":"semantic.action","id":2,"action":"activate","control":"submit","element":42,"deadlineUnixMs":1900000000000}
+```
+
+`control` is the exact current snapshot node ID (1–256 UTF-8 bytes). The optional `element` is a nonnegative JavaScript safe integer.
+Match both when supplied. Reject expired requests, unavailable controls, disabled nodes, stale elements, and unsupported actions before dispatch.
+`focus` sets application focus. `activate` invokes the handler registered for that control. Neither synthesizes terminal input.
+
+After success, return the exact action and control and the actual element in a result envelope:
+
+```json
+{"type":"result","id":2,"value":{"action":"activate","control":"submit","element":42}}
+```
+
+For a rejection or handler failure, return the same `error` envelope as for a snapshot.
+The OpenTUI adapter reports `INVALID_REQUEST`, `DEADLINE_EXCEEDED`, `ACTION_UNSUPPORTED`, `CONTROL_NOT_FOUND`, `CONTROL_DISABLED`, or `STALE_ELEMENT` before dispatch.
+`ACTION_BUSY` means another action is still running, even if the client has reconnected.
+`FOCUS_FAILED` means the target did not receive focus. `ACTION_FAILED` means the handler failed and may have already changed state.
+
+Terma accepts only a matching receipt. It never replays an action on reconnect.
+If the connection closes or the deadline expires after dispatch, the app may still finish the action.
+Check the resulting application state before requesting another activation.
+Watch notifications can arrive during a request and are not an acknowledgment.
 
 ## Semantic Events
 

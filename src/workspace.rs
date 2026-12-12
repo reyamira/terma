@@ -825,6 +825,29 @@ impl Workspace {
         pane: Option<PaneId>,
         timeout: Duration,
     ) -> Result<serde_json::Value> {
+        self.semantic_target_session(name, pane)?
+            .semantic_snapshot(timeout)
+    }
+
+    pub(crate) fn semantic_action_in(
+        &mut self,
+        name: Option<&str>,
+        pane: Option<PaneId>,
+        action: crate::session::SemanticAction,
+        control: &str,
+        element: Option<u64>,
+        timeout: Duration,
+    ) -> Result<crate::session::SemanticActionResult> {
+        crate::session::validate_semantic_action(control, element, timeout)?;
+        self.semantic_target_session(name, pane)?
+            .semantic_action(action, control, element, timeout)
+    }
+
+    fn semantic_target_session(
+        &mut self,
+        name: Option<&str>,
+        pane: Option<PaneId>,
+    ) -> Result<&mut Session> {
         if name.is_some() && pane.is_some() {
             bail!("window and pane cannot be combined; pane ids are already globally stable");
         }
@@ -834,13 +857,12 @@ impl Workspace {
         let pane = pane
             .or(self.windows[index].active)
             .context("workspace target has no active pane")?;
-        self.windows[index]
+        Ok(&mut self.windows[index]
             .panes
             .iter_mut()
             .find(|candidate| candidate.id == pane)
             .with_context(|| format!("workspace has no pane {pane}"))?
-            .session
-            .semantic_snapshot(timeout)
+            .session)
     }
 
     pub(crate) fn create_window(
@@ -5367,6 +5389,50 @@ mod tests {
 
         assert_eq!(snapshot["format"], "terma-semantic-snapshot-v1");
         assert_eq!(snapshot["nodes"], serde_json::json!([]));
+        workspace.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_semantic_actions_reject_invalid_targets_without_selecting_them() {
+        use crate::session::SemanticAction;
+
+        let mut workspace = Workspace::start(
+            &["sh".to_owned(), "-c".to_owned(), "read line".to_owned()],
+            None,
+            None,
+            &Options::default(),
+        )
+        .unwrap();
+        workspace
+            .create_window(
+                Some("other"),
+                &["sh".to_owned(), "-c".to_owned(), "read line".to_owned()],
+                None,
+            )
+            .unwrap();
+        let before = serde_json::to_value(workspace.windows()).unwrap();
+        for (window, pane, expected) in [
+            (None, None, "require an application semantic host"),
+            (Some("main"), None, "require an application semantic host"),
+            (None, Some(0), "require an application semantic host"),
+            (Some("missing"), None, "no window"),
+            (None, Some(PaneId::MAX), "no pane"),
+            (Some("main"), Some(0), "cannot be combined"),
+        ] {
+            let error = workspace
+                .semantic_action_in(
+                    window,
+                    pane,
+                    SemanticAction::Activate,
+                    "submit",
+                    None,
+                    Duration::from_secs(1),
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        assert_eq!(serde_json::to_value(workspace.windows()).unwrap(), before);
         workspace.stop();
     }
 

@@ -145,12 +145,56 @@ mod implementation {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum Operation<'a> {
+        Snapshot,
+        Action {
+            action: crate::session::SemanticAction,
+            control: &'a str,
+            element: Option<u64>,
+            deadline_unix_ms: u64,
+        },
+    }
+
+    impl Operation<'_> {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Snapshot => "snapshot",
+                Self::Action { .. } => "action",
+            }
+        }
+
+        fn capability(self) -> &'static str {
+            match self {
+                Self::Snapshot => "semantic.snapshot",
+                Self::Action { .. } => "semantic.actions",
+            }
+        }
+
+        fn uncertain(self, error: anyhow::Error) -> anyhow::Error {
+            match self {
+                Self::Snapshot => error,
+                Self::Action { .. } => {
+                    error.context("application semantic action outcome is unknown; do not retry")
+                }
+            }
+        }
+    }
+
     #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct SnapshotRequest {
-        #[serde(rename = "type")]
-        kind: &'static str,
-        id: u64,
+    #[serde(tag = "type")]
+    enum ProviderRequest<'a> {
+        #[serde(rename = "semantic.snapshot")]
+        Snapshot { id: u64 },
+        #[serde(rename = "semantic.action", rename_all = "camelCase")]
+        Action {
+            id: u64,
+            action: crate::session::SemanticAction,
+            control: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            element: Option<u64>,
+            deadline_unix_ms: u64,
+        },
     }
 
     #[derive(Deserialize)]
@@ -436,6 +480,61 @@ mod implementation {
             if timeout.is_zero() {
                 bail!("semantic snapshot timeout must be greater than zero");
             }
+            let deadline = Instant::now() + timeout;
+            if !self.wait_for_provider(deadline, &mut pump_session)? {
+                return Ok(None);
+            }
+            if !self.supports_snapshot() {
+                return Ok(None);
+            }
+            self.request_value(Operation::Snapshot, deadline, &mut pump_session)
+                .map(Some)
+        }
+
+        pub(crate) fn action(
+            &mut self,
+            action: crate::session::SemanticAction,
+            control: &str,
+            element: Option<u64>,
+            timeout: Duration,
+            mut pump_session: impl FnMut() -> Result<bool>,
+        ) -> Result<crate::session::SemanticActionResult> {
+            crate::session::validate_semantic_action(control, element, timeout)?;
+            let deadline = Instant::now() + timeout;
+            let deadline_unix_ms = super::deadline_unix_ms(timeout)?;
+            if !self
+                .wait_for_provider(deadline, &mut pump_session)
+                .context("prepare application semantic action")?
+            {
+                bail!("application semantic action requires a connected provider");
+            }
+            let operation = Operation::Action {
+                action,
+                control,
+                element,
+                deadline_unix_ms,
+            };
+            let value = self.request_value(operation, deadline, &mut pump_session)?;
+            let result = (|| {
+                let result: crate::session::SemanticActionResult = serde_json::from_value(value)
+                    .context("parse application semantic action result")?;
+                crate::session::validate_semantic_action_result(&result, action, control, element)?;
+                if Instant::now() >= deadline {
+                    bail!("application semantic action timed out");
+                }
+                Ok(result)
+            })();
+            if let Err(error) = &result {
+                self.abort_snapshot(&error.to_string());
+            }
+            result.map_err(|error| operation.uncertain(error))
+        }
+
+        fn wait_for_provider(
+            &mut self,
+            deadline: Instant,
+            pump_session: &mut impl FnMut() -> Result<bool>,
+        ) -> Result<bool> {
             self.pump();
             if !self.is_ready() && self.pending.is_none() {
                 if !self.recoverable_failure
@@ -444,10 +543,9 @@ mod implementation {
                     bail!("application semantic provider is unavailable: {failure}");
                 }
                 if self.failure().is_none() {
-                    return Ok(None);
+                    return Ok(false);
                 }
             }
-            let deadline = Instant::now() + timeout;
             loop {
                 self.pump();
                 if !self.is_ready()
@@ -476,32 +574,61 @@ mod implementation {
                 sleep_until(deadline, Duration::from_millis(10));
             }
 
-            if !self.supports_snapshot() {
-                return Ok(None);
-            }
+            Ok(true)
+        }
 
-            let id = self.start_snapshot(deadline)?;
+        fn request_value(
+            &mut self,
+            operation: Operation<'_>,
+            deadline: Instant,
+            pump_session: &mut impl FnMut() -> Result<bool>,
+        ) -> Result<Value> {
+            let id = self.start_request(operation, deadline)?;
             loop {
                 if Instant::now() >= deadline {
-                    let message = "application semantic snapshot timed out".to_owned();
+                    let message = format!("application semantic {} timed out", operation.name());
                     self.abort_snapshot(&message);
-                    bail!(message);
+                    return Err(operation.uncertain(anyhow!(message)));
                 }
-                match self.poll_snapshot(id, deadline)? {
+                match self
+                    .poll_request(id, deadline)
+                    .map_err(|error| operation.uncertain(error))?
+                {
                     SnapshotPoll::Pending => {}
-                    SnapshotPoll::Result(value) => return Ok(Some(value)),
+                    SnapshotPoll::Result(value) => return Ok(value),
                     SnapshotPoll::Error { code, message } => {
-                        bail!("application semantic snapshot failed ({code}): {message}");
+                        bail!(
+                            "application semantic {} failed ({code}): {message}",
+                            operation.name()
+                        );
                     }
                 }
-                if pump_session()? {
-                    return match self.poll_snapshot(id, deadline)? {
-                        SnapshotPoll::Result(value) => Ok(Some(value)),
+                let ended = match pump_session() {
+                    Ok(ended) => ended,
+                    Err(error) => {
+                        self.abort_snapshot(&error.to_string());
+                        return Err(operation.uncertain(error));
+                    }
+                };
+                if ended {
+                    return match self
+                        .poll_request(id, deadline)
+                        .map_err(|error| operation.uncertain(error))?
+                    {
+                        SnapshotPoll::Result(value) => Ok(value),
                         SnapshotPoll::Error { code, message } => {
-                            bail!("application semantic snapshot failed ({code}): {message}")
+                            bail!(
+                                "application semantic {} failed ({code}): {message}",
+                                operation.name()
+                            )
                         }
                         SnapshotPoll::Pending => {
-                            bail!("session ended while answering application semantic snapshot")
+                            let message = format!(
+                                "session ended while answering application semantic {}",
+                                operation.name()
+                            );
+                            self.abort_snapshot(&message);
+                            Err(operation.uncertain(anyhow!(message)))
                         }
                     };
                 }
@@ -525,9 +652,14 @@ mod implementation {
                 .is_some_and(|connection| connection.capabilities.contains("semantic.snapshot"))
         }
 
+        #[cfg(test)]
         fn start_snapshot(&mut self, deadline: Instant) -> Result<u64> {
+            self.start_request(Operation::Snapshot, deadline)
+        }
+
+        fn start_request(&mut self, operation: Operation<'_>, deadline: Instant) -> Result<u64> {
             if Instant::now() >= deadline {
-                bail!("application semantic snapshot timed out");
+                bail!("application semantic {} timed out", operation.name());
             }
             let connection = self.connection.as_mut().ok_or_else(|| {
                 anyhow!(
@@ -538,10 +670,13 @@ mod implementation {
                         .unwrap_or_default()
                 )
             })?;
-            if !connection.capabilities.contains("semantic.snapshot") {
+            if !connection.capabilities.contains(operation.capability())
+                || !connection.capabilities.contains("semantic.snapshot")
+            {
                 bail!(
-                    "application {} does not support semantic snapshots",
-                    connection.application.identity()
+                    "application {} does not support semantic {}",
+                    connection.application.identity(),
+                    operation.name()
                 );
             }
             if connection.pending_id.is_some() {
@@ -553,7 +688,7 @@ mod implementation {
             let result = (|| {
                 loop {
                     if Instant::now() >= deadline {
-                        bail!("application semantic snapshot timed out");
+                        bail!("application semantic {} timed out", operation.name());
                     }
                     flush_control(connection, &self.watch)?;
                     let drained = read_messages(
@@ -577,7 +712,29 @@ mod implementation {
                     .any(|byte| !byte.is_ascii_whitespace());
                 let id = connection.next_id;
                 connection.next_id = connection.next_id.wrapping_add(1);
-                start_snapshot(connection, id, deadline)
+                let request = match operation {
+                    Operation::Snapshot => ProviderRequest::Snapshot { id },
+                    Operation::Action {
+                        action,
+                        control,
+                        element,
+                        deadline_unix_ms,
+                    } => {
+                        super::remaining(deadline_unix_ms)
+                            .context("application semantic action expired before dispatch")?;
+                        ProviderRequest::Action {
+                            id,
+                            action,
+                            control,
+                            element,
+                            deadline_unix_ms,
+                        }
+                    }
+                };
+                write_json_line_until(&mut connection.stream, &request, deadline)
+                    .map_err(|error| operation.uncertain(error))?;
+                connection.pending_id = Some(id);
+                Ok(id)
             })();
             if let Err(error) = &result {
                 self.changes.clear();
@@ -589,7 +746,12 @@ mod implementation {
             result
         }
 
+        #[cfg(test)]
         fn poll_snapshot(&mut self, id: u64, deadline: Instant) -> Result<SnapshotPoll> {
+            self.poll_request(id, deadline)
+        }
+
+        fn poll_request(&mut self, id: u64, deadline: Instant) -> Result<SnapshotPoll> {
             let connection = self
                 .connection
                 .as_mut()
@@ -716,19 +878,6 @@ mod implementation {
         Ok(HandshakeRead::Pending)
     }
 
-    fn start_snapshot(connection: &mut Connection, id: u64, deadline: Instant) -> Result<u64> {
-        write_json_line_until(
-            &mut connection.stream,
-            &SnapshotRequest {
-                kind: "semantic.snapshot",
-                id,
-            },
-            deadline,
-        )?;
-        connection.pending_id = Some(id);
-        Ok(id)
-    }
-
     fn flush_control(connection: &mut Connection, desired: &WatchState) -> Result<()> {
         // Finish partial frames before sending a replacement watch, without blocking.
         for _ in 0..4 {
@@ -807,7 +956,7 @@ mod implementation {
         let mut chunk = [0_u8; 4096];
         loop {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                bail!("application semantic snapshot timed out");
+                bail!("application semantic request timed out");
             }
             if messages == MAX_MESSAGES_PER_PUMP {
                 break;
@@ -835,7 +984,7 @@ mod implementation {
                 )
                 .context("parse application semantic message")?;
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    bail!("application semantic snapshot timed out");
+                    bail!("application semantic request timed out");
                 }
                 match message {
                     SnapshotReply::Changed {
@@ -975,7 +1124,7 @@ mod implementation {
         control_changes: &mut BTreeMap<String, Vec<SemanticChange>>,
     ) -> Result<SnapshotPoll> {
         if connection.pending_id != Some(id) {
-            bail!("application semantic snapshot {id} is not in progress");
+            bail!("application semantic request {id} is not in progress");
         }
         flush_control(connection, watch)?;
         read_messages(connection, watch, changes, control_changes, Some(deadline))?;
@@ -1025,6 +1174,9 @@ mod implementation {
                 Err(error) => return Err(error).context("write application semantic request"),
             }
         }
+        if Instant::now() >= deadline {
+            bail!("timed out writing application semantic request");
+        }
         Ok(())
     }
 
@@ -1036,7 +1188,7 @@ mod implementation {
         );
     }
 
-    pub(crate) fn request_snapshot<Request, Response>(
+    pub(crate) fn request<Request, Response>(
         socket: &Path,
         request: &Request,
         timeout: Duration,
@@ -1237,6 +1389,247 @@ mod implementation {
         use std::time::Instant;
 
         use super::*;
+
+        #[test]
+        fn actions_reject_missing_incapable_and_invalid_targets_without_dispatch() {
+            use crate::session::SemanticAction::Activate;
+
+            let mut host = Host::bind().unwrap();
+            assert!(
+                host.action(Activate, "submit", None, Duration::from_secs(1), || Ok(
+                    false
+                ))
+                .unwrap_err()
+                .to_string()
+                .contains("connected provider")
+            );
+            for capabilities in [&["semantic.snapshot"][..], &["semantic.actions"][..]] {
+                let mut host = Host::bind().unwrap();
+                let mut peer = capability_peer(&mut host, capabilities);
+                let error = host
+                    .action(Activate, "submit", None, Duration::from_secs(1), || {
+                        Ok(false)
+                    })
+                    .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("does not support semantic action")
+                );
+                peer.get_mut().set_nonblocking(true).unwrap();
+                assert_eq!(
+                    peer.read_line(&mut String::new()).unwrap_err().kind(),
+                    ErrorKind::WouldBlock
+                );
+            }
+            let mut host = Host::bind().unwrap();
+            let mut peer = capability_peer(&mut host, &["semantic.snapshot", "semantic.actions"]);
+            for (control, element) in [
+                ("".to_owned(), None),
+                ("é".repeat(129), None),
+                ("submit".to_owned(), Some(9_007_199_254_740_992)),
+            ] {
+                assert!(
+                    host.action(Activate, &control, element, Duration::from_secs(1), || Ok(
+                        false
+                    ))
+                    .is_err()
+                );
+            }
+            peer.get_mut().set_nonblocking(true).unwrap();
+            assert_eq!(
+                peer.read_line(&mut String::new()).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+        }
+
+        #[test]
+        fn action_success_requires_a_strict_matching_safe_result() {
+            use crate::session::SemanticAction::Activate;
+
+            let invalid = [
+                serde_json::json!({"action":"focus","control":"submit","element":42}),
+                serde_json::json!({"action":"activate","control":"Submit","element":42}),
+                serde_json::json!({"action":"activate","control":"submit","element":43}),
+                serde_json::json!({"action":"activate","control":"submit","element":9_007_199_254_740_992_u64}),
+                serde_json::json!({"action":"activate","control":"submit","element":-1}),
+                serde_json::json!({"action":"activate","control":"submit","element":42.5}),
+                serde_json::json!({"action":"activate","control":"submit"}),
+                serde_json::json!({"action":"activate","control":"submit","element":42,"extra":true}),
+                Value::Null,
+            ];
+            for value in invalid {
+                let mut host = Host::bind().unwrap();
+                let mut peer =
+                    capability_peer(&mut host, &["semantic.snapshot", "semantic.actions"]);
+                let application = thread::spawn(move || {
+                    let request = read_provider_message(&mut peer);
+                    assert_eq!(request["type"], "semantic.action");
+                    assert_eq!(request["action"], "activate");
+                    assert_eq!(request["control"], "submit");
+                    assert_eq!(request["element"], 42);
+                    assert!(
+                        request["deadlineUnixMs"].as_u64().unwrap()
+                            > super::super::unix_time_ms().unwrap()
+                    );
+                    write_json_line(
+                        peer.get_mut(),
+                        &serde_json::json!({"type":"result","id":request["id"],"value":value}),
+                    )
+                    .unwrap();
+                });
+                let error = host
+                    .action(Activate, "submit", Some(42), Duration::from_secs(1), || {
+                        Ok(false)
+                    })
+                    .unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("semantic action outcome is unknown")
+                );
+                assert!(!host.is_ready());
+                application.join().unwrap();
+            }
+        }
+
+        #[test]
+        fn actions_preserve_partial_watch_frames_and_interleaved_changes() {
+            use crate::session::SemanticAction::Focus;
+
+            let mut host = Host::bind().unwrap();
+            host.set_watch(true, &["old"]);
+            let mut peer = capability_peer(
+                &mut host,
+                &[
+                    "semantic.snapshot",
+                    "semantic.actions",
+                    "semantic.events",
+                    "semantic.controls",
+                ],
+            );
+            read_provider_message(&mut peer);
+            let bytes =
+                b"{\"type\":\"semantic.watch\",\"enabled\":true,\"controls\":[\"middle\"]}\n";
+            let written = bytes.len() / 2;
+            let connection = host.connection.as_mut().unwrap();
+            connection.stream.write_all(&bytes[..written]).unwrap();
+            connection.control = Some(ControlWrite {
+                bytes: Cow::Borrowed(bytes),
+                written,
+                deadline: Instant::now() + Duration::from_secs(1),
+                watch: Some(WatchState {
+                    enabled: true,
+                    controls: vec!["middle".to_owned()],
+                }),
+            });
+            host.watch.controls = vec!["submit".to_owned()];
+            let application = thread::spawn(move || {
+                assert_eq!(
+                    read_provider_message(&mut peer)["controls"],
+                    serde_json::json!(["middle"])
+                );
+                assert_eq!(
+                    read_provider_message(&mut peer)["controls"],
+                    serde_json::json!(["submit"])
+                );
+                let request = read_provider_message(&mut peer);
+                assert_eq!(request["type"], "semantic.action");
+                assert_eq!(request["action"], "focus");
+                assert!(request.get("element").is_none());
+                peer.get_mut().write_all(
+                    format!(
+                        "{{\"type\":\"semantic.changed\",\"control\":\"submit\",\"changes\":[\"focused\"]}}\n\
+                         {{\"type\":\"result\",\"id\":{},\"value\":{{\"action\":\"focus\",\"control\":\"submit\",\"element\":42}}}}\n\
+                         {{\"type\":\"semantic.changed\",\"changes\":[\"updated\"]}}\n",
+                        request["id"]
+                    ).as_bytes()
+                ).unwrap();
+            });
+            let result = host
+                .action(Focus, "submit", None, Duration::from_secs(1), || Ok(false))
+                .unwrap();
+            assert_eq!(result.action, Focus);
+            assert_eq!(result.control, "submit");
+            assert_eq!(result.element, 42);
+            assert_eq!(host.take_changes(), vec![SemanticChange::Updated]);
+            assert_eq!(
+                host.take_control_changes(),
+                BTreeMap::from([("submit".to_owned(), vec![SemanticChange::Focused])])
+            );
+            application.join().unwrap();
+        }
+
+        #[test]
+        fn dispatched_actions_are_not_replayed_after_disconnect_or_timeout() {
+            use crate::session::SemanticAction::Activate;
+
+            for disconnect in [false, true] {
+                let mut host = Host::bind().unwrap();
+                let mut peer =
+                    capability_peer(&mut host, &["semantic.snapshot", "semantic.actions"]);
+                let path = host.path().unwrap().to_owned();
+                let application = thread::spawn(move || {
+                    let request = read_provider_message(&mut peer);
+                    assert_eq!(request["type"], "semantic.action");
+                    if disconnect {
+                        peer.get_ref().shutdown(std::net::Shutdown::Write).unwrap();
+                    }
+                    let mut replacement = UnixStream::connect(path).unwrap();
+                    write_json_line(
+                        &mut replacement,
+                        &serde_json::json!({
+                            "type":"hello","protocolVersion":1,"application":{"name":"replacement"},
+                            "capabilities":["semantic.snapshot","semantic.actions"]
+                        }),
+                    )
+                    .unwrap();
+                    (peer, replacement)
+                });
+                let error = host
+                    .action(Activate, "submit", None, Duration::from_millis(50), || {
+                        Ok(false)
+                    })
+                    .unwrap_err();
+                assert!(error.to_string().contains("outcome is unknown"));
+                let (mut original, replacement) = application.join().unwrap();
+                // Use the peer's bounded read timeout: a concurrent fork can briefly
+                // retain the old endpoint until exec, delaying EOF without a replay.
+                assert_eq!(original.read_line(&mut String::new()).unwrap(), 0);
+                wait_until_ready(&mut host);
+                let mut replacement = BufReader::new(replacement);
+                assert_eq!(read_provider_message(&mut replacement)["type"], "ready");
+                replacement.get_mut().set_nonblocking(true).unwrap();
+                assert_eq!(
+                    replacement
+                        .read_line(&mut String::new())
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::WouldBlock
+                );
+            }
+        }
+
+        #[test]
+        fn an_expired_action_never_sends_a_request() {
+            use crate::session::SemanticAction::Activate;
+
+            let mut host = Host::bind().unwrap();
+            let mut peer = capability_peer(&mut host, &["semantic.snapshot", "semantic.actions"]);
+            let operation = Operation::Action {
+                action: Activate,
+                control: "submit",
+                element: None,
+                deadline_unix_ms: super::super::unix_time_ms().unwrap() - 1,
+            };
+            assert!(
+                host.start_request(operation, Instant::now() + Duration::from_secs(1))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("expired before dispatch")
+            );
+            assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
+        }
 
         #[test]
         fn socket_reads_an_advertised_semantic_snapshot() {
@@ -1521,7 +1914,7 @@ mod implementation {
             });
             let started = Instant::now();
 
-            let result = request_snapshot::<Value, Value>(
+            let result = request::<Value, Value>(
                 &path,
                 &serde_json::json!({ "semantic": "snapshot" }),
                 Duration::from_millis(50),
@@ -2222,7 +2615,7 @@ mod implementation {
 }
 
 #[cfg(unix)]
-pub(crate) use implementation::{Host, request_snapshot};
+pub(crate) use implementation::{Host, request};
 
 #[cfg(not(unix))]
 pub(crate) struct Host;
@@ -2258,10 +2651,21 @@ impl Host {
     ) -> anyhow::Result<Option<serde_json::Value>> {
         Ok(None)
     }
+
+    pub(crate) fn action(
+        &mut self,
+        _: crate::session::SemanticAction,
+        _: &str,
+        _: Option<u64>,
+        _: std::time::Duration,
+        _: impl FnMut() -> anyhow::Result<bool>,
+    ) -> anyhow::Result<crate::session::SemanticActionResult> {
+        anyhow::bail!("application semantic actions require Unix sockets")
+    }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn request_snapshot<Request, Response>(
+pub(crate) fn request<Request, Response>(
     _: &std::path::Path,
     _: &Request,
     _: std::time::Duration,
@@ -2270,5 +2674,5 @@ where
     Request: serde::Serialize,
     Response: serde::de::DeserializeOwned,
 {
-    anyhow::bail!("application semantic snapshots require Unix sockets")
+    anyhow::bail!("application semantic requests require Unix sockets")
 }

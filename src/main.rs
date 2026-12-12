@@ -44,6 +44,7 @@ Sources:
 
 Use --format json, --format ansi, or --format svg for another terminal representation. Use
 `--format semantic` with a named target for optional application-provided UI semantics.
+Use `act NAME focus ID` or `act NAME activate ID` only for actions the application advertises.
 Use `--at-marker NAME` or `--at-ms MS` with --recording to inspect an exact moment. Use `save`
 to write files. On pointer-enabled sources, bare `--pointer` fades after inactivity; use
 `--pointer=persistent` to retain the latest position.";
@@ -144,6 +145,20 @@ time; agent controls remain available independently.
 
 Example:
   terma attach workspace";
+
+const ACT_HELP: &str = "\
+Start the application with --host opentui. Read `show NAME --format semantic` first.
+Use an exact node ID and one of its advertised actions. Pass --element from that snapshot
+to reject a replacement control. Focus changes application focus, not workspace selection.
+Activation calls an application handler. Neither action sends a key or a mouse click.
+
+Success prints a JSON receipt with action, control and element. After a timeout or disconnect,
+check the application state before trying again. An action may already have run.
+
+Examples:
+  terma act demo focus editor
+  terma act demo activate submit --element 42
+  terma act workspace focus search --window docs";
 
 const EVENTS_HELP: &str = "\
 Events subscribes to live daemon notifications and writes one JSON object per line.
@@ -304,6 +319,9 @@ enum Command {
     /// Stream live session notifications as JSON Lines.
     #[command(after_help = EVENTS_HELP)]
     Events(EventsArgs),
+    /// Focus or activate a semantic control by its exact ID.
+    #[command(after_help = ACT_HELP)]
+    Act(ActArgs),
     /// Send ordered input to a named session.
     #[command(after_help = SEND_HELP)]
     Send(SendArgs),
@@ -371,7 +389,7 @@ enum Command {
     Driver,
     /// Serve named sessions, live events and video exports over MCP stdio.
     #[command(
-        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nClients that declare MCP Tasks can track export_video with tasks/get and request cancellation with tasks/cancel. Other clients wait for the export result.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
+        after_help = "MCP 2026-07-28 clients can discover terma.session with events/list and receive push notifications with events/stream. Older clients can use subscribe_events and next_event.\n\nClients that declare MCP Tasks can track export_video with tasks/get and request cancellation with tasks/cancel. Other clients wait for the export result.\n\nUse get_semantic_snapshot to find control IDs and supported actions. Use semantic_action for explicit focus or activation.\n\nUse the mouse tool for clicks, moves, and drags in zero-based application cells. Target the selected pane, a stable pane ID, or a named window's active pane."
     )]
     Mcp,
     #[command(name = "__video-task", hide = true)]
@@ -650,6 +668,29 @@ struct EventsArgs {
     /// Match only this exact semantic node ID.
     #[arg(long, requires = "semantic", value_name = "ID")]
     control: Option<String>,
+}
+
+#[derive(Args)]
+struct ActArgs {
+    /// Name of a running session or workspace.
+    name: String,
+    #[arg(value_enum)]
+    action: session::SemanticAction,
+    /// Exact semantic node ID from show --format semantic.
+    #[arg(value_name = "ID")]
+    control: String,
+    /// Require the same numeric element as in the snapshot.
+    #[arg(long)]
+    element: Option<u64>,
+    /// Target this stable workspace pane ID.
+    #[arg(long)]
+    pane: Option<u32>,
+    /// Target the active pane of this exact window.
+    #[arg(long, conflicts_with = "pane")]
+    window: Option<String>,
+    /// Maximum time in milliseconds for the action and its reply.
+    #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(1..=30_000))]
+    deadline_ms: u64,
 }
 
 #[derive(Args)]
@@ -1103,7 +1144,7 @@ struct VideoArgs {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum HostProfile {
-    /// Respond to OpenTUI startup queries and accept semantic snapshots and events from cooperating applications.
+    /// Respond to OpenTUI startup queries and support opt-in semantic snapshots, actions and events.
     Opentui,
 }
 
@@ -1208,6 +1249,18 @@ fn main() -> Result<()> {
             )?;
         }
         Command::Events(args) => events(args)?,
+        Command::Act(args) => {
+            let result = session::semantic_action_in(
+                &args.name,
+                args.window,
+                args.pane,
+                args.action,
+                &args.control,
+                args.element,
+                Duration::from_millis(args.deadline_ms),
+            )?;
+            println!("{}", serde_json::to_string(&result)?);
+        }
         Command::Send(args) => send(args)?,
         Command::Click(args) => click(args)?,
         Command::Drag(args) => drag(args)?,

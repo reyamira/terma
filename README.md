@@ -47,6 +47,7 @@ named window, or one stable pane.
 | --- | --- |
 | Discover | `list_sessions`, `get_session_status`, `get_workspace_context`, `list_windows`, `list_panes` |
 | Observe and drive | `get_screen`, `save_screen`, `send_input`, `mouse`, `interact`, `resize_session` |
+| Inspect and use application controls | `get_semantic_snapshot`, `semantic_action` |
 | Watch activity | Native `events/list` and `events/stream`, or `subscribe_events`, `next_event`, `unsubscribe_events` tools |
 | Export a recording | `export_video` (supports [MCP Tasks](#mcp-video-export-tasks)) |
 | Arrange | `create_workspace_window`, `select_workspace_window`, `rename_workspace_window`, `move_workspace_window`, `set_workspace_tab_position`, `set_workspace_layout` |
@@ -145,6 +146,7 @@ terma stop demo
 - `prune --dry-run` previews retained exited sessions and stale sockets; `prune` removes them without
   deleting recording artifacts.
 - `show --format semantic` reads optional structured UI semantics provided by the application.
+- `act NAME focus ID` and `act NAME activate ID` use [opt-in semantic actions](#semantic-actions), not keyboard or mouse input.
 - `resize demo --cols 132 --rows 38` tests responsive layouts.
 - `restart demo` relaunches with the stored command, cwd, viewport, and recording settings.
 - An exited session keeps its final screen for `show` until stopped.
@@ -391,7 +393,36 @@ renderer.once("destroy", () => semanticProvider.close())
 ```
 
 See [docs/semantic-protocol.md](docs/semantic-protocol.md) for the version 1 handshake, snapshots,
-opt-in semantic events, limits, and timeout behavior.
+opt-in actions and events, limits, and timeout behavior.
+
+### Semantic Actions
+
+Applications choose which actions to expose. For example, an app with a `submitForm` function can register it for the `submit` control:
+
+```ts
+provideTerma(renderer, {
+  application: { name: "my-tui" },
+  actions: { focus: true, activate: { submit: submitForm } },
+})
+```
+
+Inspect each node's `actions` and use its exact `id`, not its label.
+If the current `submit` node has `element: 42`, you can require that element before activation:
+
+```bash
+terma show demo --format semantic
+terma act demo focus editor
+terma act demo activate submit --element 42
+```
+
+MCP `get_semantic_snapshot {"name":"demo"}` returns `{snapshot}`.
+Call `semantic_action` with `{"name":"demo","action":"activate","control":"submit","element":42}`.
+Both CLI and MCP actions return a receipt with `action`, `control`, and `element`.
+Use the same `--pane` or `--window` (MCP `pane` or `window`) for discovery and action. Neither changes workspace selection.
+
+The default action deadline is 1000 ms. Set `--deadline-ms` or `deadlineMs` to 1–30000 ms.
+If the connection drops or the deadline expires, check the app before repeating an action. The handler might have run.
+Restart older daemons before using actions. Applications without `semantic.actions` remain read-only through this interface.
 
 ## Enter A Shared Workspace
 

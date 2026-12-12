@@ -15,6 +15,25 @@ const semanticChanges = [
 
 export type SemanticChange = (typeof semanticChanges)[number]
 
+export type SemanticAction = "focus" | "activate"
+
+export type SemanticActionRequest = {
+  readonly action: SemanticAction
+  readonly control: string
+  readonly element?: number
+  readonly deadlineUnixMs: number
+}
+
+export type SemanticActionResult = {
+  readonly action: SemanticAction
+  readonly control: string
+  readonly element: number
+}
+
+export function semanticError(code: string, message: string) {
+  return Object.assign(new Error(message), { code })
+}
+
 export type Provider = {
   readonly enabled: boolean
   readonly ready: Promise<boolean>
@@ -25,6 +44,10 @@ export type Provider = {
 export function provideSemanticSnapshot(options: {
   readonly application: { readonly name: string; readonly version?: string }
   readonly snapshot: () => unknown | Promise<unknown>
+  readonly action?: (
+    request: SemanticActionRequest,
+    assertCurrent: () => void,
+  ) => SemanticActionResult | Promise<SemanticActionResult>
   readonly socketPath?: string
   readonly onError?: (error: unknown) => void
   readonly observe?: (
@@ -41,6 +64,8 @@ export function provideSemanticSnapshot(options: {
   let connectedOnce = false
   let closed = false
   let socket: Socket | undefined
+  // Keep the lock across reconnects until any dispatched callback has settled.
+  let actionPending = false
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectDelay = 25
   let notify: (change: SemanticChange, control?: string) => void = () => {}
@@ -93,7 +118,12 @@ export function provideSemanticSnapshot(options: {
         type: "hello",
         protocolVersion: 1,
         application: options.application,
-        capabilities: ["semantic.snapshot", "semantic.events", "semantic.controls"],
+        capabilities: [
+          "semantic.snapshot",
+          "semantic.events",
+          "semantic.controls",
+          ...(options.action ? ["semantic.actions"] : []),
+        ],
       }),
     )
     connection.on("data", (chunk) => {
@@ -147,6 +177,49 @@ export function provideSemanticSnapshot(options: {
         }
         return
       }
+      if (message.type === "semantic.action" && protocolReady) {
+        if (!Number.isSafeInteger(message.id) || (message.id as number) < 0) {
+          throw new Error("Terma sent an invalid semantic action request id")
+        }
+        const id = message.id as number
+        let request: SemanticActionRequest
+        try {
+          request = actionRequest(message)
+          if (!options.action) throw semanticError("ACTION_UNSUPPORTED", "Semantic actions are not enabled")
+          assertCurrent()
+          if (actionPending) throw semanticError("ACTION_BUSY", "A semantic action is still in progress")
+        } catch (error) {
+          sendError(id, error, "INVALID_REQUEST")
+          return
+        }
+        actionPending = true
+        Promise.resolve()
+          .then(() => {
+            assertCurrent()
+            return options.action!(request, assertCurrent)
+          })
+          .then((value) => send({ type: "result", id, value }))
+          .catch((error) => sendError(id, error, "ACTION_FAILED"))
+          .finally(() => {
+            actionPending = false
+          })
+        return
+
+        function assertCurrent() {
+          if (
+            closed ||
+            socket !== connection ||
+            connection.destroyed ||
+            connection.readableEnded ||
+            connection.writableEnded
+          ) {
+            throw semanticError("CONNECTION_CLOSED", "The semantic action connection closed before dispatch")
+          }
+          if (Date.now() >= request.deadlineUnixMs) {
+            throw semanticError("DEADLINE_EXCEEDED", "The semantic action deadline expired before dispatch")
+          }
+        }
+      }
       if (message.type !== "semantic.snapshot" || !protocolReady || !Number.isSafeInteger(message.id)) {
         throw new Error("Terma sent an invalid semantic snapshot request")
       }
@@ -154,16 +227,18 @@ export function provideSemanticSnapshot(options: {
       Promise.resolve()
         .then(options.snapshot)
         .then((value) => send({ type: "result", id, value }))
-        .catch((error) =>
-          send({
-            type: "error",
-            id,
-            error: {
-              code: isRecord(error) && typeof error.code === "string" ? error.code : "SNAPSHOT_FAILED",
-              message: error instanceof Error ? error.message : String(error),
-            },
-          }),
-        )
+        .catch((error) => sendError(id, error, "SNAPSHOT_FAILED"))
+    }
+
+    function sendError(id: number, error: unknown, fallback: string) {
+      send({
+        type: "error",
+        id,
+        error: {
+          code: isRecord(error) && typeof error.code === "string" ? error.code : fallback,
+          message: error instanceof Error ? error.message : String(error),
+        },
+      })
     }
     function report(...changes: SemanticChange[]) {
       if (!watching || connection.destroyed) return
@@ -232,7 +307,7 @@ export function provideSemanticSnapshot(options: {
     }
 
     function send(message: unknown) {
-      if (!connection.destroyed) connection.write(`${JSON.stringify(message)}\n`)
+      if (!connection.destroyed && !connection.writableEnded) connection.write(`${JSON.stringify(message)}\n`)
     }
 
     function fail(error: unknown) {
@@ -257,6 +332,30 @@ export function provideSemanticSnapshot(options: {
       settleReady(false)
       socket?.destroy()
     },
+  }
+}
+
+function actionRequest(message: Record<string, unknown>): SemanticActionRequest {
+  if (
+    Object.keys(message).some(
+      (key) => !["type", "id", "action", "control", "element", "deadlineUnixMs"].includes(key),
+    ) ||
+    (message.action !== "focus" && message.action !== "activate") ||
+    typeof message.control !== "string" ||
+    message.control.length === 0 ||
+    Buffer.byteLength(message.control, "utf8") > 256 ||
+    (Object.hasOwn(message, "element") &&
+      (!Number.isSafeInteger(message.element) || (message.element as number) < 0)) ||
+    !Number.isSafeInteger(message.deadlineUnixMs) ||
+    (message.deadlineUnixMs as number) < 0
+  ) {
+    throw semanticError("INVALID_REQUEST", "Terma sent an invalid semantic action request")
+  }
+  return {
+    action: message.action,
+    control: message.control,
+    ...(Object.hasOwn(message, "element") ? { element: message.element as number } : {}),
+    deadlineUnixMs: message.deadlineUnixMs as number,
   }
 }
 

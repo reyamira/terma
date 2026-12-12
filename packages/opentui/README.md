@@ -34,6 +34,28 @@ numeric element handles without requiring every application to maintain its own 
 `elements(renderer)` and `semanticSnapshot(renderer)` are also exported for tests and custom
 integrations.
 
+## Semantic actions
+
+Providers are read-only by default. To enable focus and expose a specific activation handler, pass `actions` at startup:
+
+```ts
+const terma = provideTerma(renderer, {
+  application: { name: "my-tui" },
+  actions: {
+    focus: true,
+    activate: { submit: submitForm },
+  },
+})
+```
+
+Here `submitForm` is the application's own function. It can return `void` or `Promise<void>`.
+Only register handlers that a local Terma client may invoke. Keep authorization and validation inside the app.
+`focus: true` permits focus on eligible controls. A mouse listener alone does not permit activation.
+
+Read `terma show app --format semantic` for node `actions`. Use `terma act app focus editor` or `terma act app activate submit`.
+Pass `--element` with the node's current numeric handle to reject a replacement. IDs match exactly, including any suffix.
+The provider checks the live tree before dispatch. If an action times out, its handler may still finish.
+
 ## Semantic events
 
 `provideTerma` observes rendered semantic state only while Terma requests semantic events.

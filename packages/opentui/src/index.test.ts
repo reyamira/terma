@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
@@ -361,6 +361,7 @@ async function semanticHost() {
   const sockets = new Set<Socket>()
   const messages: ProviderMessage[] = []
   const waiting = new Map<string, (message: ProviderMessage) => void>()
+  const replies = new Map<number, (message: ProviderMessage) => void>()
   let current: Socket | undefined
   let requestId = 0
   const server = createServer((socket) => {
@@ -375,6 +376,14 @@ async function semanticHost() {
       buffer = lines.pop() ?? ""
       for (const line of lines) {
         const message = JSON.parse(line) as ProviderMessage
+        if (message.type === "result" || message.type === "error") {
+          const reply = replies.get(message.id as number)
+          if (reply) {
+            replies.delete(message.id as number)
+            reply(message)
+            continue
+          }
+        }
         if (message.type === "hello") {
           socket.write('{"type":"ready","protocolVersion":1}\n')
         }
@@ -401,10 +410,27 @@ async function semanticHost() {
     waiting.set(type, resolve)
     return promise
   }
+  function request(message: Record<string, unknown>) {
+    const id = ++requestId
+    const { promise, resolve } = Promise.withResolvers<ProviderMessage>()
+    replies.set(id, resolve)
+    send({ ...message, id })
+    return promise
+  }
   return {
     socketPath,
     next,
     send,
+    request,
+    action(action: string, control: unknown, options: Record<string, unknown> = {}) {
+      return request({
+        type: "semantic.action",
+        action,
+        control,
+        deadlineUnixMs: Date.now() + 5_000,
+        ...options,
+      })
+    },
     async watch(enabled: boolean, controls?: string[]) {
       send({ type: "semantic.watch", enabled, ...(controls === undefined ? {} : { controls }) })
       send({ type: "semantic.snapshot", id: ++requestId })
@@ -746,5 +772,472 @@ test("rejects malformed control interest before observing", async () => {
       provider.close()
       await host.close()
     }
+  }
+})
+
+test("advertises only reachable opted-in actions using exact current snapshot ids", async () => {
+  const setup = await createTestRenderer({ width: 30, height: 10 })
+  const firstGroup = new BoxRenderable(setup.renderer, { width: 20, height: 1 })
+  const secondGroup = new BoxRenderable(setup.renderer, { width: 20, height: 1 })
+  const first = new BoxRenderable(setup.renderer, { id: "same", width: 5, height: 1, focusable: true })
+  const second = new BoxRenderable(setup.renderer, { id: "same", width: 5, height: 1, focusable: true })
+  const inherited = new BoxRenderable(setup.renderer, { id: "toString", width: 5, height: 1, focusable: true })
+  let clicks = 0
+  const mouse = new BoxRenderable(setup.renderer, {
+    id: "mouse",
+    width: 5,
+    height: 1,
+    onMouseDown: () => { clicks++ },
+  })
+  const longId = new BoxRenderable(setup.renderer, {
+    id: "é".repeat(129),
+    width: 5,
+    height: 1,
+    focusable: true,
+  })
+  firstGroup.add(first)
+  secondGroup.add(second)
+  setup.renderer.root.add(firstGroup)
+  setup.renderer.root.add(secondGroup)
+  setup.renderer.root.add(inherited)
+  setup.renderer.root.add(mouse)
+  setup.renderer.root.add(longId)
+  await setup.renderOnce()
+  const secondId = semanticSnapshot(setup.renderer).nodes.find((node) => node.element === second.num)!.id
+  expect(secondId).not.toBe("same")
+  let activations = 0
+  let inheritedActivations = 0
+  const activate = Object.assign(
+    Object.create({ same: () => { inheritedActivations++ } }),
+    { [secondId]: () => { activations++ }, mouse: () => { activations++ } },
+  )
+  const actions = { focus: true, activate }
+  const nodes = semanticSnapshot(setup.renderer, { actions }).nodes
+  expect(nodes.find((node) => node.element === first.num)?.actions).toEqual(["focus"])
+  expect(nodes.find((node) => node.element === second.num)?.actions).toEqual(["focus", "activate"])
+  expect(nodes.find((node) => node.element === inherited.num)?.actions).toEqual(["focus"])
+  expect(nodes.find((node) => node.element === mouse.num)?.actions).toEqual(["activate"])
+  expect(nodes.find((node) => node.element === longId.num)?.actions).toEqual([])
+  expect(semanticSnapshot(setup.renderer, { actions: { focus: false } }).nodes.every(
+    (node) => node.actions?.length === 0,
+  )).toBe(true)
+  const host = await semanticHost()
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    actions,
+  })
+  try {
+    await provider.ready
+    expect((await host.next("hello")).capabilities).toEqual([
+      "semantic.snapshot", "semantic.events", "semantic.controls", "semantic.actions",
+    ])
+    const snapshot = await host.request({ type: "semantic.snapshot" })
+    expect(snapshot.value).toEqual(semanticSnapshot(setup.renderer, { actions }))
+    expect(await host.action("focus", secondId, { element: second.num })).toMatchObject({
+      type: "result",
+      value: { action: "focus", control: secondId, element: second.num },
+    })
+    expect(second.focused).toBe(true)
+    expect(first.focused).toBe(false)
+    expect(await host.action("activate", secondId)).toMatchObject({ type: "result" })
+    expect(await host.action("activate", "mouse")).toMatchObject({ type: "result" })
+    expect(await host.action("activate", "same")).toMatchObject({
+      type: "error", error: { code: "ACTION_UNSUPPORTED" },
+    })
+    expect(await host.action("activate", "toString")).toMatchObject({
+      type: "error", error: { code: "ACTION_UNSUPPORTED" },
+    })
+    expect(await host.action("focus", "mouse")).toMatchObject({
+      type: "error", error: { code: "ACTION_UNSUPPORTED" },
+    })
+    expect(await host.action("focus", secondId.toUpperCase())).toMatchObject({
+      type: "error", error: { code: "CONTROL_NOT_FOUND" },
+    })
+    expect(activations).toBe(2)
+    expect(inheritedActivations).toBe(0)
+    expect(clicks).toBe(0)
+  } finally {
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("rejects malformed, stale, unavailable and unsupported actions without dispatch", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const group = new BoxRenderable(setup.renderer, { width: 10, height: 3, overflow: "hidden" })
+  let activations = 0
+  let clicks = 0
+  const button = new BoxRenderable(setup.renderer, {
+    id: "submit",
+    width: 5,
+    height: 1,
+    focusable: true,
+    onMouseDown: () => { clicks++ },
+  })
+  group.add(button)
+  setup.renderer.root.add(group)
+  await setup.renderOnce()
+  const host = await semanticHost()
+  const actions = { focus: true, activate: { submit: () => { activations++ } } }
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    actions,
+  })
+  try {
+    await provider.ready
+    for (const options of [
+      { action: "click" },
+      { control: "" },
+      { control: "é".repeat(129) },
+      { control: 42 },
+      { element: -1 },
+      { element: 0.5 },
+      { element: Number.MAX_SAFE_INTEGER + 1 },
+      { element: null },
+      { deadlineUnixMs: undefined },
+      { deadlineUnixMs: -1 },
+      { deadlineUnixMs: 0.5 },
+      { deadlineUnixMs: Number.MAX_SAFE_INTEGER + 1 },
+      { unexpected: true },
+    ]) {
+      expect(await host.action("activate", "submit", options)).toMatchObject({
+        type: "error", error: { code: "INVALID_REQUEST" },
+      })
+    }
+    expect(await host.action("activate", "submit", { deadlineUnixMs: 0 })).toMatchObject({
+      type: "error", error: { code: "DEADLINE_EXCEEDED" },
+    })
+    expect(await host.action("activate", "missing")).toMatchObject({
+      type: "error", error: { code: "CONTROL_NOT_FOUND" },
+    })
+    Reflect.set(button, "disabled", true)
+    expect(await host.action("activate", "submit")).toMatchObject({
+      type: "error", error: { code: "CONTROL_DISABLED" },
+    })
+    expect(semanticSnapshot(setup.renderer, { actions }).nodes[0]?.actions).toEqual([])
+    Reflect.set(button, "disabled", false)
+    Reflect.set(group, "enabled", false)
+    expect(await host.action("focus", "submit")).toMatchObject({
+      type: "error", error: { code: "CONTROL_DISABLED" },
+    })
+    Reflect.set(group, "enabled", true)
+    group.visible = false
+    expect(await host.action("activate", "submit")).toMatchObject({
+      type: "error", error: { code: "CONTROL_NOT_FOUND" },
+    })
+    group.visible = true
+    button.visible = false
+    expect(await host.action("activate", "submit")).toMatchObject({
+      type: "error", error: { code: "CONTROL_NOT_FOUND" },
+    })
+    button.visible = true
+    button.translateX = 20
+    expect(await host.action("focus", "submit")).toMatchObject({
+      type: "error", error: { code: "CONTROL_NOT_FOUND" },
+    })
+    button.translateX = 0
+    const focus = button.focus
+    button.focus = () => {}
+    try {
+      expect(await host.action("focus", "submit")).toMatchObject({
+        type: "error", error: { code: "FOCUS_FAILED" },
+      })
+    } finally {
+      button.focus = focus
+    }
+    expect(button.focused).toBe(false)
+    button.destroy()
+    expect(await host.action("activate", "submit")).toMatchObject({
+      type: "error", error: { code: "CONTROL_NOT_FOUND" },
+    })
+    const replacement = new BoxRenderable(setup.renderer, {
+      id: "submit", width: 5, height: 1, focusable: true,
+    })
+    group.add(replacement)
+    expect(await host.action("activate", "submit", { element: button.num })).toMatchObject({
+      type: "error", error: { code: "STALE_ELEMENT" },
+    })
+    expect(replacement.focused).toBe(false)
+    expect(activations).toBe(0)
+    expect(clicks).toBe(0)
+  } finally {
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("completes async activation before replying and preserves watched focus and application events", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const button = new BoxRenderable(setup.renderer, {
+    id: "submit", width: 5, height: 1, focusable: true,
+  })
+  setup.renderer.root.add(button)
+  await setup.renderOnce()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const host = await semanticHost()
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    actions: {
+      focus: true,
+      activate: {
+        submit: async () => {
+          entered.resolve()
+          await release.promise
+          provider.notify("completed", "submit")
+        },
+      },
+    },
+  })
+  try {
+    await provider.ready
+    await host.watch(true, ["submit"])
+    expect((await host.next("semantic.changed")).changes).toEqual(["baseline"])
+    expect(await host.action("focus", "submit")).toMatchObject({ type: "result" })
+    expect(await host.next("semantic.changed")).toEqual({
+      type: "semantic.changed", changes: ["focused"],
+    })
+    expect(await host.next("semantic.changed")).toEqual({
+      type: "semantic.changed", control: "submit", changes: ["focused"],
+    })
+    let replied = false
+    const result = host.action("activate", "submit").then((message) => {
+      replied = true
+      return message
+    })
+    await entered.promise
+    expect(await host.request({ type: "semantic.snapshot" })).toMatchObject({ type: "result" })
+    expect(replied).toBe(false)
+    expect(await host.action("focus", "submit")).toMatchObject({
+      type: "error", error: { code: "ACTION_BUSY" },
+    })
+    release.resolve()
+    expect(await result).toMatchObject({
+      type: "result",
+      value: { action: "activate", control: "submit", element: button.num },
+    })
+    expect(await host.next("semantic.changed")).toEqual({
+      type: "semantic.changed", changes: ["completed"],
+    })
+    expect(await host.next("semantic.changed")).toEqual({
+      type: "semantic.changed", control: "submit", changes: ["completed"],
+    })
+  } finally {
+    release.resolve()
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("keeps dispatched async actions exclusive across reconnects without retrying", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const button = new BoxRenderable(setup.renderer, {
+    id: "submit", width: 5, height: 1, focusable: true,
+  })
+  setup.renderer.root.add(button)
+  await setup.renderOnce()
+  let activations = 0
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const completed = Promise.withResolvers<void>()
+  const host = await semanticHost()
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    actions: {
+      focus: true,
+      activate: {
+        submit: async () => {
+          activations++
+          entered.resolve()
+          await release.promise
+          completed.resolve()
+        },
+      },
+    },
+  })
+  try {
+    await provider.ready
+    await host.next("hello")
+    host.send({
+      type: "semantic.action", id: 100, action: "activate", control: "submit",
+      deadlineUnixMs: Date.now() + 5_000,
+    })
+    await entered.promise
+    host.disconnect()
+    await host.next("hello")
+    expect(await host.action("focus", "submit")).toMatchObject({
+      type: "error", error: { code: "ACTION_BUSY" },
+    })
+    release.resolve()
+    await completed.promise
+    await host.request({ type: "semantic.snapshot" })
+    expect(await host.action("focus", "submit")).toMatchObject({ type: "result" })
+    expect(button.focused).toBe(true)
+    expect(activations).toBe(1)
+  } finally {
+    release.resolve()
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("rechecks the deadline after awaiting the renderer without dispatching", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const button = new BoxRenderable(setup.renderer, {
+    id: "submit", width: 5, height: 1, focusable: true,
+  })
+  setup.renderer.root.add(button)
+  await setup.renderOnce()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const idle = setup.renderer.idle.bind(setup.renderer)
+  setup.renderer.idle = async () => {
+    await idle()
+    entered.resolve()
+    await release.promise
+  }
+  let activations = 0
+  const host = await semanticHost()
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    actions: { activate: { submit: () => { activations++ } } },
+  })
+  let restoreClock = () => {}
+  try {
+    await provider.ready
+    const deadlineUnixMs = Date.now() + 5_000
+    const result = host.action("activate", "submit", { deadlineUnixMs })
+    await entered.promise
+    const clock = spyOn(Date, "now").mockReturnValue(deadlineUnixMs)
+    restoreClock = () => clock.mockRestore()
+    release.resolve()
+    expect(await result).toMatchObject({
+      type: "error", error: { code: "DEADLINE_EXCEEDED" },
+    })
+    expect(activations).toBe(0)
+    expect(button.focused).toBe(false)
+  } finally {
+    restoreClock()
+    release.resolve()
+    setup.renderer.idle = idle
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("does not dispatch after the connection closes during a renderer await", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const button = new BoxRenderable(setup.renderer, {
+    id: "submit", width: 5, height: 1, focusable: true,
+  })
+  setup.renderer.root.add(button)
+  await setup.renderOnce()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const idle = setup.renderer.idle.bind(setup.renderer)
+  setup.renderer.idle = async () => {
+    entered.resolve()
+    await release.promise
+    await idle()
+  }
+  let activations = 0
+  const host = await semanticHost()
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    actions: { focus: true, activate: { submit: () => { activations++ } } },
+  })
+  try {
+    await provider.ready
+    await host.next("hello")
+    host.send({
+      type: "semantic.action", id: 100, action: "activate", control: "submit",
+      deadlineUnixMs: Date.now() + 5_000,
+    })
+    await entered.promise
+    host.disconnect()
+    await host.next("hello")
+    expect(await host.action("focus", "submit")).toMatchObject({
+      type: "error", error: { code: "ACTION_BUSY" },
+    })
+    release.resolve()
+    await host.request({ type: "semantic.snapshot" })
+    expect(activations).toBe(0)
+    expect(button.focused).toBe(false)
+    expect(await host.action("focus", "submit")).toMatchObject({ type: "result" })
+    expect(button.focused).toBe(true)
+  } finally {
+    release.resolve()
+    setup.renderer.idle = idle
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
+  }
+})
+
+test("rejects unconfigured actions and releases the action lock after callback failure", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const button = new BoxRenderable(setup.renderer, {
+    id: "submit", width: 5, height: 1, focusable: true,
+  })
+  setup.renderer.root.add(button)
+  await setup.renderOnce()
+  const host = await semanticHost()
+  let provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+  })
+  let activations = 0
+  const failed = Promise.withResolvers<unknown>()
+  try {
+    await provider.ready
+    expect((await host.next("hello")).capabilities).not.toContain("semantic.actions")
+    expect(await host.action("focus", "submit")).toMatchObject({
+      type: "error", error: { code: "ACTION_UNSUPPORTED" },
+    })
+    expect(button.focused).toBe(false)
+    provider.close()
+    provider = provideTerma(setup.renderer, {
+      application: { name: "fixture" },
+      socketPath: host.socketPath,
+      onError: failed.resolve,
+      actions: {
+        focus: true,
+        activate: {
+          submit: async () => {
+            activations++
+            throw new Error("Activation rejected")
+          },
+        },
+      },
+    })
+    await provider.ready
+    await host.next("hello")
+    expect(await host.action("activate", "submit")).toMatchObject({
+      type: "error", error: { code: "ACTION_FAILED", message: "Activation rejected" },
+    })
+    expect(await host.action("focus", "submit")).toMatchObject({ type: "result" })
+    expect(activations).toBe(1)
+    host.send({
+      type: "semantic.action", id: 0.5, action: "activate", control: "submit",
+      deadlineUnixMs: Date.now() + 5_000,
+    })
+    expect(await failed.promise).toBeInstanceOf(Error)
+    await host.next("hello")
+    expect(activations).toBe(1)
+  } finally {
+    provider.close()
+    setup.renderer.destroy()
+    await host.close()
   }
 })

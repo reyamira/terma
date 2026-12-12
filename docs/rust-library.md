@@ -55,6 +55,25 @@ let semantics = session.semantic_snapshot(Duration::from_secs(1))?;
 No connected provider returns `terma-semantic-snapshot-v1` with an empty `nodes` array. See
 [semantic-protocol.md](semantic-protocol.md) for the application-side wire contract.
 
+## Semantic Actions
+
+When a provider advertises `semantic.actions`, use the exact `id` and an action listed on the snapshot node.
+For an embedded session, call `session.semantic_action(action, control, element, timeout)`.
+For a named target, use the same window or pane selector as `semantic_snapshot_in`:
+
+```rust
+use std::time::Duration;
+use terma::session::{SemanticAction, semantic_action_in};
+
+let result = semantic_action_in(
+    "demo", None, Some(0), SemanticAction::Focus, "editor", Some(42), Duration::from_secs(1),
+)?;
+```
+
+`SemanticAction::Activate` invokes an application handler. `Some(42)` requires the current node's `element` to equal 42.
+`None` selects by ID alone. A `SemanticActionResult` contains `action`, `control`, and the actual `element`.
+After a timeout or disconnect, inspect application state before retrying. The mutation may have completed.
+
 ## Named Session Events
 
 `terma::session::events` provides asynchronous daemon push subscriptions, without polling or embedded-session changes.

@@ -175,10 +175,22 @@ Raw terminal output bytes containing text and terminal control sequences. Files 
 Optional application-provided structured UI state read with `show --format semantic`.
 For OpenTUI host launches, Terma provides a private `TERMA_SEMANTIC_SOCKET`.
 The adapter supports OpenTUI 0.4.x from 0.4.1 and 0.9.x from 0.9.17.
-A cooperating application advertises `semantic.snapshot` and optionally `semantic.events` and `semantic.controls` in the version 1 hello.
+A cooperating application advertises `semantic.snapshot` and optionally `semantic.events`, `semantic.controls`, and `semantic.actions` in the version 1 hello.
 Without a provider, snapshot reads return an empty snapshot.
 Semantic state complements, but does not replace, visible terminal evidence from `show`.
 The OpenTUI adapter derives snapshots and semantic changes from a live renderer.
 After hello/ready, Terma enables `semantic.watch` only while semantic listeners exist and restores it after provider reconnect.
 The provider establishes its baseline and sends `baseline` when observation starts, not at application startup.
 It then sends changes only when semantic state changes and stops observation when the last listener leaves.
+
+### Semantic Action
+
+`terma act NAME focus ID` and `terma act NAME activate ID` target an exact live semantic node.
+Only opted-in applications expose actions. OpenTUI focus targets focusable controls; activation requires an explicit handler for that ID.
+`--element` guards against a replacement with the same ID. Use the same pane or window for discovery and action.
+The target defaults to the active pane. Application focus does not change workspace selection.
+
+MCP `get_semantic_snapshot {name, window?, pane?, deadlineMs?}` returns `{snapshot}`.
+`semantic_action {name, action, control, element?, window?, pane?, deadlineMs?}` returns `{action, control, element}`.
+The action deadline is 1000 ms by default, with a 30000 ms maximum.
+No action falls back to a key or click. After a timeout or disconnect, verify state before another attempt.
