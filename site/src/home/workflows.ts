@@ -2,13 +2,26 @@ import type { Recipe } from './Recipes'
 
 export const setup: Recipe[] = [
   {
-    label: 'Install', title: 'Build from source',
+    label: 'Source', title: 'Build from source',
     body: 'Use Git, Rust 1.93 or later, and Zig 0.15.2. This preview requires repository access. The build downloads the Ghostty terminal core.',
     code: `git clone https://github.com/reyamira/terma.git
 cd terma
 cargo install --path . --locked
 terma show -- printf 'Terma is ready\\n'`,
     link: 'Installation and upgrades', href: '/docs/install/',
+  },
+  {
+    label: 'Packages', title: 'Terma 0.7.0 preview',
+    body: 'These packages are not published yet. For now, use Source. After publication, install the CLI with Cargo and add only the npm packages your app needs.',
+    code: `# CLI and MCP server
+cargo install reyamira-terma --locked
+
+# Testing with Vitest
+npm install -D @terma/test vitest
+
+# OpenTUI integration
+npm install @terma/opentui`,
+    link: 'Package and platform details', href: '/docs/install/#package-preview',
   },
   {
     label: 'MCP', title: 'Connect a trusted client',
@@ -21,7 +34,7 @@ terma show -- printf 'Terma is ready\\n'`,
     link: 'MCP tools and events', href: '/docs/mcp/',
   },
   {
-    label: 'CLI skill', title: 'Use the shell your agent already has',
+    label: 'Skill', title: 'Use the shell your agent already has',
     body: 'Register skills/terma/SKILL.md in your agent’s skill loader. Ask the agent to run these commands. The last one reads a disposable terminal and leaves no session behind.',
     code: `terma --version
 terma list --all

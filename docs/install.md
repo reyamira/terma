@@ -2,7 +2,25 @@
 
 The `terma` executable includes the CLI, the MCP server, and the test driver. You only need JavaScript tooling for the [TypeScript client](#typescript-and-vitest) or the [OpenTUI adapter](#opentui).
 
+## Package preview
+
+**Terma 0.7.0 is not published yet.** For now, [build the CLI from source](#install-the-cli) and use the [local JavaScript packages](#javascript-integrations).
+After publication, choose the package for your task:
+
+| Task | Planned command |
+| --- | --- |
+| Run the CLI, MCP server, or test driver | `cargo install reyamira-terma --locked` |
+| Test a terminal app with Vitest | `npm install -D @terma/test vitest` |
+| Expose semantic controls from an OpenTUI app | `npm install @terma/opentui` |
+
+The Cargo build requires Rust 1.93 or later and Zig 0.15.2.
+The planned [GitHub release](https://github.com/reyamira/terma/releases) includes prebuilt binaries and `SHA256SUMS` for macOS and GNU/Linux on arm64 and x64.
+The test client selects the matching native npm package on these platforms. You do not need to install a platform package by hand.
+
 ## Install the CLI
+
+The Cargo package is `reyamira-terma`. Its executable and [Rust library](rust-library.md) are both named `terma`.
+The `terma` package on crates.io belongs to a different project.
 
 Use macOS or Linux with Git, Rust 1.93 or later, and **Zig 0.15.2**. The build downloads the pinned Ghostty terminal core.
 
@@ -37,6 +55,9 @@ Check [GitHub Releases](https://github.com/reyamira/terma/releases) for tagged v
 1. Select the source revision you want to use. For a tagged version, read the guides at that tag.
 2. Run `cargo install --path . --locked` from its root. If you built a different revision with the same version, add `--force` to replace the installed binary.
 3. Check `terma --version` and restart your MCP client so it launches the new server.
+
+When upgrading to 0.7.0, remove `--allow-launch` from older MCP configurations.
+Use `terma mcp` only with trusted clients: they can start and restart commands as your user.
 
 Running sessions keep their original daemon. If a command reports a missing capability, save your work before restarting the affected session. Stop and recreate an affected workspace only after saving work in **all** its panes.
 

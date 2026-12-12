@@ -4,6 +4,9 @@ Use `@terma/test` to drive your terminal app in an isolated session. Each test c
 
 [Install the client](install.md#typescript-and-vitest) · [Run your first test](../packages/test/README.md) · [Vitest matchers](#vitest-matchers-and-failure-evidence)
 
+Use the same version of `@terma/test` and the `terma` executable.
+If you override the native package with `TERMA_BINARY`, check `"$TERMA_BINARY" --version` after upgrading.
+
 ## Named session tools
 
 If you already have an MCP connection to `terma mcp`, use `namedSessionRequest` to build `tools/call` parameters.

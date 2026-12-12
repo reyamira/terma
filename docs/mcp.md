@@ -4,6 +4,7 @@
 The server runs over stdio. A trusted client can act in **any** Terma session accessible to its local account.
 `terma mcp` includes `start_session` and `restart_session` as normal tools.
 It also accepts input, `stop_session`, and workspace commands that can run processes in new panes or windows.
+If you used `--allow-launch` with an earlier build, remove it for 0.7.0. The server needs only `terma mcp`.
 
 Use [`wait_for_text`](#wait-without-input) to wait without input, or [`interact`](#interact-with-a-session) to send input, wait, and read the screen.
 Use [semantic conditions](semantic-controls.md#semantic-conditions) for application controls.

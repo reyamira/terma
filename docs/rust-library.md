@@ -2,6 +2,17 @@
 
 The crate exposes the shot engine, live sessions, and artifact model to Rust callers. The CLI is built on the same `terma::shot`, `terma::session`, `terma::frame`, `terma::render`, and `terma::recording` modules.
 
+Use the `reyamira-terma` package from a [Terma source checkout](install.md#install-the-cli).
+For example, if the checkout is beside your Rust project, add this dependency to your `Cargo.toml`:
+
+```toml
+[dependencies]
+terma = { package = "reyamira-terma", path = "../terma" }
+```
+
+After publication, replace `path = "../terma"` with `version = "0.7"` to use the registry package.
+Import `terma` in Rust. The package named `terma` on crates.io is a different project.
+
 ## Render An ANSI Stream
 
 ```rust

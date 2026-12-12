@@ -36,6 +36,18 @@ Get explicit approval before restarting a user's app.
 
 **macOS and Linux** · One binary includes the CLI, MCP server, and test driver.
 
+**0.7.0 preview** · These packages are not published yet. [Build from source](#build-from-source) to use Terma now.
+
+| After publication | Install |
+| --- | --- |
+| CLI and MCP server | `cargo install reyamira-terma --locked` |
+| TypeScript tests with Vitest | `npm install -D @terma/test vitest` |
+| Semantic controls for OpenTUI apps | `npm install @terma/opentui` |
+
+The command is `terma`. The crate named `terma` on crates.io belongs to another project.
+
+### Build from source
+
 To build from source, use Git, Rust 1.93 or later, and Zig 0.15.2. The build downloads the Ghostty terminal core.
 
 ```bash

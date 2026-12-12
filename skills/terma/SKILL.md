@@ -208,5 +208,5 @@ See [subscription examples](../../docs/mcp.md#watch-session-activity).
 - Inspect `terma status app` and `terma list --all` for retained sessions. Do not prune unrelated sessions.
 - If an older daemon lacks a capability, get authorization before restarting a user-owned session.
 - If a session socket path is too long, set `TERMA_RUNTIME_DIR` to a short private directory under `/tmp` before starting sessions.
-- If `terma` is unavailable, follow the [installation guide](../../docs/install.md#install-the-cli). Check `terma --version` in the agent's environment.
+- If `terma` is unavailable, follow the [installation guide](../../docs/install.md#install-the-cli). The Cargo package is `reyamira-terma`, not `terma`. Check `terma --version` in the agent's environment.
 - Run `terma <command> --help` for options. If your skill loader copies this file alone, see the [online guides](https://github.com/reyamira/terma/tree/main/docs).
