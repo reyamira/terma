@@ -1,8 +1,8 @@
 @font-face{font-family:Inter Tight;src:url(assets/inter-tight.woff2) format('woff2');font-weight:100 900;font-display:swap}
 @font-face{font-family:Plex;src:url(assets/ibm-plex-mono.woff2) format('woff2');font-weight:500;font-display:swap}
 :root {
-  --paper:#faf7ee;
-  --ink:#1b1a17;
+  --paper:#f8f5ec;
+  --ink:#171b1d;
   --orange:#ff602b;
   --mono:Plex,monospace;
   --line:1.5px solid var(--ink);
@@ -20,8 +20,10 @@ button {color:inherit;font:inherit;background:none;border:none;padding:0}
 :focus-visible {outline:3px solid #2871d4;outline-offset:4px}
 svg {width:20px;height:20px;stroke:currentColor;stroke-width:2.2;fill:none;stroke-linejoin:round;flex:none}
 .symbols {position:absolute;width:0;height:0}
+.skip {position:absolute;z-index:1;top:10px;left:6%;padding:12px 18px;background:var(--paper)}
+.skip:not(:focus) {transform:translateY(-150%)}
 .wrap {width:min(88%,1192px);margin:auto}
-header, nav, .brand, .github, .actions, .button, .bar, .bar h2, .transport, .caption, .docs, footer {display:flex;align-items:center}
+header, nav, .brand, .github, .actions, .button, .bar, .transport, .caption, .docs, footer {display:flex;align-items:center}
 header, .bar, .caption {justify-content:space-between}
 header {height:94px;border-bottom:var(--line)}
 header a, .button {text-decoration:none}
@@ -32,7 +34,7 @@ nav a:not(.github):hover, footer a:hover {text-decoration:underline;text-decorat
 .github:hover, .button:not(.primary):hover {background:white}
 .octo {fill:currentColor;stroke:none}
 .arrow {width:15px;height:15px}
-.hero {display:grid;grid-template-columns:53% 47%;align-items:center;padding:clamp(54px,5.8vw,94px) 0 clamp(60px,6.4vw,100px)}
+.hero {display:grid;grid-template-columns:53% 47%;align-items:center;padding:clamp(54px,5vw,76px) 0 clamp(64px,6vw,96px)}
 .eyebrow {display:flex;align-items:center;gap:11px;font:500 13px/1.2 var(--mono);letter-spacing:.075em;text-transform:uppercase}
 .stripes {display:inline-block;width:30px;height:14px;background:repeating-linear-gradient(90deg,var(--orange) 0 5px,transparent 5px 8px);transform:skewX(-24deg);margin-left:3px}
 h1 {font-size:min(6.32vw,86px);line-height:1.035;font-weight:735;letter-spacing:-.038em;word-spacing:.02em;margin:26px 0 32px -.045em}
@@ -45,11 +47,18 @@ h1 svg {position:absolute;left:0;bottom:-4%;width:100%;height:.16em;fill:var(--o
 .primary:hover {background:#ff7440;transform:translate(-1px,-1px);box-shadow:4px 4px var(--ink)}
 .primary:active {transform:translate(3px,3px);box-shadow:none}
 #watch svg {width:17px}
-.mascot {width:100%;height:auto;mix-blend-mode:multiply;transform:rotate(-2deg)}
+.platforms, .demo-heading p {font:500 13px/1.5 var(--mono);color:#58564d}
+.platforms {margin-top:24px}
+.platforms span, .demo-heading span {margin:0 4px;color:#ad360c}
+.artwork {position:relative}
+.artwork::before {content:'';position:absolute;inset:-6% -5%;background:radial-gradient(#8f8a79 1px, transparent 1.2px) center/17px 17px;opacity:.52;mask-image:radial-gradient(ellipse,#000 48%,transparent 74%)}
+.demo-heading {border-top:var(--line);padding:32px 0 24px;display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.demo-heading h2 {font-size:clamp(30px,3vw,42px);line-height:1.1;font-weight:700;letter-spacing:-.035em}
+.mascot {display:block;width:100%;height:auto;mix-blend-mode:multiply;transform:rotate(-2deg)}
 .player {overflow:hidden;background:#0d1117;color:var(--paper);border-radius:14px;border:2px solid var(--ink);box-shadow:4px 5px var(--ink)}
 .bar {height:66px;padding:0 26px;background:#efebdf;color:var(--ink);border-bottom:2px solid var(--ink)}
-.bar h2 {gap:12px;font-size:18px;font-weight:680;letter-spacing:-.01em}
-.bar h2 svg {width:24px;height:24px}
+.bar h3 {gap:12px;font-size:18px;font-weight:680;letter-spacing:-.01em}
+.bar h3 svg {width:24px;height:24px}
 .transport {gap:6px}
 #counter {font:500 13px var(--mono);margin-right:12px;letter-spacing:.06em}
 .transport button {display:grid;place-items:center;width:36px;height:36px;border-radius:50%}
@@ -60,16 +69,19 @@ h1 svg {position:absolute;left:0;bottom:-4%;width:100%;height:.16em;fill:var(--o
 #toggle:hover {background:#ff804d}
 .request {display:flex;gap:16px;padding:20px 3%;background:#191e25;border-bottom:1px solid #44484f;font-size:18px}
 .request strong, figcaption strong {font:500 13px/2 var(--mono);color:#ff824f;text-transform:uppercase;letter-spacing:.07em}
-.console {display:grid;grid-template-columns:1fr 1fr;align-items:center}
-.commands {align-self:stretch;align-content:center;padding:14px 0;display:grid;border-right:1px solid #44484f;counter-reset:step}
-.commands button {display:grid;grid-template-columns:auto 1fr;column-gap:16px;row-gap:4px;text-align:left;padding:13px 5%;color:#c2c6cb;border-left:4px solid transparent;counter-increment:step}
+.console {display:grid;grid-template-columns:46% 54%;align-items:center}
+.commands {align-self:stretch;align-content:center;padding:12px 0;display:grid;border-right:1px solid #44484f;counter-reset:step}
+.commands button {display:grid;grid-template-columns:auto 1fr;column-gap:16px;row-gap:3px;text-align:left;padding:11px 5%;color:#c2c6cb;border-left:4px solid transparent;counter-increment:step}
 .commands button::before {content:counter(step, decimal-leading-zero);grid-row:span 2;color:#959ba4;font:500 13px/1.55 var(--mono)}
 .commands code {color:#ff966a;line-height:1.5}
 .commands button[aria-current]::before {color:var(--orange)}
 .commands button:hover {background:#1c2129}
 .commands button[aria-current] {color:white;background:#31241f;border-color:var(--orange)}
 .commands button:focus-visible {outline-offset:-3px}
-figure {display:grid;grid-template-rows:auto 64px;align-content:center;padding:18px;min-width:0}
+figure {display:grid;grid-template-rows:auto auto 54px;align-content:center;padding:20px;min-width:0}
+.terminal-label {display:flex;gap:12px;align-items:center;margin:0 4% 4px;color:#abb2bc;font:500 13px var(--mono)}
+.terminal-label span {color:#f8f5ec}
+.terminal-label span::before {content:'';width:8px;height:8px;background:#ff824f;display:inline-block;margin-right:9px}
 figure img {width:100%;height:auto}
 figcaption {align-self:center;margin:0 4%;font-size:17px}
 figcaption strong {margin-right:10px}
@@ -84,11 +96,21 @@ figcaption code::before {content:'';display:inline-block;vertical-align:-.1em;ma
 #operation {font:500 13px var(--mono);color:#ff966a}
 .operation pre {background:none;position:static}
 .operation pre code {padding:4px 48px 0 0;line-height:1.55;min-height:3.4em}
+.inspector:has([value="tape"][aria-pressed=true]) code {min-height:6.6em}
 .operation pre button {right:0;top:0}
 .caption {margin:20px 2px 0;gap:16px;font-size:14px;font-weight:480;color:#524f46}
+.caption div {display:flex;gap:8px 20px;flex-wrap:wrap}
 .caption a {color:var(--ink);font:500 13px var(--mono);white-space:nowrap}
 .split {display:grid;grid-template-columns:43% 57%;border-top:var(--line);padding:76px 0;align-items:start}
-#agents {margin-top:92px}
+#agents {margin-top:76px}
+.handoffs {display:flex;gap:8px;flex-wrap:wrap;margin-top:24px}
+.handoffs button {font-weight:600;padding:9px 15px;border:1.5px solid #938f84;border-radius:7px}
+.handoffs button:hover {border-color:var(--ink)}
+.handoffs [aria-pressed=true] {background:var(--ink);border-color:var(--ink);color:var(--paper)}
+.recipes .tip {border-left:3px solid var(--orange);padding-left:16px}
+.recipes h3:not(:first-child) {margin-top:40px}
+.try {margin-top:32px;width:fit-content}
+#install summary {font-size:21px}
 .split h2 {font-size:clamp(40px,4.2vw,60px);font-weight:705;letter-spacing:-.035em;line-height:1.05;margin-top:22px}
 .split>div:first-child {padding-right:16%}
 .split p:not(.eyebrow), aside p {font-weight:460;font-size:18px;line-height:1.55;color:#444138;margin-top:16px}
@@ -109,7 +131,7 @@ pre button span {position:absolute;right:100%;background:#35342f;border-radius:3
 pre button span:empty {display:none}
 .recipes pre {margin-top:18px}
 .instructions code {line-height:1.6}
-.recipes p.access {font-size:15px;margin-top:8px}
+.recipes p.access {font-size:15px;margin-top:12px;color:#864322;font-weight:590}
 .docs {gap:9px;width:fit-content;font-size:17px;font-weight:610;margin-top:22px}
 aside {display:flex;align-items:center;gap:40px;background:#eee8d8;border:var(--line);border-radius:10px;padding:40px 5%}
 aside img {transform:rotate(-8deg)}
@@ -117,6 +139,9 @@ aside h2 {font-size:28px;letter-spacing:-.025em}
 aside p {margin-top:5px;max-width:865px}
 footer {gap:32px;padding:42px 0;font-size:15px}
 footer a:last-child {margin-left:auto}
+@media (min-width:921px) {
+  .split>div:first-child {position:sticky;top:40px}
+}
 @media (min-width:761px) and (max-width:1000px) {
   .actions {gap:12px}
   .actions .button {gap:7px;padding:14px 12px;font-size:15px}
@@ -125,6 +150,8 @@ footer a:last-child {margin-left:auto}
   .wrap {width:92%}
   h1 {font-size:6.65vw}
   .commands button {column-gap:11px;font-size:15px}
+  .platforms {font-size:11px}
+  .handoffs button {padding:9px 10px;font-size:15px}
   .split {grid-template-columns:38% 62%}
 }
 @media (max-width:760px) {
@@ -135,21 +162,30 @@ footer a:last-child {margin-left:auto}
   nav {gap:4vw;font-size:15px}
   .github {padding:6px}
   .github span,.github .arrow {display:none}
-  .hero {grid-template-columns:1fr;padding:52px 0 42px;gap:48px}
+  .hero {grid-template-columns:1fr;padding:42px 0 48px;gap:38px}
   .eyebrow {font-size:12px}
   h1 {font-size:min(12.1vw,80px);margin:21px 0 26px}
   .lede {width:100%;max-width:530px;font-size:18px}
   .actions {margin-top:26px;gap:14px}
-  .mascot {width:min(98%,460px);justify-self:center}
+  .artwork {width:min(94%,420px);justify-self:center}
+  .platforms {margin-top:20px}
+  .demo-heading {flex-direction:column;padding:26px 0 20px;gap:7px}
+  .demo-heading p {font-size:12px}
   .console, .split {grid-template-columns:100%}
   .bar {height:58px;padding:0 12px 0 18px}
-  .bar h2 {font-size:16px;gap:9px}
+  .bar h3 {font-size:16px;gap:9px}
   .request {font-size:16px;gap:12px;padding:15px 5%}
-  .commands {border:0;border-bottom:1px solid #44484f;padding:6px 0}
-  .commands button {padding:9px 4%;row-gap:2px;line-height:1.35}
-  figure {padding:0;justify-self:center;max-width:520px;width:100%}
+  .commands {grid-template-columns:repeat(5,1fr);border:0;border-bottom:1px solid #44484f;padding:0;position:relative;padding-bottom:60px}
+  .commands button {display:flex;flex-direction:column;align-items:center;padding:9px 0;row-gap:2px;line-height:1.35;border-left:0;border-bottom:3px solid transparent}
+  .commands button::before {font-size:11px}
+  .commands button span {position:absolute;left:5%;right:5%;bottom:0;height:60px;display:flex;align-items:center;pointer-events:none}
+  .commands button:not([aria-current]) span {display:none}
+  figure {padding:0;justify-self:center;max-width:520px;width:100%;grid-template-rows:auto auto 52px}
+  .terminal-label {margin-top:16px;font-size:12px}
   figcaption {font-size:15px}
   .caption {align-items:start;flex-direction:column;gap:9px}
+  .caption div {gap:10px 14px}
+  .caption a {font-size:12px}
   .split {padding:48px 0;gap:32px}
   #agents {margin-top:58px}
   .inspector {flex-direction:column;align-items:stretch;gap:12px;padding:18px 5%}
@@ -162,21 +198,28 @@ footer a:last-child {margin-left:auto}
   pre button {right:4px;top:12px}
   aside {align-items:start;flex-direction:column;gap:10px;padding:25px}
   aside img {width:44px;height:auto}
-  footer {font-size:13px;gap:16px;padding:28px 0}
+  footer {font-size:14px;gap:16px;padding:28px 0;flex-wrap:wrap}
 }
 @media (max-width:525px) {
   nav a[href='#demo'], nav a[href='#examples'], #counter {display:none}
   .operation pre code {min-height:6.9em}
+  .handoffs {flex-wrap:nowrap;gap:5px}
+  .handoffs button {flex:1;padding:9px 6px;font-size:14px;line-height:1.25}
+  .platforms span {margin:0}
+  .request {display:block}
+  .request strong {display:block}
   .transport {gap:0}
   .button {gap:6px;padding:14px 10px;font-size:15px}
   .actions {gap:10px}
 }
 @media (max-width:385px) {
-  .actions {flex-direction:column;align-items:stretch}
+  .button {font-size:14px;padding:13px 8px}
+  .platforms {font-size:10px}
   nav {gap:3vw;font-size:14px}
 }
 @media (max-width:370px) {
-  .bar h2 svg {display:none}
-  footer {gap:9px;flex-wrap:wrap}
+  .bar h3 svg {display:none}
+  footer {gap:10px}
+  .commands code {font-size:11px}
 }
 @media (prefers-reduced-motion:no-preference) { :root {scroll-behavior:smooth} }

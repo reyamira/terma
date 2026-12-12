@@ -12,29 +12,72 @@ const last = steps.length - 1
 let current = 0
 let timer
 
-function showOperation() {
-  document.querySelector('.operation [role="status"]').textContent = ''
-  const { key, wait } = steps[current].dataset
-  const cli = document.querySelector('.modes [aria-pressed="true"]').value === 'cli'
-  if (cli) {
-    operation.textContent = 'Shell'
-    snippet.textContent = key
-      ? `terma send demo ${key === 'arrowDown' ? 'down' : key}\nterma wait demo "${wait}"`
-      : 'terma show demo'
-  } else {
-    operation.textContent = key ? 'interact · arguments' : 'get_screen · arguments'
-    snippet.textContent = JSON.stringify(key
-      ? { name: 'demo', input: [{ type: 'key', key }], waitFor: wait }
-      : { name: 'demo' })
+function replayCode({ action, key, wait }) {
+  const input = key === 'arrowDown' ? 'down' : key
+  if (action === 'launch') {
+    return {
+      mcp: `start_session {"name":"demo","command":["python3","theme.py"]}\nwait_for_text {"name":"demo","text":"${wait}"}`,
+      cli: `terma start demo -- python3 theme.py\nterma wait demo "${wait}"`,
+      tape: `Session terma-theme-demo\nViewport 48 11\nLaunch "python3" "theme.py"\nWait "${wait}"`,
+    }
+  }
+  if (key) {
+    return {
+      mcp: `interact ${JSON.stringify({ name: 'demo', input: [{ type: 'key', key }], waitFor: wait })}`,
+      cli: `terma interact demo ${input} --wait-for "${wait}"`,
+      tape: `Key ${input}\nWait "${wait}"`,
+    }
+  }
+  return {
+    mcp: 'get_screen {"name":"demo"}',
+    cli: 'terma show demo',
+    tape: `Wait "${wait}"${action === 'verify' ? '\nStop' : ''}`,
   }
 }
 
-for (const mode of modes) {
-  mode.addEventListener('click', () => {
-    pause()
-    for (const button of modes) button.setAttribute('aria-pressed', String(button === mode))
-    showOperation()
-  })
+const calls = steps.map(step => replayCode(step.dataset))
+const tape = calls.map(call => call.tape).join('\n') + '\n'
+for (const link of document.querySelectorAll('a[download="theme.tape"]')) {
+  link.href = `data:text/plain;charset=utf-8,${encodeURIComponent(tape)}`
+  link.hidden = false
+}
+document.querySelector('#local-tape').hidden = false
+
+function showOperation() {
+  document.querySelector('.operation [role="status"]').textContent = ''
+  const mode = document.querySelector('.modes [aria-pressed="true"]').value
+  operation.textContent = { mcp: 'MCP tool calls', cli: 'Shell commands', tape: 'theme.tape' }[mode]
+  snippet.textContent = calls[current][mode]
+}
+
+function selectOne(buttons, select) {
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      for (const item of buttons) item.setAttribute('aria-pressed', String(item === button))
+      select(button.value)
+    })
+  }
+}
+
+selectOne(modes, () => {
+  pause()
+  showOperation()
+})
+
+const handoff = document.querySelector('#handoff')
+const instructions = {
+  new: handoff.textContent,
+  existing: 'Use Terma to inspect the existing session. Find it with terma list or list_sessions. Confirm the target with terma show or get_screen. Ask me if more than one could match. Do not launch a second copy. Leave the session running and ask before restarting it.',
+  workspace: 'Use Terma in the shared workspace. Inspect its windows and panes first. Confirm the intended pane and use its stable pane ID for every read, action, and wait. Do not switch my view, close panes, or stop the workspace.',
+}
+selectOne(document.querySelectorAll('.handoffs button'), mode => {
+  handoff.textContent = instructions[mode]
+  document.querySelector('.instructions [role="status"]').textContent = ''
+})
+
+const recipe = document.querySelector('#run-replay')
+for (const link of document.querySelectorAll('a[href="#run-replay"]')) {
+  link.addEventListener('click', () => { recipe.open = true })
 }
 
 function pause() {
@@ -111,3 +154,5 @@ for (const code of document.querySelectorAll('pre code')) {
   })
   code.after(copy)
 }
+
+showOperation()
