@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { createRequire } from "node:module"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
@@ -142,6 +142,8 @@ export type LaunchOptions = {
 export type ArtifactOptions = {
   directory: string
   onFailure?: boolean
+  /** Automatic semantic matcher failures only. Defaults to the existing full capture. */
+  semantic?: "full" | "redacted" | "off"
   includeTranscript?: boolean
   includeRecording?: boolean
 }
@@ -157,7 +159,8 @@ export type WaitOptions = {
   timeoutMs?: number
 }
 
-export type SemanticState = "available" | "absent" | "enabled" | "disabled" | "focused" | "unfocused"
+const semanticStates = ["available", "absent", "enabled", "disabled", "focused", "unfocused"] as const
+export type SemanticState = typeof semanticStates[number]
 export type SemanticAction = "focus" | "activate"
 
 type SemanticIdentity = { role: string; name?: string } | { role?: never; name: string }
@@ -225,6 +228,12 @@ export type SemanticCountMatch = {
   pane: 0
   count: number
 }
+
+/** Numeric and boolean observations from a failed immediate assertion. */
+export type SemanticObservation =
+  | { kind: "count"; count: number }
+  | { kind: "absent" }
+  | { kind: "present"; element: number; disabled: boolean; focused: boolean }
 
 export type SemanticWaitOptions = WaitOptions & {
   element?: number
@@ -311,6 +320,7 @@ type ProtocolFailure = {
   error: {
     code: string
     message: string
+    observed?: SemanticObservation
   }
 }
 
@@ -324,7 +334,7 @@ type DriverRequest = <T>(method: string, params?: unknown, sessionId?: string) =
 export class TermaError extends Error {
   readonly code: string
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, readonly observed?: SemanticObservation) {
     super(message)
     this.name = "TermaError"
     this.code = code
@@ -376,7 +386,11 @@ export class Terma implements AsyncDisposable {
   private readonly artifacts: false | ArtifactOptions
 
   private constructor(options: DriverOptions) {
-    this.artifacts = options.artifacts ?? false
+    const artifacts = options.artifacts
+    if (artifacts && artifacts.semantic !== undefined && !["full", "redacted", "off"].includes(artifacts.semantic)) {
+      throw new TypeError("artifacts.semantic must be full, redacted, or off")
+    }
+    this.artifacts = artifacts ? { ...artifacts } : false
     this.child = spawn(resolveTermaBinary(options.binaryPath), ["driver"], {
       cwd: options.cwd,
       env: { ...process.env, ...options.env },
@@ -414,7 +428,7 @@ export class Terma implements AsyncDisposable {
           const pending = this.pending.get(message.id)
           if (!pending) return
           this.pending.delete(message.id)
-          pending.reject(new TermaError(message.error.code, message.error.message))
+          pending.reject(new TermaError(message.error.code, message.error.message, message.error.observed))
           return
         }
         const pending = this.pending.get(message.id)
@@ -600,6 +614,29 @@ export class Session implements AsyncDisposable {
 
   shouldWriteFailureArtifacts(): boolean {
     return this.artifacts !== false && this.artifacts.onFailure !== false
+  }
+
+  /** Save a failed state or count assertion without repeating the semantic query. */
+  async writeSemanticFailure(
+    expected: SemanticState | number,
+    result: TermaError | SemanticMatch<SemanticState, SemanticTarget> | SemanticCountMatch,
+  ): Promise<string | undefined> {
+    const options = this.artifacts
+    if (!options || options.onFailure === false || options.semantic === "off") return
+    const name = typeof expected === "number" ? "semantic-count" : "semantic-state"
+    if (options.semantic === undefined || options.semantic === "full") {
+      return (await this.writeArtifacts(name)).directory
+    }
+
+    // Do not capture then scrub: neither the terminal nor the launch settings
+    // should be read. Never reuse a directory containing older raw captures.
+    if (typeof expected === "number") semanticCount(expected)
+    else if (!semanticStates.includes(expected)) throw new TypeError("invalid semantic state")
+    const evidence = redactedEvidence(expected, result)
+    await mkdir(options.directory, { recursive: true })
+    const directory = await mkdtemp(join(options.directory, `${name}-`))
+    await writeFile(join(directory, "semantic.json"), JSON.stringify(evidence, null, 2), { mode: 0o600 })
+    return directory
   }
 
   async writeArtifacts(name = this.id): Promise<ArtifactManifest> {
@@ -904,7 +941,7 @@ function semanticCount(value: unknown): asserts value is number {
 
 function semanticTarget(target: SemanticTarget, { element, deadlineMs }: SemanticOptions) {
   if (element !== undefined) safeInteger(element, "element")
-  if (deadlineMs !== undefined) safeInteger(deadlineMs, "deadlineMs")
+  semanticDeadline(deadlineMs, "deadlineMs")
   if (typeof target === "string") semanticString(target, "control")
   return {
     ...(typeof target === "string" ? { control: target } : { selector: validateSelector(target) }),
@@ -917,7 +954,6 @@ export class Semantic {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
   private query(target: SemanticTarget, countOnly: boolean, { deadlineMs }: SemanticReadOptions) {
-    semanticDeadline(deadlineMs, "deadlineMs")
     return this.request<SemanticQueryResult>("querySemantic", {
       ...semanticTarget(target, { deadlineMs }), countOnly,
     }, this.sessionId)
@@ -974,7 +1010,7 @@ export class Semantic {
   async waitFor<S extends SemanticState, T extends SemanticTarget = string>(
     target: T, state: S, { element, timeoutMs }: SemanticWaitOptions = {},
   ): Promise<SemanticMatch<S, T>> {
-    if (timeoutMs !== undefined) safeInteger(timeoutMs, "timeoutMs")
+    semanticDeadline(timeoutMs, "timeoutMs")
     return this.request("waitSemantic", { ...semanticTarget(target, { element }), state, timeoutMs }, this.sessionId)
   }
 }
@@ -1168,6 +1204,34 @@ function keyAtom(key: Key): InputAtom {
 
 function isControlKey(key: Key): key is `Control+${Uppercase<ControlLetter>}` {
   return key.startsWith("Control+")
+}
+
+// Project only known scalar fields. Never serialize a receipt, a driver
+// message or an unknown extension, even when a custom binary supplies it.
+function redactedEvidence(
+  expected: SemanticState | number,
+  result: TermaError | SemanticMatch<SemanticState, SemanticTarget> | SemanticCountMatch,
+) {
+  if (!(result instanceof TermaError)) {
+    const observed = "count" in result
+      ? { kind: "count", count: Number.isSafeInteger(result.count) ? result.count : undefined }
+      : { kind: "matched", element: Number.isSafeInteger(result.element) ? result.element : undefined }
+    return { expected, negated: true, observed }
+  }
+  const base = { expected, negated: false }
+  const observed = result.observed
+  if (observed?.kind === "count" && Number.isSafeInteger(observed.count)) {
+    return { ...base, observed: { kind: "count", count: observed.count } }
+  }
+  if (observed?.kind === "absent") return { ...base, observed: { kind: "absent" } }
+  if (observed?.kind === "present" && Number.isSafeInteger(observed.element)
+    && typeof observed.disabled === "boolean" && typeof observed.focused === "boolean") {
+    return { ...base, observed: {
+      kind: "present", element: observed.element, disabled: observed.disabled, focused: observed.focused,
+    } }
+  }
+  // Older drivers report only a free-form message. Omit it rather than parsing it.
+  return base
 }
 
 function artifactName(name: string): string {

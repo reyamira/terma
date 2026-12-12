@@ -131,6 +131,7 @@ export function provideSemanticSnapshot(options: {
       const lines = buffer.split("\n")
       buffer = lines.pop() ?? ""
       for (const line of lines) {
+        if (closed || connection.destroyed) return
         if (!line) return fail(new Error("Terma sent an empty semantic message"))
         try {
           receive(JSON.parse(line))
@@ -171,8 +172,11 @@ export function provideSemanticSnapshot(options: {
           }
           if (!watching) {
             watching = true
-            if (options.observe) unobserve = options.observe(report, reportControl)
-            else report("baseline")
+            if (options.observe) {
+              const cleanup = options.observe(report, reportControl)
+              if (watching && !closed && !connection.destroyed) unobserve = cleanup
+              else cleanup()
+            } else report("baseline")
           }
         }
         return
@@ -225,7 +229,10 @@ export function provideSemanticSnapshot(options: {
       }
       const id = message.id as number
       Promise.resolve()
-        .then(options.snapshot)
+        .then(() => {
+          if (closed || socket !== connection || connection.destroyed) return
+          return options.snapshot()
+        })
         .then((value) => send({ type: "result", id, value }))
         .catch((error) => sendError(id, error, "SNAPSHOT_FAILED"))
     }
@@ -302,12 +309,15 @@ export function provideSemanticSnapshot(options: {
       pending.clear()
       controls.clear()
       pendingControls.clear()
-      unobserve?.()
+      const cleanup = unobserve
       unobserve = undefined
+      cleanup?.()
     }
 
     function send(message: unknown) {
-      if (!connection.destroyed && !connection.writableEnded) connection.write(`${JSON.stringify(message)}\n`)
+      if (!closed && socket === connection && !connection.destroyed && !connection.writableEnded) {
+        connection.write(`${JSON.stringify(message)}\n`)
+      }
     }
 
     function fail(error: unknown) {
@@ -326,6 +336,7 @@ export function provideSemanticSnapshot(options: {
       notify(change, control)
     },
     close() {
+      if (closed) return
       closed = true
       stopObservation()
       clearTimeout(reconnectTimer)

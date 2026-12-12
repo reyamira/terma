@@ -1,20 +1,7 @@
 use super::{Last, SemanticQuery, WaitCondition, WaitFor, WaitReceipt};
 use crate::session::Session;
 use anyhow::{Context, Result, anyhow, ensure};
-use std::fmt;
 use std::time::{Duration, Instant};
-
-/// A failed condition against a valid provider snapshot, not a transport or guard failure.
-#[derive(Debug)]
-pub(crate) struct SemanticMismatch(pub(super) String);
-
-impl fmt::Display for SemanticMismatch {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for SemanticMismatch {}
 
 pub(crate) fn assert_embedded(
     session: &mut Session,

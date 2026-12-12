@@ -5,6 +5,7 @@ use std::time::Duration;
 use rmcp::{ErrorData, model::ErrorCode, schemars};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::session::events::{self, Event, EventKind, Subscription};
 
@@ -14,6 +15,7 @@ const MAX_SUBSCRIPTIONS: usize = 64;
 const MAX_TIMEOUT_MS: u64 = 30_000;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct SubscribeRequest {
     pub name: String,
     #[serde(default)]
@@ -40,7 +42,7 @@ pub(super) struct SubscribeRequest {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct NextRequest {
     pub subscription: String,
     #[serde(default = "super::default_timeout_ms")]
@@ -52,6 +54,7 @@ pub(super) struct NextRequest {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct UnsubscribeRequest {
     pub subscription: String,
 }
@@ -71,6 +74,7 @@ pub(super) struct NextEvent {
 pub(super) struct EventSubscriptions {
     registry: Arc<Mutex<Registry>>,
     capacity: Arc<Semaphore>,
+    pub(super) disconnected: CancellationToken,
 }
 
 impl Default for EventSubscriptions {
@@ -78,6 +82,7 @@ impl Default for EventSubscriptions {
         Self {
             registry: Arc::default(),
             capacity: Arc::new(Semaphore::new(MAX_SUBSCRIPTIONS)),
+            disconnected: CancellationToken::new(),
         }
     }
 }
@@ -95,6 +100,13 @@ struct Stream {
 }
 
 impl EventSubscriptions {
+    pub(super) async fn cancelled(&self, context: &super::Context) {
+        tokio::select! {
+            _ = context.ct.cancelled() => {},
+            _ = self.disconnected.cancelled() => {},
+        }
+    }
+
     async fn open(
         &self,
         request: SubscribeRequest,
@@ -220,4 +232,100 @@ impl EventSubscriptions {
 
 fn unknown_subscription(id: &str) -> String {
     format!("unknown event subscription: {id}")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn misspelled_filters_cannot_open_a_broader_subscription() {
+        for (field, value) in [
+            ("controls", serde_json::json!(["save"])),
+            ("change", serde_json::json!("focused")),
+        ] {
+            let mut request = serde_json::json!({"name":"app", "semantic":true});
+            request[field] = value;
+            assert!(serde_json::from_value::<SubscribeRequest>(request).is_err());
+        }
+    }
+
+    fn register(events: &EventSubscriptions, reader: tokio::net::UnixStream) -> String {
+        let id = "events-1".to_owned();
+        let (cancelled, _) = watch::channel(false);
+        events.registry.lock().unwrap().subscriptions.insert(
+            id.clone(),
+            Arc::new(Stream {
+                _permit: events.capacity.clone().try_acquire_owned().unwrap(),
+                subscription: AsyncMutex::new(Subscription::from_test_stream(reader)),
+                cancelled,
+            }),
+        );
+        id
+    }
+
+    fn request(id: &str) -> NextRequest {
+        NextRequest {
+            subscription: id.to_owned(),
+            timeout_ms: MAX_TIMEOUT_MS,
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_reads_resume_partial_events_and_unsubscribe_releases_the_stream() {
+        let events = EventSubscriptions::default();
+        let (reader, mut writer) = tokio::net::UnixStream::pair().unwrap();
+        writer
+            .write_all(b"{\"seq\":1,\"kind\":\"semantic\",\"changes\":[\"up")
+            .await
+            .unwrap();
+        reader.readable().await.unwrap();
+        let id = register(&events, reader);
+        let mut pending = Box::pin(events.next(request(&id)));
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let error = events.next(request(&id)).await.err().unwrap();
+        assert!(error.contains("another next_event call"));
+        drop(pending);
+
+        writer.write_all(b"dated\"]}\n").await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(1), events.next(request(&id)))
+            .await
+            .unwrap()
+            .unwrap()
+            .event
+            .unwrap();
+        assert_eq!((event.seq, event.kind), (1, EventKind::Semantic));
+        assert_eq!(event.changes, [events::SemanticChange::Updated]);
+
+        let mut pending = Box::pin(events.next(request(&id)));
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        events.unsubscribe(&id).unwrap();
+        let error = pending.await.err().unwrap();
+        assert!(error.contains("was unsubscribed"));
+        assert_eq!(events.capacity.available_permits(), MAX_SUBSCRIPTIONS);
+        let read = tokio::time::timeout(Duration::from_secs(1), writer.read(&mut [0; 1]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read, 0);
+        assert!(
+            events
+                .next(request(&id))
+                .await
+                .err()
+                .unwrap()
+                .contains("unknown")
+        );
+    }
 }

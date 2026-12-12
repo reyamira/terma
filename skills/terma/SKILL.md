@@ -186,6 +186,8 @@ For MCP clients without native Events support, use these tools:
 A `null` event means timeout; the subscription remains active.
 Keep subscription IDs within the MCP process that created them.
 Allow only one outstanding read per subscription. Unsubscribe when finished.
+Cancel a pending `next_event` with `notifications/cancelled` to release the read without ending the subscription.
+Keep MCP stdin open while consuming events. Closing stdin ends streams and pending waits, not the named session.
 Set `semantic: true` for the semantic-only stream.
 To filter it, add `"changes":["focused","completed"]`, `"control":"submit"`, or both.
 These tools pull queued daemon events through `next_event`.
@@ -484,7 +486,8 @@ The timeout defaults to 5000 ms; actions and immediate assertions default to a 1
 Both accept 1–30000 ms. Stop or driver shutdown rejects pending waits.
 Only real provider snapshots can prove absence.
 ID absence returns `{control, state: "absent", pane: 0}`; role/name absence returns `{state: "absent", pane: 0}`.
-Failed positive or negated state matches on a session or locator write configured sensitive failure artifacts under `semantic-state`.
+Set `artifacts.semantic: "redacted"` to save only structured state and count failure facts, or `"off"` to skip them.
+The default full capture can include sensitive data. These settings do not redact screen matchers, explicit artifacts, or recordings.
 Transcript and recording inclusion remains opt-in.
 See [the TypeScript guide](../../docs/typescript-client.md#semantic-actions-and-conditions) for launch, provider setup, and artifact options.
 
@@ -527,7 +530,7 @@ Use the OpenTUI host handshake for applications such as OpenCode:
 
 ```bash
 terma start app --host opentui --cols 112 --rows 34 -- opencode
-terma wait app "/connect"
+terma wait app "ctrl+p commands"
 terma show app
 ```
 

@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
-import { IncompleteCaptureError, resolveTermaBinary, Semantic, SemanticLocator, Terma } from "./index"
+import { IncompleteCaptureError, resolveTermaBinary, Semantic, SemanticLocator, Terma, TermaError } from "./index"
 import { termaMatchers } from "./vitest"
 
 const binaryPath = process.env.TERMA_TEST_BINARY ?? resolve(import.meta.dir, "../../../target/debug/terma")
@@ -529,6 +529,9 @@ describe("semantic controls", () => {
     for (const value of [null, "1", 0, -1, 30_001, 1.5, Number.NaN, Infinity]) {
       await expect(rows.assertCount(2, { deadlineMs: value as never })).rejects.toBeInstanceOf(RangeError)
       await expect(rows.waitForCount(2, { timeoutMs: value as never })).rejects.toBeInstanceOf(RangeError)
+      await expect(rows.first().assert("available", { deadlineMs: value as never })).rejects.toBeInstanceOf(RangeError)
+      await expect(rows.first().waitFor("enabled", { timeoutMs: value as never })).rejects.toBeInstanceOf(RangeError)
+      await expect(rows.first().click({ deadlineMs: value as never })).rejects.toBeInstanceOf(RangeError)
     }
     await expect(rows.assertCount(0xffff_ffff)).rejects.toMatchObject({ code: "SEMANTIC_MISMATCH" })
     expect(await rows.assertCount(2)).toEqual({ pane: 0, count: 2 })
@@ -1068,6 +1071,59 @@ describe("semantic controls", () => {
     await expect(
       termaMatchers.toHaveCount.call({ isNot: true }, session.getByRole("row"), 0, { deadlineMs: 25 }),
     ).rejects.toMatchObject({ code: "REQUEST_FAILED" })
+  })
+
+  test("redacted semantic evidence contains only the assertion facts, even when recording", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "terma-redacted-"))
+    try {
+      await using reporting = await Terma.make({
+        binaryPath, artifacts: { directory, semantic: "redacted", includeRecording: true, includeTranscript: true },
+      })
+      await using session = await reporting.launch({
+        command: [process.execPath, "--eval", `console.log("PRIVATE OUTPUT");${semanticApplication}`],
+        cwd: resolve(import.meta.dir, "../../opentui"), host: "opentui",
+        record: "on-failure", env: { PRIVATE_TOKEN: "PRIVATE VALUE" },
+      })
+      const submit = session.getByLabel("Profile").getByLabel("Save Changes")
+      const { element } = await submit.waitFor("enabled")
+      const rows = session.getByRole("dialog")
+      await termaMatchers.toHaveCount(rows, 2)
+      await termaMatchers.toHaveSemanticState.call({ isNot: true }, submit, "focused")
+      await termaMatchers.toHaveCount(session.semantic, { role: "dialog" }, 3)
+      expect(await readdir(directory)).toEqual([])
+
+      const failures = await Promise.all([
+        termaMatchers.toHaveSemanticState(submit, "focused"),
+        termaMatchers.toHaveSemanticState(session, "PRIVATE ID", "available"),
+        termaMatchers.toHaveCount(rows, 3),
+        termaMatchers.toHaveCount.call({ isNot: true }, rows, 2),
+        termaMatchers.toHaveSemanticState.call({ isNot: true }, submit, "enabled"),
+      ])
+      const paths = failures.map((result) => result.message().split("\nArtifacts: ")[1])
+      expect(new Set(paths).size).toBe(failures.length)
+      const read = async (path: string) => {
+        expect(await readdir(path)).toEqual(["semantic.json"])
+        return JSON.parse(await readFile(join(path, "semantic.json"), "utf8"))
+      }
+      expect(await Promise.all(paths.map(read))).toEqual([
+        { expected: "focused", negated: false, observed: { kind: "present", element, disabled: false, focused: false } },
+        { expected: "available", negated: false, observed: { kind: "absent" } },
+        { expected: 3, negated: false, observed: { kind: "count", count: 2 } },
+        { expected: 2, negated: true, observed: { kind: "count", count: 2 } },
+        { expected: "enabled", negated: true, observed: { kind: "matched", element } },
+      ])
+      const legacy = new TermaError("SEMANTIC_MISMATCH", "PRIVATE ID from older driver")
+      expect(await read((await session.writeSemanticFailure("enabled", legacy))!)).toEqual({
+        expected: "enabled", negated: false,
+      })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("an invalid semantic evidence mode cannot silently enable full captures", async () => {
+    await expect(Terma.make({ binaryPath, artifacts: { directory: ".", semantic: "redact" as never } }))
+      .rejects.toBeInstanceOf(TypeError)
   })
 
   test("returns matcher mismatches with configured semantic-state artifacts", async () => {

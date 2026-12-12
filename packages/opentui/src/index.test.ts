@@ -511,9 +511,9 @@ async function semanticHost() {
   server.once("error", listening.reject)
   server.listen(socketPath, listening.resolve)
   await listening.promise
-  function send(message: unknown) {
+  function send(...messages: unknown[]) {
     if (!current) throw new Error("Provider is not connected")
-    current.write(`${JSON.stringify(message)}\n`)
+    current.write(messages.map((message) => JSON.stringify(message)).join("\n") + "\n")
   }
   function next(type: string): Promise<ProviderMessage> {
     const index = messages.findIndex((message) => message.type === type)
@@ -768,6 +768,135 @@ test("removes render observation while unwatched, disconnected, and closed", asy
     expect(observations).toBe(3)
   } finally {
     provider.close()
+    await host.close()
+  }
+})
+
+test("disposes a watch closed during registration and cancels queued snapshots", async () => {
+  const host = await semanticHost()
+  const disposed = Promise.withResolvers<void>()
+  let cleanups = 0
+  let snapshots = 0
+  const provider = provideSemanticSnapshot({
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    snapshot: () => {
+      snapshots++
+      return {}
+    },
+    observe(notify) {
+      notify("baseline")
+      provider.close()
+      return () => {
+        cleanups++
+        provider.close()
+        disposed.resolve()
+      }
+    },
+  })
+  try {
+    await provider.ready
+    host.send(
+      { type: "semantic.snapshot", id: 100 },
+      { type: "semantic.watch", enabled: true },
+      { type: "semantic.watch", enabled: true },
+    )
+    await disposed.promise
+    expect(cleanups).toBe(1)
+    expect(snapshots).toBe(0)
+  } finally {
+    provider.close()
+    await host.close()
+  }
+})
+
+test("detaches watch cleanup before a cleanup callback closes the provider", async () => {
+  const host = await semanticHost()
+  const disposed = Promise.withResolvers<void>()
+  let cleanups = 0
+  const provider = provideSemanticSnapshot({
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    snapshot: () => ({}),
+    observe(notify) {
+      notify("baseline")
+      return () => {
+        cleanups++
+        if (cleanups === 1) provider.close()
+        disposed.resolve()
+      }
+    },
+  })
+  try {
+    await provider.ready
+    await host.watch(true)
+    await host.next("semantic.changed")
+    host.send({ type: "semantic.watch", enabled: false })
+    await disposed.promise
+    expect(cleanups).toBe(1)
+  } finally {
+    provider.close()
+    await host.close()
+  }
+})
+
+test("does not access the renderer after closure during snapshot and activation awaits", async () => {
+  const setup = await createTestRenderer({ width: 20, height: 5 })
+  const button = new BoxRenderable(setup.renderer, {
+    id: "submit", width: 5, height: 1, focusable: true,
+  })
+  setup.renderer.root.add(button)
+  await setup.renderOnce()
+  const host = await semanticHost()
+  const actionEntered = Promise.withResolvers<void>()
+  const snapshotEntered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const idle = setup.renderer.idle.bind(setup.renderer)
+  const provider = provideTerma(setup.renderer, {
+    application: { name: "fixture" },
+    socketPath: host.socketPath,
+    actions: {
+      activate: {
+        submit: async () => {
+          actionEntered.resolve()
+          await release.promise
+        },
+      },
+    },
+  })
+  let restoreSpies = () => {}
+  try {
+    await provider.ready
+    host.send({
+      type: "semantic.action", id: 100, action: "activate", control: "submit",
+      deadlineUnixMs: Date.now() + 5_000,
+    })
+    await actionEntered.promise
+    setup.renderer.idle = async () => {
+      snapshotEntered.resolve()
+      await release.promise
+    }
+    host.send({ type: "semantic.snapshot", id: 101 })
+    await snapshotEntered.promise
+    provider.close()
+    const render = spyOn(setup.renderer, "requestRender")
+    const children = spyOn(setup.renderer.root, "getChildren")
+    restoreSpies = () => {
+      render.mockRestore()
+      children.mockRestore()
+    }
+    release.resolve()
+    const settled = Promise.withResolvers<void>()
+    setImmediate(settled.resolve)
+    await settled.promise
+    expect(render).not.toHaveBeenCalled()
+    expect(children).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+    restoreSpies()
+    setup.renderer.idle = idle
+    provider.close()
+    setup.renderer.destroy()
     await host.close()
   }
 })

@@ -124,6 +124,14 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    #[cfg(all(test, unix))]
+    pub(crate) fn from_test_stream(stream: tokio::net::UnixStream) -> Self {
+        use tokio::io::AsyncBufReadExt;
+        Self {
+            lines: tokio::io::BufReader::new(stream).lines(),
+        }
+    }
+
     /// Wait for a change. Cancelling this future does not consume a partial event.
     /// Stop reading after `Closed`. Unexpected disconnection requires a fresh subscription.
     #[cfg(unix)]
@@ -220,6 +228,51 @@ async fn connect(_: &str, _: super::Request) -> Result<(Subscription, Event)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_an_event_read_preserves_its_partial_line() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        use tokio::io::AsyncWriteExt;
+
+        let (reader, mut writer) = tokio::net::UnixStream::pair().unwrap();
+        let mut subscription = Subscription::from_test_stream(reader);
+        writer
+            .write_all(b"\n{\"seq\":1,\"kind\":\"semantic\",\"pane\":3,\"changes\":[\"up")
+            .await
+            .unwrap();
+        subscription
+            .lines
+            .get_ref()
+            .get_ref()
+            .readable()
+            .await
+            .unwrap();
+        let mut pending = Box::pin(subscription.next_event());
+        poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(pending);
+
+        writer.write_all(b"dated\"]}\n").await.unwrap();
+        let event =
+            tokio::time::timeout(std::time::Duration::from_secs(1), subscription.next_event())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            (event.seq, event.kind, event.pane),
+            (1, EventKind::Semantic, Some(3))
+        );
+        assert_eq!(event.changes, [SemanticChange::Updated]);
+
+        writer.shutdown().await.unwrap();
+        let error = subscription.next_event().await.unwrap_err();
+        assert!(error.to_string().contains("subscribe again and refresh"));
+    }
 
     #[test]
     fn semantic_selectors_validate_exact_values_and_utf8_byte_limits() {

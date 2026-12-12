@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::render;
 use crate::session::conditions::{
-    EmbeddedWaits, SemanticMismatch, SemanticQuery, SemanticState, WaitFor, act_on_selector,
-    assert_embedded, query_embedded,
+    EmbeddedWaits, SemanticMismatch, SemanticObservation, SemanticQuery, SemanticState, WaitFor,
+    act_on_selector, assert_embedded, query_embedded,
 };
 use crate::session::{SemanticAction, Session};
 use crate::shot::{ColorMode, Options};
@@ -81,13 +81,19 @@ enum Reply {
 struct DriverError {
     code: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed: Option<SemanticObservation>,
 }
 
 impl Reply {
     fn error(id: Option<u64>, code: &'static str, message: String) -> Self {
         Self::Error {
             id,
-            error: DriverError { code, message },
+            error: DriverError {
+                code,
+                message,
+                observed: None,
+            },
         }
     }
 
@@ -95,12 +101,18 @@ impl Reply {
         match result {
             Ok(result) => Self::Response { id, result },
             Err(error) => {
-                let code = if error.is::<SemanticMismatch>() {
-                    "SEMANTIC_MISMATCH"
+                if let Some(mismatch) = error.downcast_ref::<SemanticMismatch>() {
+                    Self::Error {
+                        id: Some(id),
+                        error: DriverError {
+                            code: "SEMANTIC_MISMATCH",
+                            message: mismatch.to_string(),
+                            observed: Some(mismatch.observed),
+                        },
+                    }
                 } else {
-                    "REQUEST_FAILED"
-                };
-                Self::error(Some(id), code, format!("{error:#}"))
+                    Self::error(Some(id), "REQUEST_FAILED", format!("{error:#}"))
+                }
             }
         }
     }

@@ -23,29 +23,25 @@ function isLocatorState(args: StateArgs): args is LocatorState {
   return typeof args[1] !== "string"
 }
 
-async function semanticMatcherResult<T>(
+async function semanticMatcherResult<T extends SemanticMatch<SemanticState, SemanticTarget> | SemanticCountMatch>(
   context: unknown, session: Session | undefined, assertion: () => Promise<T>,
-  failureMessage: (receipt: T) => string, artifactName: string,
+  failureMessage: (receipt: T) => string, expected: SemanticState | number,
 ): Promise<MatcherResult> {
   const negated = (context as { isNot?: boolean } | undefined)?.isNot === true
-  let mismatch: string | undefined
-  let receipt: T | undefined
+  let result: T | TermaError
   try {
-    receipt = await assertion()
+    result = await assertion()
   } catch (error) {
     // Invalid observations must also fail under `.not`.
     if (!(error instanceof TermaError) || error.code !== "SEMANTIC_MISMATCH") throw error
-    mismatch = error.message
+    result = error
   }
-  const pass = mismatch === undefined
-  let artifact = ""
-  if (pass === negated && session?.shouldWriteFailureArtifacts()) {
-    const files = await session.writeArtifacts(artifactName)
-    artifact = `\nArtifacts: ${files.directory}`
-  }
+  const pass = !(result instanceof TermaError)
+  const directory = pass === negated ? await session?.writeSemanticFailure(expected, result) : undefined
+  const artifact = directory ? `\nArtifacts: ${directory}` : ""
   return {
     pass,
-    message: () => (mismatch ?? failureMessage(receipt!)) + artifact,
+    message: () => (result instanceof TermaError ? result.message : failureMessage(result)) + artifact,
   }
 }
 
@@ -110,7 +106,7 @@ export const termaMatchers = {
       this, session, assertion,
       (receipt) => `expected semantic target not to be ${state}; observed ${receipt.state} on pane ${receipt.pane}`
         + (receipt.element === undefined ? "" : `, element ${receipt.element}`),
-      "semantic-state",
+      state,
     )
   },
 
@@ -138,7 +134,7 @@ export const termaMatchers = {
     return semanticMatcherResult(
       this, session, assertion,
       (receipt) => `expected semantic target not to have count ${count}; observed count ${receipt.count} on pane ${receipt.pane}`,
-      "semantic-count",
+      count,
     )
   },
 }

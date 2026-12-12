@@ -205,11 +205,13 @@ export function provideTerma(
     readonly onError?: (error: unknown) => void
   },
 ): Provider {
+  let closed = false
   const provider = provideSemanticSnapshot({
     ...options,
     snapshot: async () => {
       renderer.requestRender()
       await renderer.idle()
+      if (closed) throw semanticError("CONNECTION_CLOSED", "The semantic provider closed during the snapshot")
       return semanticSnapshot(renderer, options)
     },
     ...(options.actions === undefined
@@ -241,7 +243,7 @@ export function provideTerma(
             } else {
               await options.actions!.activate![node.id]!()
             }
-            renderer.requestRender()
+            if (!closed) renderer.requestRender()
             return { action: request.action, control: node.id, element: node.element }
           },
         }),
@@ -271,6 +273,7 @@ export function provideTerma(
     },
   })
   const close = () => {
+    closed = true
     renderer.off("destroy", close)
     provider.close()
   }

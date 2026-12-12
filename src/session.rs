@@ -1971,13 +1971,15 @@ pub fn show_in(
     show_target(name, terminal_target(window, pane)?, settle, deadline)
 }
 
-#[doc(hidden)]
+/// Read a named target's semantic snapshot with a 1–30000 ms deadline.
+/// A missing provider returns an empty tree, not proof of control absence.
 pub fn semantic_snapshot_in(
     name: &str,
     window: Option<String>,
     pane: Option<crate::workspace::PaneId>,
     timeout: Duration,
 ) -> Result<Value> {
+    conditions::validate_read_timeout(timeout)?;
     semantic_snapshot_response(name, window, pane, timeout, false)?
         .semantic_snapshot
         .map(|snapshot| snapshot.value)

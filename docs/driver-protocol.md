@@ -137,7 +137,7 @@ An element beyond JavaScript's safe integer range is an operation error if it fi
 {"id":11,"method":"waitSemantic","sessionId":"app","params":{"control":"dialog","state":"absent","timeoutMs":5000}}
 {"type":"response","id":11,"result":{"control":"dialog","state":"absent","pane":0}}
 {"id":12,"method":"assertSemantic","sessionId":"app","params":{"control":"submit","state":"disabled"}}
-{"type":"error","id":12,"error":{"code":"SEMANTIC_MISMATCH","message":"<state mismatch>"}}
+{"type":"error","id":12,"error":{"code":"SEMANTIC_MISMATCH","message":"expected disabled; observed enabled","observed":{"kind":"present","element":42,"disabled":false,"focused":true}}}
 ```
 
 Selector requests use the same methods and protocol version:
@@ -165,6 +165,14 @@ Ambiguity reports the match count and explains how to narrow the selection.
 See [failure diagnostics](semantic-protocol.md#failure-diagnostics) for stage meanings and privacy limits.
 New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
 These messages do not change error codes, success receipts, methods, or protocol versions.
+
+`SEMANTIC_MISMATCH` errors can include `error.observed` from the same assertion snapshot:
+
+- `{kind: "present", element, disabled, focused}` for a control that exists.
+- `{kind: "absent"}` for a missing control.
+- `{kind: "count", count}` for an exact-count mismatch.
+
+Older drivers omit this optional field. Do not parse `message` for evidence or copy it to redacted files.
 
 `assertSemantic` reads state once.
 Only a genuine state mismatch returns `SEMANTIC_MISMATCH`; invalid guards, stale elements, and unavailable providers are not mismatches.

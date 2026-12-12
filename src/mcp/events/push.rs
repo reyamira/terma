@@ -49,7 +49,7 @@ impl EventSubscriptions {
                 // Cancellation drops pending handshakes, blocked writes and the permit alike.
                 tokio::select! {
                     biased;
-                    _ = context.ct.cancelled() => {},
+                    _ = self.cancelled(&context) => {},
                     result = self.push(stream, &context) => result?,
                 }
                 Ok(CustomResult(

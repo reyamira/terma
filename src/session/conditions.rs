@@ -23,7 +23,7 @@ pub use collection::{
     SemanticCollection, SemanticCountMatch, SemanticItem, assert_count_in, query_semantic_in,
     wait_count_in,
 };
-pub(crate) use embedded::{EmbeddedWaits, SemanticMismatch, assert_embedded};
+pub(crate) use embedded::{EmbeddedWaits, assert_embedded};
 use selector::{MatchTrace, Node};
 pub use selector::{SemanticQuery, SemanticRelative, SemanticScope, SemanticSelector};
 
@@ -135,10 +135,10 @@ impl Condition<'_> {
     }
 }
 
-fn validate_read_timeout(timeout: Duration) -> Result<()> {
+pub(super) fn validate_read_timeout(timeout: Duration) -> Result<()> {
     ensure!(
         (Duration::from_millis(1)..=Duration::from_secs(30)).contains(&timeout),
-        "semantic condition timeout must be between 1 and 30000 milliseconds"
+        "semantic read timeout must be between 1 and 30000 milliseconds"
     );
     Ok(())
 }
@@ -312,6 +312,36 @@ impl fmt::Display for Last {
     }
 }
 
+/// Only assertion facts may cross into redacted evidence. Do not serialize a
+/// query, provider node, diagnostic string or error chain into this payload.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub(crate) enum SemanticObservation {
+    Count {
+        count: usize,
+    },
+    Absent,
+    Present {
+        element: u64,
+        disabled: bool,
+        focused: bool,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct SemanticMismatch {
+    message: String,
+    pub observed: SemanticObservation,
+}
+
+impl fmt::Display for SemanticMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SemanticMismatch {}
+
 impl WaitCondition<'_> {
     fn validate(self, timeout: Duration) -> Result<()> {
         match self.expected {
@@ -384,11 +414,28 @@ impl WaitCondition<'_> {
         );
         // A missing provider or guarded element is not evidence that a
         // negated matcher passed. Only genuine mismatches are invertible.
-        match (self.expected, observed) {
+        let observed = match (self.expected, observed) {
             (_, Last::State(Observation::NoProvider, _))
             | (WaitFor::State(_, Some(_)), Last::State(Observation::Absent, _)) => bail!(message),
-            _ => Err(SemanticMismatch(message).into()),
-        }
+            (_, Last::State(Observation::Absent, _)) => SemanticObservation::Absent,
+            (
+                _,
+                Last::State(
+                    Observation::Present {
+                        element,
+                        disabled,
+                        focused,
+                    },
+                    _,
+                ),
+            ) => SemanticObservation::Present {
+                element,
+                disabled,
+                focused,
+            },
+            (_, Last::Count(count, _)) => SemanticObservation::Count { count },
+        };
+        Err(SemanticMismatch { message, observed }.into())
     }
 
     fn timeout(self, pane: u32, last: Last) -> anyhow::Error {

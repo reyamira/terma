@@ -158,8 +158,11 @@ OpenTUI applications such as OpenCode need the opt-in host handshake:
 
 ```bash
 terma start demo --host opentui --cols 112 --rows 34 -- opencode
-terma wait demo "/connect"
+terma wait demo "ctrl+p commands"
 ```
+
+OpenCode 2.5.0 shows this shortcut on the home screen. If your version differs, use `terma show demo` to find a readiness cue.
+The host answers terminal probes. Semantic queries also require the application to connect a provider.
 
 For normal-screen tools and log-like processes, read retained scrollback with `logs`:
 
@@ -231,6 +234,8 @@ Set `semantic: true` for the semantic-only stream. These tools pull queued daemo
 For example, use `{"name":"demo","semantic":true,"control":"submit","changes":["focused","completed"]}`.
 They remain available to clients without native MCP Events support.
 `timeoutMs` defaults to 5000 and permits at most 30000. A timeout returns `null` without ending the subscription.
+Cancel a pending `next_event` request with `notifications/cancelled` to keep the subscription available for another read.
+Closing MCP stdin ends live streams and pending event and semantic waits. It does not stop the named session.
 Subscription IDs belong to one MCP process. Allow only one outstanding read per subscription.
 Subscriptions receive new events only, without replay. Each daemon permits 64 independent subscribers.
 Slow subscribers disconnect instead of silently losing events; unexpected disconnects are errors.
@@ -792,6 +797,7 @@ Conditions are `available`, `absent`, `enabled`, `disabled`, `focused`, and `unf
 The example explicitly guards `click` with the receipt from `waitFor`.
 Waits use semantic events without screen polling and permit overlapping actions.
 Vitest `toHaveSemanticState("enabled", options?)` uses immediate `assert` semantics and configured Session failure artifacts.
+Set `artifacts.semantic` to `"redacted"` for assertion facts without screen or launch data, or `"off"` to skip semantic matcher evidence.
 Its optional options are `{deadlineMs?, element?}`; `.not` negates only genuine state mismatches.
 Invalid guards and provider errors throw, including under `.not`.
 See [the TypeScript guide](docs/typescript-client.md#semantic-actions-and-conditions) for receipt guards, deadlines, Vitest matchers, sensitive artifacts, recordings, and configuration.

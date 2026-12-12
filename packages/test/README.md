@@ -99,7 +99,10 @@ Use `await expect(submit).toHaveSemanticState("enabled", options?)` or `.not` fo
 Matcher options are optional `{deadlineMs?, element?}`.
 Matchers also accept `session` or `session.semantic`; `.not` negates only genuine state mismatches.
 Invalid guards, invalid requests, stale elements, and provider errors throw, including under `.not`.
-Failed positive or negated state matches on a locator or `session` write configured Session failure artifacts named `semantic-state`.
+Set `artifacts: { directory: ".terma-artifacts", semantic: "redacted" }` to save only semantic assertion facts.
+Each failed session or locator matcher gets a fresh directory containing `semantic.json`, without terminal or launch data.
+Use `semantic: "off"` to skip these files. The default `"full"` mode keeps the existing screen and log capture.
+These options do not change explicit artifacts, screen matchers, or recording.
 Failure diagnostics report expected and observed state or count, with pane and selection details when available.
 They identify the target or failed 1-based scope and show candidate counts for applicable selection stages.
 Wait errors use the last observation, without extra snapshot reads or polling.

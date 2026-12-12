@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use rmcp::{
@@ -18,6 +20,8 @@ use rmcp::{
     transport::stdio,
 };
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, ReadBuf, Stdin};
+use tokio_util::sync::CancellationToken;
 
 use crate::{render, session};
 
@@ -157,6 +161,7 @@ struct SemanticActionRequest {
     #[serde(default, deserialize_with = "present_semantic_field")]
     selector: Option<session::conditions::SemanticSelector>,
     /// Supply the snapshot's numeric element to reject a replacement with the same ID.
+    #[schemars(range(min = 0, max = 9_007_199_254_740_991_u64))]
     element: Option<u64>,
 }
 
@@ -182,7 +187,7 @@ struct QuerySemanticRequest {
 struct SemanticCondition {
     /// Named running Terma session or workspace with application-provided semantics.
     name: String,
-    /// Required control state. Present includes disabled controls; absent requires a real provider snapshot.
+    /// Required control state. Available includes disabled controls; absent requires a real provider snapshot.
     state: session::conditions::SemanticState,
     /// Exact control ID (1 to 256 UTF-8 bytes). Supply exactly one of control or selector.
     #[serde(default, deserialize_with = "present_semantic_field")]
@@ -728,8 +733,13 @@ impl Terma {
     async fn subscribe_events(
         &self,
         Parameters(request): Parameters<SubscribeRequest>,
+        context: Context,
     ) -> Result<Json<Subscribed>, String> {
-        self.events.subscribe(request).await.map(Json)
+        tokio::select! {
+            biased;
+            _ = self.events.cancelled(&context) => Err("event subscription cancelled or MCP client disconnected".into()),
+            result = self.events.subscribe(request) => result.map(Json),
+        }
     }
 
     #[tool(
@@ -738,8 +748,13 @@ impl Terma {
     async fn next_event(
         &self,
         Parameters(request): Parameters<NextRequest>,
+        context: Context,
     ) -> Result<Json<NextEvent>, String> {
-        self.events.next(request).await.map(Json)
+        tokio::select! {
+            biased;
+            _ = self.events.cancelled(&context) => Err("event wait cancelled or MCP client disconnected".into()),
+            result = self.events.next(request) => result.map(Json),
+        }
     }
 
     #[tool(description = "Drop an event subscription and cancel any pending next_event call")]
@@ -1124,7 +1139,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Wait for a control state by exact ID or exact role/name selector. Supply exactly one of control or selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Position selection precedes state/element checks. Unpositioned controls and intermediate scopes must match once. Missing scopes and out-of-range positions are absent. States: present, absent, enabled, disabled, focused, unfocused. Pins the pane and listens without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
+        description = "Wait for a control state by exact ID or exact role/name selector. Supply exactly one of control or selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Position selection precedes state/element checks. Unpositioned controls and intermediate scopes must match once. Missing scopes and out-of-range positions are absent. States: available, absent, enabled, disabled, focused, unfocused. Pins the pane and listens without polling. Later changes require semantic.events. No host/provider is not absence. Cancelling the request ends observation."
     )]
     async fn wait_semantic(
         &self,
@@ -1137,7 +1152,7 @@ impl Terma {
                 .map_err(format_error)?;
         tokio::select! {
             biased;
-            _ = context.ct.cancelled() => Err("semantic wait cancelled or MCP client disconnected".into()),
+            _ = self.events.cancelled(&context) => Err("semantic wait cancelled or MCP client disconnected".into()),
             result = session::conditions::wait_query_in(
                 &condition.name,
                 condition.window,
@@ -1151,7 +1166,7 @@ impl Terma {
     }
 
     #[tool(
-        description = "Check one fresh semantic snapshot by exact ID or exact role/name selector. Supply exactly one of control or selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Position selection precedes state/element checks. Unpositioned controls and intermediate scopes must match once. Missing scopes and out-of-range positions are absent. States: present, absent, enabled, disabled, focused, unfocused. Attribute states require presence. Absent requires a real provider snapshot and cannot use element. Selector absence omits control and element."
+        description = "Check one fresh semantic snapshot by exact ID or exact role/name selector. Supply exactly one of control or selector. Role/name selectors and scopes support has/hasNot strict-descendant filters in the same snapshot. Relative filters accept a full selector or an exact {control: ID} object. Filters run before index or last:true selects a match in provider node array order; index:0 means first. Index and last:true cannot be combined. ID scopes cannot have modifiers. Position selection precedes state/element checks. Unpositioned controls and intermediate scopes must match once. Missing scopes and out-of-range positions are absent. States: available, absent, enabled, disabled, focused, unfocused. Attribute states require presence. Absent requires a real provider snapshot and cannot use element. Selector absence omits control and element."
     )]
     async fn assert_semantic(
         &self,
@@ -1196,7 +1211,7 @@ impl Terma {
                 .map_err(format_error)?;
         tokio::select! {
             biased;
-            _ = context.ct.cancelled() => Err("semantic wait cancelled or MCP client disconnected".into()),
+            _ = self.events.cancelled(&context) => Err("semantic wait cancelled or MCP client disconnected".into()),
             result = session::conditions::wait_count_in(
                 &condition.name,
                 condition.window,
@@ -1355,8 +1370,38 @@ impl Terma {
     }
 }
 
+// rmcp drains in-flight responses before cancelling request tokens on EOF.
+// Stop live watches immediately without cancelling unrelated work in that drain.
+struct ClientInput {
+    stdin: Stdin,
+    disconnected: CancellationToken,
+}
+
+impl AsyncRead for ClientInput {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let remaining = buf.remaining();
+        let result = Pin::new(&mut self.stdin).poll_read(cx, buf);
+        if let Poll::Ready(read) = &result
+            && (read.is_err() || (remaining > 0 && buf.remaining() == remaining))
+        {
+            self.disconnected.cancel();
+        }
+        result
+    }
+}
+
 pub async fn serve() -> anyhow::Result<()> {
-    Terma::default().serve(stdio()).await?.waiting().await?;
+    let server = Terma::default();
+    let (stdin, stdout) = stdio();
+    let input = ClientInput {
+        stdin,
+        disconnected: server.events.disconnected.clone(),
+    };
+    server.serve((input, stdout)).await?.waiting().await?;
     Ok(())
 }
 

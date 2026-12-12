@@ -24,6 +24,7 @@ await using terminal = await Terma.make({
   artifacts: {
     directory: ".terma-artifacts",
     onFailure: true,
+    semantic: "redacted",
     includeTranscript: false,
     includeRecording: true,
   },
@@ -372,6 +373,27 @@ Environment variable values are redacted in metadata.
 `transcript.ansi` and `recording.terma` are opt-in because terminal streams and typed input may contain secrets.
 Treat all screen, log, and recording artifacts as sensitive, even when metadata is redacted.
 
+### Choose Semantic Failure Evidence
+
+Set `artifacts.semantic` on `Terma.make()` for automatic state and count matcher failures on sessions and locators:
+
+| Mode | Evidence |
+| --- | --- |
+| `"redacted"` | One `semantic.json` in a fresh `semantic-state-*` or `semantic-count-*` directory per failure. |
+| `"off"` | No automatic semantic evidence. |
+| `"full"` (default when artifacts are enabled) | The existing screen, logs, metadata and opted-in streams. |
+
+`onFailure: false` disables all automatic matcher evidence.
+Redacted mode saves the expected state or count, `negated`, and available `observed` facts from the assertion.
+For example, a count failure can produce `{"expected":3,"negated":false,"observed":{"kind":"count","count":2}}`.
+A failed `.not` uses the matching receipt. Older drivers can omit `observed` on positive failures.
+Redacted mode never writes a free-form error, selector, control ID, launch settings, or terminal content.
+It skips screen, log, transcript, and recording reads even when capture options request them.
+Use a separate artifact root for sensitive runs. Redaction does not remove earlier files.
+Explicit `writeArtifacts()`, `withArtifactsOnFailure()`, screen matchers, and recording settings remain independent.
+
+### Semantic Matchers
+
 The semantic matcher checks immediately through `assert`, without waiting for a future state:
 
 ```ts
@@ -393,7 +415,7 @@ The client exposes assertion state mismatches as `TermaError` with code `SEMANTI
 Malformed driver requests use `INVALID_REQUEST`; other operation errors use `REQUEST_FAILED`.
 Valid unsigned values outside operation limits, empty IDs, and incompatible element guards are operation errors.
 Unknown fields and negative or fractional unsigned values are malformed requests.
-Failed positive or negated state matches on `expect(session)` or a locator write configured Session failure artifacts named `semantic-state`.
+In full mode, failed state matches on `expect(session)` or a locator write artifacts named `semantic-state`.
 The `session.semantic` matcher form does not write session artifacts.
 When `.not` fails because the assertion succeeds, the matcher uses that successful receipt for its observed state or count.
 It does not read another snapshot or include the receipt's control ID.

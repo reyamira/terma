@@ -356,6 +356,46 @@ fn mcp_export_result_survives_reconnect_and_late_cancellation() {
 }
 
 #[test]
+fn mcp_stdin_eof_releases_a_live_stream_without_waiting_for_the_response_drain() {
+    use serde_json::json;
+
+    let session = NamedSession::new("mcp-eof", "mcp-eof-test");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let _control = start_event_session(&session, deadline);
+    let mut server = BoundedChild(
+        session
+            .command()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = server.0.stdin.take().unwrap();
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "events/stream",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            },
+            "name": "terma.session", "arguments": {"name": session.name}
+        }
+    });
+    writeln!(input, "{request}").unwrap();
+    let active = next_json_line(server.0.stdout.as_mut().unwrap(), deadline);
+    assert_eq!(active["method"], "notifications/events/active", "{active}");
+    drop(input);
+    assert!(
+        server
+            .wait_until(Instant::now() + Duration::from_secs(2))
+            .unwrap()
+            .expect("idle stream kept the disconnected MCP server alive")
+            .success()
+    );
+}
+
+#[test]
 fn mcp_push_delivers_private_pty_activity_while_tools_run_and_closes_cleanly() {
     use serde_json::json;
 

@@ -178,6 +178,7 @@ Public notifications contain only fixed change names, never node IDs, labels, or
 The provider combines repeated changes within one event-loop turn and waits for socket drain under backpressure.
 It removes render hooks when watching stops, the socket disconnects, or the provider closes.
 A reconnect needs a new watch and starts a new baseline.
+Closing the provider stops queued work. It cannot cancel an application callback that already started.
 Renderer destruction closes the provider automatically.
 Call `terma.close()` to stop the integration earlier.
 

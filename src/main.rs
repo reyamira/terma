@@ -189,7 +189,7 @@ JSON role/name selectors and scopes support index, last, has and hasNot. ID scop
 Role/name and descendant filters run before position selection. State and element checks run after it.
 Unpositioned controls and intermediate scopes must match once. Missing scopes or out-of-range positions have no matches.
 
-States: present, absent, enabled, disabled, focused, unfocused. Present includes disabled controls.
+States: available, absent, enabled, disabled, focused, unfocused. Available includes disabled controls.
 Enabled, disabled, focused and unfocused require the control to be present.
 Absent requires a real provider snapshot. No host or provider is not proof of absence.
 Pass --element from the snapshot to reject a replacement control. Do not combine it with absent.
@@ -216,11 +216,11 @@ Use an exact control ID, --role ROLE, --label NAME, or --selector JSON.
 Role and label match exactly and are case-sensitive. Combine them to require both.
 Use --within ID with --role or --label to search strict descendants of one exact ancestor.
 Use --selector JSON for up to eight scopes, ordered outermost first.
-Unindexed intermediate scopes must match once. A missing scope produces no matches.
-Add --index N with --role or --label for a zero-based match in provider snapshot array order.
-JSON selectors and role/name scopes can include index. ID scopes cannot.
-Matching and strict-descendant filtering happen before indexing. Out-of-range indexes produce no matches.
-Exact IDs and indexed targets produce zero or one item.
+Each unpositioned intermediate scope must match once. Missing scopes produce no matches.
+Use --has JSON or --has-not JSON to require or exclude matching strict descendants.
+Then choose --first, --last or --index N in provider snapshot array order. --first means --index 0.
+JSON role/name selectors and scopes support index, last, has and hasNot. ID scopes cannot have modifiers.
+Exact IDs and positioned targets produce zero or one item. Out-of-range positions produce no matches.
 Success prints JSON with pane, count and items containing control, element, disabled and focused.
 Use --count-only to omit items. The default deadline is 1000 milliseconds; valid deadlines are 1 through 30000.
 
@@ -231,9 +231,11 @@ Examples:
 
 const SEMANTIC_COUNT_HELP: &str = "\
 Count every current match, including disabled controls, without filtering by state.
-Use the same ID, role, label, scope and index queries as query-semantic.
-Unindexed final targets can match many controls. Unindexed intermediate scopes must match once.
-Missing scopes and out-of-range indexes produce no matches. A missing provider cannot prove zero.
+Use the same ID, role, label and scope queries as query-semantic.
+With --role or --label, apply --has JSON or --has-not JSON before choosing --first, --last or --index N.
+JSON role/name selectors and scopes support index, last, has and hasNot. ID scopes cannot have modifiers.
+Unpositioned final targets can match many controls. Unpositioned intermediate scopes must match once.
+Missing scopes and out-of-range positions produce no matches. A missing provider cannot prove zero.
 Counts must be integers from 0 through 4294967295. Element guards are not supported.
 Success prints JSON with pane and count, without items.
 
@@ -1897,9 +1899,6 @@ fn show_semantic(args: &ShowArgs) -> Result<()> {
         .as_deref()
         .context("semantic output requires a named session or workspace")?;
     let timeout = Duration::from_millis(source.deadline_ms.unwrap_or(1000));
-    if timeout.is_zero() {
-        bail!("--deadline-ms must be greater than zero for semantic output");
-    }
     let snapshot =
         session::semantic_snapshot_in(name, source.window.clone(), source.pane, timeout)?;
     println!("{}", serde_json::to_string_pretty(&snapshot)?);

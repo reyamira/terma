@@ -55,6 +55,8 @@ It emits `ready` first and exits on `closed`. Ctrl+C unsubscribes without stoppi
 MCP `subscribe_events {name, window?, pane?, semantic?, changes?, control?}` returns `{subscription: string, event: Event}` with `ready`.
 `next_event {subscription, timeoutMs?}` returns `{event: Event | null}`; its timeout defaults to 5000 milliseconds, with a 30000 maximum.
 `null` means timeout, not stream closure. `unsubscribe_events {subscription}` ends the subscription.
+Cancelling a pending `next_event` releases the read. It does not unsubscribe.
+Closing MCP stdin releases native streams, event reads and semantic waits without waiting for the response drain.
 IDs belong to one MCP process, with one outstanding read per subscription.
 These legacy tools pull queued daemon events and remain available to clients without native MCP Events support.
 
@@ -153,16 +155,16 @@ Failure diagnostics use the existing snapshot to report expected and observed st
 Applicable role/name, `has`, `hasNot`, and position stages report candidate counts; ambiguity reports match count and narrowing guidance.
 Wait errors use the last observation without extra reads or polling.
 New diagnostics omit label, role, and ID values, selector inputs, provider text, and raw snapshots.
-Wire shapes, error codes, methods, and protocol versions remain unchanged.
+Driver v1 `SEMANTIC_MISMATCH` errors can include `observed` with a count, absence, or element and state flags.
 
 Vitest `toHaveSemanticState` checks a session, its semantic namespace, or a locator immediately. Omit the control ID for a locator.
 `.not` negates only genuine state mismatches, not invalid requests, stale elements, or missing providers.
-Failed positive or negated state matches on a session or locator write configured failure artifacts under `semantic-state`.
-Artifacts remain sensitive; transcript and recording inclusion is opt-in.
+`artifacts.semantic` selects `full` (existing capture), `redacted` (only structured assertion facts in a fresh directory), or `off`.
+This applies to session and locator matcher failures, not explicit captures, recording, or screen matchers.
 Async Vitest `toHaveCount(count, {deadlineMs?}?)` checks a locator immediately, without polling.
 Session and semantic namespace forms take `target` before `count`; `.not` negates only genuine count mismatches.
 Failed negation uses the successful assertion receipt for observed state or count, without another snapshot read or control ID disclosure.
-Session and locator forms preserve configured failure artifacts; all artifacts remain sensitive.
+Never save diagnostic messages or raw receipts in redacted evidence.
 See [the TypeScript guide](docs/typescript-client.md#semantic-actions-and-conditions) for typed usage and [the driver protocol](docs/driver-protocol.md#semantic-actions-and-conditions) for wire shapes.
 
 ### Recording
@@ -224,6 +226,7 @@ Explicit `provideTerma(renderer, {application, semantics: {profile: {role: "dial
 Visible metadata-tagged containers appear even when they are not interactive.
 Snapshot v1 adds optional `parent`, the nearest semantic ancestor's ID; roots omit it.
 After hello/ready, Terma enables `semantic.watch` only while semantic listeners exist and restores it after provider reconnect.
+OpenTUI removes observation hooks on closure and drops pending work. Already running application callbacks can still finish.
 The provider establishes its baseline and sends `baseline` when observation starts, not at application startup.
 It then sends changes only when semantic state changes and stops observation when the last listener leaves.
 

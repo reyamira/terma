@@ -54,7 +54,7 @@ value without imposing an application-specific schema. The official OpenTUI adap
 Roots omit `parent`. This additive field does not change snapshot format v1.
 
 `terma show NAME --format semantic` uses `--deadline-ms` as one absolute deadline across the named
-session request and application response; the default is 1000 ms. A timeout closes the provider
+session request and application response; the default is 1000 ms and the range is 1–30000 ms. A timeout closes the provider
 connection so a late reply cannot be mistaken for a later request. Providers should reconnect after
 an established connection closes. The official OpenTUI adapter does this automatically.
 
@@ -371,6 +371,7 @@ When the last interested listener leaves, Terma sends:
 ```
 
 Stop observation until enabled again. After reconnect and hello/ready, Terma enables watch again if listeners remain.
+The OpenTUI adapter removes watch hooks and discards queued work on closure. Application callbacks already running can finish.
 Each new observation establishes a fresh baseline. Snapshot requests remain independent of watch state.
 
 ### Control filters

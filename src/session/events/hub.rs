@@ -652,6 +652,58 @@ mod tests {
     }
 
     #[test]
+    fn removed_targets_close_scoped_streams_but_keep_broad_subscriptions() {
+        struct NoVisits;
+        impl Source for NoVisits {
+            fn visit(&mut self, _: impl FnMut(PaneId, &mut Session, Option<Window<'_>>)) {}
+        }
+        let (clients, readers): (Vec<_>, Vec<_>) = [Scope::Pane(3), Scope::Window(7), Scope::All]
+            .into_iter()
+            .map(|scope| semantic_listener(scope, Vec::new(), None))
+            .unzip();
+        let mut pane = semantic_pane();
+        pane.window = Some("renamed".into());
+        pane.layout = Some(Layout {
+            id: 7,
+            index: 0,
+            selected: true,
+            active: Some(3),
+            zoomed: None,
+            generation: 0,
+            tabs: TabPosition::Top,
+        });
+        pane.seen = false;
+        let mut hub = Hub {
+            panes: BTreeMap::from([(3, pane)]),
+            subscribers: clients,
+            last_probe: Some(Instant::now()),
+            ..Hub::default()
+        };
+        hub.publish(&mut NoVisits);
+        assert_eq!(hub.subscribers.len(), 1);
+        assert!(matches!(hub.subscribers[0].scope, Scope::All));
+        drop(hub);
+
+        for (index, reader) in readers.into_iter().enumerate() {
+            let events: Vec<Event> = serde_json::Deserializer::from_reader(reader)
+                .into_iter::<Event>()
+                .map(|event| event.unwrap())
+                .collect();
+            assert_eq!(events[0].kind, EventKind::Removed);
+            assert_eq!(events[0].pane, Some(3));
+            assert_eq!(events[0].window.as_deref(), Some("renamed"));
+            assert_eq!(events[0].seq, 1);
+            if index < 2 {
+                assert_eq!(events.len(), 2);
+                assert_eq!((events[1].seq, events[1].kind), (2, EventKind::Closed));
+                assert_eq!(events[1].pane, None);
+            } else {
+                assert_eq!(events.len(), 1);
+            }
+        }
+    }
+
+    #[test]
     fn filtered_subscriptions_start_at_ready_without_replaying_changes() {
         struct NoVisits;
         impl Source for NoVisits {
