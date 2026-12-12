@@ -10,8 +10,10 @@ The driver writes a `hello` message with protocol and Terma versions, then accep
 `launch`, `status`, `send`, `mouse`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `semanticAction`, `assertSemantic`, `waitSemantic`, `querySemantic`, `waitSemanticCount`, `assertSemanticCount`, `stop`, and `shutdown`.
 It serves clients such as `@terma/test`; flat CLI commands remain available for individual workflows.
 
-Each request has a numeric `id`, a `method`, optional `params`, and a `sessionId` for every method
-except `launch` and `shutdown`. Each line receives exactly one response or error with the same `id`.
+Each request has a numeric `id`, a `method`, and optional `params`. Every method except `shutdown` requires a top-level `sessionId`.
+For `launch`, choose an unused ID. Later calls use that ID only within the same driver process.
+Shared operations use the same terminal behavior as named sessions, but their wire formats can differ. For example, `send` takes `{type: "text", value: "hello"}` and returns `null`.
+Each request receives exactly one response or error with the same `id`.
 Responses can arrive out of order; correlate them by `id`, not request order:
 
 ```json

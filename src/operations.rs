@@ -1,5 +1,5 @@
-//! Named-session contracts. The generated request enum is the dispatch boundary;
-//! CLI-only presentation and connection state are not part of wire requests.
+//! Shared terminal operation definitions. Each transport owns session selection,
+//! delivery, and its wire representation of a successful result.
 
 use operation_contract::{ContractError, Exposure, Registry, Surface};
 use schemars::JsonSchema;
@@ -66,6 +66,39 @@ impl From<ContractError> for Failure {
     }
 }
 
+/// The embedded driver can reuse the operation and result while supplying its
+/// own target-free parameters. Some v1 methods return a different receipt.
+pub(crate) struct Spec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub read_only: bool,
+    pub output: fn() -> Value,
+}
+
+impl Spec {
+    pub const fn new<T: JsonSchema>(
+        name: &'static str,
+        description: &'static str,
+        read_only: bool,
+    ) -> Self {
+        Self {
+            name,
+            description,
+            read_only,
+            output: operation_contract::output_schema::<T>,
+        }
+    }
+
+    pub fn definition(&self, input: Value) -> Value {
+        json!({
+            "name": self.name,
+            "description": self.description.trim(),
+            "readOnly": self.read_only,
+            "inputSchema": input
+        })
+    }
+}
+
 // Clap needs static names before parsing, including for --help. Generate these
 // alongside the service so short CLI calls never compile the schema registry.
 macro_rules! named_sessions {
@@ -78,16 +111,26 @@ macro_rules! named_sessions {
             $($(pub const $method: &str = $command;)?)*
         }
 
+        #[allow(non_upper_case_globals)]
+        pub(crate) mod spec {
+            use super::*;
+            $(pub(crate) const $method: Spec = Spec::new::<$output>(
+                stringify!($method), $description, named_sessions!(@read $access)
+            );)*
+        }
+
         mod definitions {
             use super::*;
             $(
                 pub(super) fn $method(_: &str) -> Value {
-                    json!({
-                        "description": $description.trim(),
-                        "inputSchema": schemars::schema_for!($input),
-                        "readOnly": named_sessions!(@read $access)
-                        $(, "tool": $command $(, "action": $action)?)?
-                    })
+                    let definition = spec::$method.definition(schemars::schema_for!($input).to_value());
+                    $(let definition = {
+                        let mut definition = definition;
+                        definition["tool"] = $command.into();
+                        $(definition["action"] = $action.into();)?
+                        definition
+                    };)?
+                    definition
                 }
             )*
         }

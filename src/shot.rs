@@ -71,7 +71,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// A visible terminal frame together with its source ANSI/VT stream.
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
 pub struct Shot {
     pub frame: Frame,
     pub ansi: Vec<u8>,

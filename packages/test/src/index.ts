@@ -9,6 +9,9 @@ import { createInterface } from "node:readline"
 import type {
   NamedSessionArguments, NamedSessionRequest, NamedSessionTool,
 } from "./operations.generated.js"
+import type {
+  DriverMethod, DriverParams, DriverResult, SemanticObservation as DriverSemanticObservation,
+} from "./driver.generated.js"
 
 export type {
   JsonValue, NamedSessionArguments, NamedSessionOperations, NamedSessionPayload,
@@ -29,48 +32,11 @@ export function namedSessionRequest<const R extends NamedSessionRequestParameter
   return { name: request[0], arguments: request[1] } as NamedSessionRequest<R[0]>
 }
 
-export type Color = {
-  r: number
-  g: number
-  b: number
-}
-
-export type Attributes = {
-  bold: boolean
-  italic: boolean
-  faint: boolean
-  invisible: boolean
-  strikethrough: boolean
-  overline: boolean
-  underline: "single" | null
-}
-
-export type Cell = {
-  x: number
-  y: number
-  text: string
-  width: number
-  foreground: Color
-  background: Color
-  attributes: Attributes
-}
-
-export type Cursor = {
-  x: number
-  y: number
-  color: Color
-  blinking: boolean
-}
-
-export type Frame = {
-  version: 1
-  cols: number
-  rows: number
-  foreground: Color
-  background: Color
-  cursor: Cursor | null
-  cells: Cell[]
-}
+export type Frame = DriverResult<"capture">["shot"]["frame"]
+export type Color = Frame["foreground"]
+export type Cell = Frame["cells"][number]
+export type Attributes = Cell["attributes"]
+export type Cursor = NonNullable<Frame["cursor"]>
 
 export type ScreenSnapshot = {
   reason: CaptureReason
@@ -80,15 +46,11 @@ export type ScreenSnapshot = {
   svg?: string
 }
 
-export type CaptureReason = "idle" | "deadline" | "exited" | "outputclosed"
+export type CaptureReason = DriverResult<"capture">["reason"]
 
 export type CaptureResult = ScreenSnapshot
 
-export type ProcessExit = {
-  code: number
-  signal: string | null
-  success: boolean
-}
+export type ProcessExit = NonNullable<DriverResult<"status">["exit"]>
 
 export type SessionStatus = {
   state: "running" | "exited"
@@ -101,23 +63,6 @@ export type SessionStatus = {
   hasVisibleContent: boolean
   recording: boolean
   logsTruncated: boolean
-}
-
-type WireShot = { frame: Frame; text: string; ansi: number[]; svg?: string }
-
-type WireCaptureResult = { reason: CaptureReason; shot: WireShot }
-
-type WireSessionStatus = {
-  state: "running" | "exited"
-  exit: ProcessExit | null
-  cols: number
-  rows: number
-  cell_width: number
-  cell_height: number
-  idle_for_ms: number | null
-  has_visible_content: boolean
-  recording: boolean
-  logs_truncated: boolean
 }
 
 export type ControlLetter =
@@ -183,8 +128,8 @@ export type WaitOptions = {
 }
 
 const semanticStates = ["available", "absent", "enabled", "disabled", "focused", "unfocused"] as const
-export type SemanticState = typeof semanticStates[number]
-export type SemanticAction = "focus" | "activate"
+export type SemanticState = DriverParams<"assertSemantic">["state"]
+export type SemanticAction = DriverParams<"semanticAction">["action"]
 
 type SemanticIdentity = { role: string; name?: string } | { role?: never; name: string }
 
@@ -234,29 +179,12 @@ export type SemanticReadOptions = {
 }
 
 /** One snapshot member. Use element explicitly to guard against replacement or reordering. */
-export type SemanticItem = {
-  control: string
-  element: number
-  disabled: boolean
-  focused: boolean
-}
+export type SemanticItem = NonNullable<DriverResult<"querySemantic">["items"]>[number]
 
-type SemanticQueryResult = {
-  pane: number
-  count: number
-  items?: SemanticItem[]
-}
-
-export type SemanticCountMatch = {
-  pane: 0
-  count: number
-}
+export type SemanticCountMatch = DriverResult<"assertSemanticCount"> & { pane: 0 }
 
 /** Numeric and boolean observations from a failed immediate assertion. */
-export type SemanticObservation =
-  | { kind: "count"; count: number }
-  | { kind: "absent" }
-  | { kind: "present"; element: number; disabled: boolean; focused: boolean }
+export type SemanticObservation = DriverSemanticObservation
 
 export type SemanticWaitOptions = WaitOptions & {
   element?: number
@@ -264,15 +192,12 @@ export type SemanticWaitOptions = WaitOptions & {
 
 export type SemanticMatch<
   S extends SemanticState = SemanticState, T extends SemanticTarget = string,
-> = S extends "absent"
+> = Omit<DriverResult<"assertSemantic">, "state" | "pane" | "control" | "element"> & (S extends "absent"
   ? { state: S; pane: 0; element?: never } & (T extends string ? { control: string } : { control?: never })
-  : { state: S; pane: 0; control: string; element: number }
+  : { state: S; pane: 0; control: string; element: number })
 
-export type SemanticActionResult<A extends SemanticAction = SemanticAction> = {
-  action: A
-  control: string
-  element: number
-}
+export type SemanticActionResult<A extends SemanticAction = SemanticAction> =
+  Omit<DriverResult<"semanticAction">, "action"> & { action: A }
 
 export type IdleOptions = WaitOptions & {
   quietForMs?: number
@@ -288,9 +213,7 @@ export type CaptureOptions = {
 
 export type StableCaptureOptions = Omit<CaptureOptions, "allowIncomplete">
 
-export type WaitForExitResult =
-  | { reason: "exited"; exit: ProcessExit }
-  | { reason: "deadline" }
+export type WaitForExitResult = DriverResult<"waitForExit">
 
 export type ArtifactManifest = {
   directory: string
@@ -303,27 +226,8 @@ export type ArtifactManifest = {
   recording?: string
 }
 
-type ProtocolKey =
-  | "enter"
-  | "escape"
-  | "arrowUp"
-  | "arrowDown"
-  | "arrowLeft"
-  | "arrowRight"
-  | "tab"
-  | "shiftTab"
-  | "backspace"
-  | "delete"
-  | "home"
-  | "end"
-  | "pageUp"
-  | "pageDown"
-
-type InputAtom =
-  | { type: "text"; value: string }
-  | { type: "key"; value: ProtocolKey }
-  | { type: "control"; value: ControlLetter }
-  | { type: "bytes"; value: number[] }
+type InputAtom = DriverParams<"send">["input"][number]
+type ProtocolKey = Extract<InputAtom, { type: "key" }>["value"]
 
 type ProtocolHello = {
   type: "hello"
@@ -352,7 +256,20 @@ type Pending = {
   reject: (error: Error) => void
 }
 
-type DriverRequest = <T>(method: string, params?: unknown, sessionId?: string) => Promise<T>
+// Public selectors accept readonly arrays; serialization does not mutate inputs.
+type DriverInput<T> = T extends readonly unknown[]
+  ? { readonly [K in keyof T]: DriverInput<T[K]> }
+  : T extends object ? { [K in keyof T]: DriverInput<T[K]> } : T
+
+type DriverRequestParameters = {
+  [M in DriverMethod]: M extends "shutdown"
+    ? [method: M, params?: DriverParams<M>]
+    : [method: M, params: DriverInput<DriverParams<M>>, sessionId: string]
+}[DriverMethod]
+
+type DriverRequest = <const R extends DriverRequestParameters>(
+  ...request: R
+) => Promise<DriverResult<R[0]>>
 
 export class TermaError extends Error {
   readonly code: string
@@ -485,9 +402,11 @@ export class Terma implements AsyncDisposable {
     const temporaryRecording = options.record === true || options.record === "on-failure"
       ? join(tmpdir(), `terma-${process.pid}-${randomUUID()}.terma`)
       : undefined
-    const record = temporaryRecording ?? options.record
+    const record = typeof options.record === "string" && options.record !== "on-failure"
+      ? options.record
+      : temporaryRecording
     await this.request("launch", {
-      command: [...options.command],
+      command: options.command,
       cwd: options.cwd,
       record,
       recordPointer: options.recordPointer,
@@ -502,7 +421,7 @@ export class Terma implements AsyncDisposable {
       inheritEnv: options.inheritEnv,
     }, sessionId)
     return new Session(
-      (method, params, id) => this.request(method, params, id),
+      this.request,
       sessionId,
       this.artifacts,
       temporaryRecording,
@@ -521,7 +440,9 @@ export class Terma implements AsyncDisposable {
     await this.close()
   }
 
-  private async request<T>(method: string, params?: unknown, sessionId?: string): Promise<T> {
+  private readonly request = async <const R extends DriverRequestParameters>(
+    ...[method, params, sessionId]: R
+  ): Promise<DriverResult<R[0]>> => {
     await this.ready
     if (this.closed) throw new Error("terma driver is closed")
     const id = this.nextRequestId++
@@ -536,7 +457,7 @@ export class Terma implements AsyncDisposable {
       pending?.reject(error)
       this.abort(error)
     })
-    return result as Promise<T>
+    return result as Promise<DriverResult<R[0]>>
   }
 
   private failAll(error: Error): void {
@@ -598,7 +519,7 @@ export class Session implements AsyncDisposable {
   }
 
   status(): Promise<SessionStatus> {
-    return this.request<WireSessionStatus>("status", undefined, this.id).then((status) => ({
+    return this.request("status", undefined, this.id).then((status) => ({
       state: status.state,
       exit: status.exit,
       cols: status.cols,
@@ -616,8 +537,8 @@ export class Session implements AsyncDisposable {
     return this.request("waitForExit", { timeoutMs: options.timeoutMs }, this.id)
   }
 
-  resize(viewport: Viewport): Promise<void> {
-    return this.request("resize", {
+  async resize(viewport: Viewport): Promise<void> {
+    await this.request("resize", {
       cols: viewport.cols,
       rows: viewport.rows,
       cellWidth: viewport.cellWidth,
@@ -626,7 +547,7 @@ export class Session implements AsyncDisposable {
   }
 
   async recording(): Promise<Uint8Array> {
-    const result = await this.request<{ bytes: number[] }>("recording", undefined, this.id)
+    const result = await this.request("recording", undefined, this.id)
     return Uint8Array.from(result.bytes)
   }
 
@@ -729,18 +650,19 @@ export class Session implements AsyncDisposable {
 export class Screen {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
-  waitForText(text: string | RegExp, options: WaitOptions = {}): Promise<void> {
+  async waitForText(text: string | RegExp, options: WaitOptions = {}): Promise<void> {
     if (typeof text === "string") {
-      return this.request("waitForText", { text, timeoutMs: options.timeoutMs }, this.sessionId)
+      await this.request("waitForText", { text, timeoutMs: options.timeoutMs }, this.sessionId)
+      return
     }
-    return this.waitUntil((snapshot) => {
+    await this.waitUntil((snapshot) => {
       text.lastIndex = 0
       return text.test(snapshot.text)
-    }, options).then(() => undefined)
+    }, options)
   }
 
-  waitForIdle(options: IdleOptions = {}): Promise<void> {
-    return this.request("waitForIdle", {
+  async waitForIdle(options: IdleOptions = {}): Promise<void> {
+    await this.request("waitForIdle", {
       quietForMs: options.quietForMs,
       timeoutMs: options.timeoutMs,
     }, this.sessionId)
@@ -761,7 +683,7 @@ export class Screen {
   }
 
   async capture(options: CaptureOptions = {}): Promise<ScreenSnapshot> {
-    const wire = await this.request<WireCaptureResult>("capture", {
+    const wire = await this.request("capture", {
       settleMs: options.settleMs,
       deadlineMs: options.deadlineMs,
       includeAnsi: options.includeAnsi === true,
@@ -808,8 +730,8 @@ export class Keyboard {
     return this.send([{ type: "bytes", value: Array.from(value) }])
   }
 
-  private send(input: InputAtom[], paceMs = 0): Promise<void> {
-    return this.request("send", { input, paceMs }, this.sessionId)
+  private async send(input: InputAtom[], paceMs = 0): Promise<void> {
+    await this.request("send", { input, paceMs }, this.sessionId)
   }
 }
 
@@ -977,7 +899,7 @@ export class Semantic {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
   private query(target: SemanticTarget, countOnly: boolean, { deadlineMs }: SemanticReadOptions) {
-    return this.request<SemanticQueryResult>("querySemantic", {
+    return this.request("querySemantic", {
       ...semanticTarget(target, { deadlineMs }), countOnly,
     }, this.sessionId)
   }
@@ -998,9 +920,9 @@ export class Semantic {
   ): Promise<SemanticCountMatch> {
     semanticCount(count)
     semanticDeadline(deadlineMs, "deadlineMs")
-    return this.request("assertSemanticCount", {
+    return await this.request("assertSemanticCount", {
       ...semanticTarget(target, {}), count, deadlineMs,
-    }, this.sessionId)
+    }, this.sessionId) as SemanticCountMatch
   }
 
   /** Wait for an exact count through provider events. The default timeout is 5000 ms. */
@@ -1009,24 +931,30 @@ export class Semantic {
   ): Promise<SemanticCountMatch> {
     semanticCount(count)
     semanticDeadline(timeoutMs, "timeoutMs")
-    return this.request("waitSemanticCount", {
+    return await this.request("waitSemanticCount", {
       ...semanticTarget(target, {}), count, timeoutMs,
-    }, this.sessionId)
+    }, this.sessionId) as SemanticCountMatch
   }
 
   async focus(target: SemanticTarget, options: SemanticOptions = {}): Promise<SemanticActionResult<"focus">> {
-    return this.request("semanticAction", { ...semanticTarget(target, options), action: "focus" }, this.sessionId)
+    return await this.request("semanticAction", {
+      ...semanticTarget(target, options), action: "focus",
+    }, this.sessionId) as SemanticActionResult<"focus">
   }
 
   async activate(target: SemanticTarget, options: SemanticOptions = {}): Promise<SemanticActionResult<"activate">> {
-    return this.request("semanticAction", { ...semanticTarget(target, options), action: "activate" }, this.sessionId)
+    return await this.request("semanticAction", {
+      ...semanticTarget(target, options), action: "activate",
+    }, this.sessionId) as SemanticActionResult<"activate">
   }
 
   /** Check one fresh snapshot. Only an observed mismatch rejects with SEMANTIC_MISMATCH. */
   async assert<S extends SemanticState, T extends SemanticTarget = string>(
     target: T, state: S, options: SemanticOptions = {},
   ): Promise<SemanticMatch<S, T>> {
-    return this.request("assertSemantic", { ...semanticTarget(target, options), state }, this.sessionId)
+    return await this.request("assertSemantic", {
+      ...semanticTarget(target, options), state,
+    }, this.sessionId) as SemanticMatch<S, T>
   }
 
   /** Wait for provider changes without blocking input or actions on the same session. */
@@ -1034,7 +962,9 @@ export class Semantic {
     target: T, state: S, { element, timeoutMs }: SemanticWaitOptions = {},
   ): Promise<SemanticMatch<S, T>> {
     semanticDeadline(timeoutMs, "timeoutMs")
-    return this.request("waitSemantic", { ...semanticTarget(target, { element }), state, timeoutMs }, this.sessionId)
+    return await this.request("waitSemantic", {
+      ...semanticTarget(target, { element }), state, timeoutMs,
+    }, this.sessionId) as SemanticMatch<S, T>
   }
 }
 
@@ -1187,7 +1117,7 @@ export class Logs {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
   async text(): Promise<string> {
-    const result = await this.request<{ bytes: number[] }>("logs", { ansi: false }, this.sessionId)
+    const result = await this.request("logs", { ansi: false }, this.sessionId)
     return new TextDecoder().decode(Uint8Array.from(result.bytes))
   }
 }
@@ -1196,7 +1126,7 @@ export class Transcript {
   constructor(private readonly request: DriverRequest, private readonly sessionId: string) {}
 
   async ansi(): Promise<Uint8Array> {
-    const result = await this.request<{ bytes: number[] }>("logs", { ansi: true }, this.sessionId)
+    const result = await this.request("logs", { ansi: true }, this.sessionId)
     return Uint8Array.from(result.bytes)
   }
 }

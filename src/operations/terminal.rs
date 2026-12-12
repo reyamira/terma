@@ -14,8 +14,6 @@ use crate::{lifecycle::state, session};
 pub struct Wait {
     /// Name of a running session.
     pub(crate) name: String,
-    /// Visible text that must appear in the session screen.
-    text: String,
     /// Target one workspace pane instead of the active pane.
     #[arg(long)]
     #[serde(default)]
@@ -24,10 +22,20 @@ pub struct Wait {
     #[arg(long, conflicts_with = "pane")]
     #[serde(default)]
     window: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) params: WaitForTextParams,
+}
+
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WaitForTextParams {
+    /// Visible text that must appear in the session screen.
+    pub(crate) text: String,
     /// Maximum time to wait before returning an error.
     #[arg(long = "timeout", default_value_t = default_timeout_ms(), value_name = "MS")]
     #[serde(default = "default_timeout_ms")]
-    timeout_ms: u64,
+    pub(crate) timeout_ms: u64,
 }
 
 impl Wait {
@@ -36,8 +44,8 @@ impl Wait {
             &self.name,
             self.window,
             self.pane,
-            self.text,
-            Duration::from_millis(self.timeout_ms),
+            self.params.text,
+            Duration::from_millis(self.params.timeout_ms),
         )
     }
 }
@@ -51,6 +59,13 @@ pub struct Logs {
     #[arg(long)]
     #[serde(default)]
     window: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub params: LogsParams,
+}
+
+#[derive(Args, Debug, Default, Serialize, Deserialize, JsonSchema, TS)]
+pub struct LogsParams {
     /// Write exact retained ANSI/VT stream bytes instead of readable retained output.
     #[arg(long)]
     #[serde(default)]
@@ -59,7 +74,7 @@ pub struct Logs {
 
 impl Logs {
     pub fn bytes(self) -> Result<Vec<u8>> {
-        Self::read(&self.name, self.window, self.ansi)
+        Self::read(&self.name, self.window, self.params.ansi)
     }
 
     fn read(name: &str, window: Option<String>, ansi: bool) -> Result<Vec<u8>> {
@@ -70,8 +85,8 @@ impl Logs {
     }
 
     pub(crate) fn run(self) -> Result<LogOutput> {
-        let bytes = Self::read(&self.name, self.window, self.ansi)?;
-        if self.ansi {
+        let bytes = Self::read(&self.name, self.window, self.params.ansi)?;
+        if self.params.ansi {
             Ok(LogOutput::Ansi {
                 name: self.name,
                 ansi_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -105,6 +120,14 @@ pub(crate) enum LogOutput {
 pub struct Resize {
     /// Name of a running session.
     pub(crate) name: String,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) params: ResizeParams,
+}
+
+#[derive(Args, Debug, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResizeParams {
     /// New terminal width in cells.
     #[arg(long)]
     #[schemars(range(min = 1))]
@@ -116,22 +139,22 @@ pub struct Resize {
     /// New terminal cell width in pixels; defaults to current geometry.
     #[arg(long)]
     #[serde(default)]
-    cell_width: Option<u16>,
+    pub(crate) cell_width: Option<u16>,
     /// New terminal cell height in pixels; defaults to current geometry.
     #[arg(long)]
     #[serde(default)]
-    cell_height: Option<u16>,
+    pub(crate) cell_height: Option<u16>,
 }
 
 impl Resize {
     pub fn run(&self) -> Result<()> {
-        crate::shot::validate_geometry(self.rows, self.cols)?;
+        crate::shot::validate_geometry(self.params.rows, self.params.cols)?;
         session::resize(
             &self.name,
-            self.cols,
-            self.rows,
-            self.cell_width,
-            self.cell_height,
+            self.params.cols,
+            self.params.rows,
+            self.params.cell_width,
+            self.params.cell_height,
         )
     }
 }
@@ -208,9 +231,56 @@ impl SendRequest {
             self.name,
             self.window,
             self.pane,
-            encode_input(self.input)?,
+            encode_input(self.input.into_iter().map(Ok), false)?,
             self.pace_ms,
         ))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SendParams {
+    input: Vec<InputAtom>,
+    #[serde(default)]
+    pace_ms: u64,
+}
+
+impl SendParams {
+    pub(crate) fn into_input(self) -> Result<(Vec<Vec<u8>>, Duration)> {
+        let input = encode_input(
+            self.input.into_iter().map(Input::try_from),
+            self.pace_ms > 0,
+        )?;
+        Ok((input, Duration::from_millis(self.pace_ms)))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum InputAtom {
+    Text { value: String },
+    Key { value: Key },
+    Control { value: String },
+    Bytes { value: Vec<u8> },
+}
+
+impl TryFrom<InputAtom> for Input {
+    type Error = anyhow::Error;
+
+    fn try_from(atom: InputAtom) -> Result<Self> {
+        Ok(match atom {
+            InputAtom::Text { value } => Self::Text { text: value },
+            InputAtom::Key { value } => Self::Key { key: value },
+            InputAtom::Control { value } => {
+                if value.len() != 1 || !value.as_bytes()[0].is_ascii_alphabetic() {
+                    bail!("control input value must be one ASCII letter");
+                }
+                Self::Control {
+                    letter: char::from(value.as_bytes()[0]),
+                }
+            }
+            InputAtom::Bytes { value } => Self::Bytes { bytes: value },
+        })
     }
 }
 
@@ -329,20 +399,30 @@ enum Key {
     PageDown,
 }
 
-fn encode_input(input: Vec<Input>) -> Result<Vec<Vec<u8>>> {
-    input.into_iter().map(encode_atom).collect()
-}
-
-fn encode_atom(input: Input) -> Result<Vec<u8>> {
-    Ok(match input {
-        Input::Text { text } => text.into_bytes(),
-        Input::Key { key } => key_bytes(key).to_vec(),
-        Input::Control { letter } if letter.is_ascii_alphabetic() => {
-            vec![(letter.to_ascii_uppercase() as u8) - b'@']
+fn encode_input(
+    input: impl IntoIterator<Item = Result<Input>>,
+    paced: bool,
+) -> Result<Vec<Vec<u8>>> {
+    let input = input.into_iter();
+    let mut output = Vec::with_capacity(input.size_hint().0);
+    for atom in input {
+        match atom? {
+            Input::Text { text } if paced => {
+                output.extend(text.chars().map(|letter| {
+                    let mut bytes = [0; 4];
+                    letter.encode_utf8(&mut bytes).as_bytes().to_vec()
+                }));
+            }
+            Input::Text { text } => output.push(text.into_bytes()),
+            Input::Key { key } => output.push(key_bytes(key).to_vec()),
+            Input::Control { letter } if letter.is_ascii_alphabetic() => {
+                output.push(vec![(letter.to_ascii_uppercase() as u8) - b'@']);
+            }
+            Input::Control { .. } => bail!("control input must be one ASCII letter"),
+            Input::Bytes { bytes } => output.push(bytes),
         }
-        Input::Control { .. } => bail!("control input must be one ASCII letter"),
-        Input::Bytes { bytes } => bytes,
-    })
+    }
+    Ok(output)
 }
 
 fn key_bytes(key: Key) -> &'static [u8] {
@@ -374,18 +454,71 @@ mod tests {
 
     #[test]
     fn encodes_typed_input_without_shell_escaping() {
-        let input = encode_input(vec![
-            Input::Text {
-                text: ":edit src/App.tsx".to_owned(),
-            },
-            Input::Key { key: Key::Enter },
-            Input::Control { letter: 'c' },
-        ])
+        let input = encode_input(
+            [
+                Input::Text {
+                    text: ":edit src/App.tsx".to_owned(),
+                },
+                Input::Key { key: Key::Enter },
+                Input::Control { letter: 'c' },
+            ]
+            .into_iter()
+            .map(Ok),
+            false,
+        )
         .unwrap();
 
         assert_eq!(
             input,
             [b":edit src/App.tsx".to_vec(), b"\r".to_vec(), vec![3]]
         );
+    }
+
+    #[test]
+    fn driver_pacing_splits_unicode_text_but_not_keys_or_bytes() {
+        let params = SendParams {
+            input: vec![
+                InputAtom::Text {
+                    value: "aé\u{10400}".to_owned(),
+                },
+                InputAtom::Key {
+                    value: Key::ArrowUp,
+                },
+                InputAtom::Bytes {
+                    value: vec![0, 255],
+                },
+            ],
+            pace_ms: 10,
+        };
+        let (input, pace) = params.into_input().unwrap();
+
+        assert_eq!(
+            input,
+            [
+                b"a".to_vec(),
+                "é".as_bytes().to_vec(),
+                "\u{10400}".as_bytes().to_vec(),
+                b"\x1b[A".to_vec(),
+                vec![0, 255],
+            ]
+        );
+        assert_eq!(pace, Duration::from_millis(10));
+    }
+
+    #[test]
+    fn driver_control_input_requires_one_ascii_letter() {
+        let control = |value: &str| SendParams {
+            input: vec![InputAtom::Control {
+                value: value.to_owned(),
+            }],
+            pace_ms: 0,
+        };
+        assert_eq!(control("C").into_input().unwrap().0, [vec![3]]);
+        for value in ["", "meta", "1", "é", "@", "\n"] {
+            assert_eq!(
+                control(value).into_input().unwrap_err().to_string(),
+                "control input value must be one ASCII letter"
+            );
+        }
     }
 }

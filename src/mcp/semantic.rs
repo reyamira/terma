@@ -27,7 +27,7 @@ impl Terma {
         &self,
         request: QuerySemanticRequest,
     ) -> Result<session::conditions::SemanticCollection, String> {
-        if !(1..=30_000).contains(&request.target.deadline_ms) {
+        if !(1..=30_000).contains(&request.params.deadline_ms) {
             return Err("deadlineMs must be between 1 and 30000".into());
         }
         blocking(move || request.run().map_err(format_error)).await
@@ -58,7 +58,7 @@ impl Terma {
         request: WaitSemanticCountRequest,
         context: Context,
     ) -> Result<session::conditions::SemanticCountMatch, String> {
-        if !(1..=30_000).contains(&request.timeout_ms) {
+        if !(1..=30_000).contains(&request.params.timeout_ms) {
             return Err("timeoutMs must be between 1 and 30000".into());
         }
         let request = request.prepare().map_err(format_error)?;
@@ -73,7 +73,7 @@ impl Terma {
         &self,
         request: AssertSemanticCountRequest,
     ) -> Result<session::conditions::SemanticCountMatch, String> {
-        if !(1..=30_000).contains(&request.deadline_ms) {
+        if !(1..=30_000).contains(&request.params.deadline_ms) {
             return Err("deadlineMs must be between 1 and 30000".into());
         }
         blocking(move || request.run().map_err(format_error)).await
@@ -277,18 +277,17 @@ mod tests {
             assert_eq!(request["selector"], selector);
             assert!(!request.as_object().unwrap().contains_key("control"));
         }
-        for (control, actual) in [
-            (action.control, action.selector),
-            (read.control, read.selector),
-            (wait.condition.control, wait.condition.selector),
-            (assertion.condition.control, assertion.condition.selector),
-            (wait_count.condition.control, wait_count.condition.selector),
-            (
-                assert_count.condition.control,
-                assert_count.condition.selector,
-            ),
+        for parts in [
+            action.params.query,
+            read.params.query,
+            wait.params.query,
+            assertion.params.query,
+            wait_count.params.query,
+            assert_count.params.query,
         ] {
-            let query = session::conditions::SemanticQuery::from_parts(control, actual).unwrap();
+            let query =
+                session::conditions::SemanticQuery::from_parts(parts.control, parts.selector)
+                    .unwrap();
             let session::conditions::SemanticQuery::Selector(actual) = query else {
                 panic!("expected semantic selector");
             };
@@ -346,19 +345,22 @@ mod tests {
                 .unwrap()
                 .extend(target.as_object().unwrap().clone());
             let request: QuerySemanticRequest = serde_json::from_value(value).unwrap();
-            assert!(!request.count_only);
-            assert_eq!(request.target.deadline_ms, 1000);
-            session::conditions::SemanticQuery::from_parts(request.control, request.selector)
-                .unwrap();
+            assert!(!request.params.count_only);
+            assert_eq!(request.params.deadline_ms, 1000);
+            session::conditions::SemanticQuery::from_parts(
+                request.params.query.control,
+                request.params.query.selector,
+            )
+            .unwrap();
         }
         let request: QuerySemanticRequest = serde_json::from_value(serde_json::json!({
             "name": "app", "control": "submit", "countOnly": true,
             "window": "editor", "deadlineMs": 1
         }))
         .unwrap();
-        assert!(request.count_only);
-        assert_eq!(request.target.window.as_deref(), Some("editor"));
-        assert_eq!(request.target.deadline_ms, 1);
+        assert!(request.params.count_only);
+        assert_eq!(request.window.as_deref(), Some("editor"));
+        assert_eq!(request.params.deadline_ms, 1);
         for (field, value) in [
             ("control", serde_json::Value::Null),
             ("selector", serde_json::Value::Null),
@@ -404,23 +406,20 @@ mod tests {
                     "name": "app", "selector": {"role": "row", "index": 2}, "count": count,
                     "window": "editor"
                 });
-                let condition = if waiting {
+                let (query, actual_count, window) = if waiting {
                     let request: WaitSemanticCountRequest = serde_json::from_value(value).unwrap();
-                    assert_eq!(request.timeout_ms, 5000);
-                    request.condition
+                    assert_eq!(request.params.timeout_ms, 5000);
+                    (request.params.query, request.params.count, request.window)
                 } else {
                     let request: AssertSemanticCountRequest =
                         serde_json::from_value(value).unwrap();
-                    assert_eq!(request.deadline_ms, 1000);
-                    request.condition
+                    assert_eq!(request.params.deadline_ms, 1000);
+                    (request.params.query, request.params.count, request.window)
                 };
-                assert_eq!(u64::from(condition.count), count);
-                assert_eq!(condition.window.as_deref(), Some("editor"));
-                session::conditions::SemanticQuery::from_parts(
-                    condition.control,
-                    condition.selector,
-                )
-                .unwrap();
+                assert_eq!(u64::from(actual_count), count);
+                assert_eq!(window.as_deref(), Some("editor"));
+                session::conditions::SemanticQuery::from_parts(query.control, query.selector)
+                    .unwrap();
             }
             let wrong_limit = if waiting { "deadlineMs" } else { "timeoutMs" };
             for (field, value) in [
@@ -497,22 +496,27 @@ mod tests {
             }
         }))
         .unwrap();
-        session::conditions::SemanticQuery::from_parts(action.control, action.selector).unwrap();
+        session::conditions::SemanticQuery::from_parts(
+            action.params.query.control,
+            action.params.query.selector,
+        )
+        .unwrap();
         for waiting in [false, true] {
             let value = serde_json::json!({
                 "name": "app", "state": "enabled", "selector": {"name": "Save Changes"}
             });
-            let condition = if waiting {
+            let query = if waiting {
                 serde_json::from_value::<WaitSemanticRequest>(value)
                     .unwrap()
-                    .condition
+                    .params
+                    .query
             } else {
                 serde_json::from_value::<AssertSemanticRequest>(value)
                     .unwrap()
-                    .condition
+                    .params
+                    .query
             };
-            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)
-                .unwrap();
+            session::conditions::SemanticQuery::from_parts(query.control, query.selector).unwrap();
         }
 
         for field in ["control", "selector"] {

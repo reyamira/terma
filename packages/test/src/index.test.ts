@@ -9,6 +9,10 @@ import {
   type JsonValue, type NamedSessionPayload, type NamedSessionRequest,
 } from "./index"
 import { termaMatchers } from "./vitest"
+import type { DriverResult } from "./driver.generated"
+import type { Session } from "./index"
+
+type DriverRequest = ConstructorParameters<typeof Semantic>[0]
 
 const binaryPath = process.env.TERMA_TEST_BINARY ?? resolve(import.meta.dir, "../../../target/debug/terma")
 let terminal: Terma
@@ -89,6 +93,63 @@ describe("named MCP tool bindings", () => {
   })
 })
 
+describe("embedded driver bindings", () => {
+  test("keeps methods, parameters, session IDs, and results correlated", () => {
+    // Type-check the transport boundary without sending invalid protocol messages.
+    const contracts = async (request: DriverRequest, semantic: Semantic, session: Session) => {
+      const status = await request("status", undefined, "session-1")
+      const width: number = status.cell_width
+      const capture = await request("capture", { includeSvg: true }, "session-1")
+      const version: 1 = capture.shot.frame.version
+      const receipt: null = await request("resize", { cols: 80, rows: 24 }, "session-1")
+      const shutdown: null = await request("shutdown")
+      const match = await semantic.assert("submit", "focused")
+      const state: "focused" = match.state
+      const pane: 0 = match.pane
+      const element: number = match.element
+      const action: "focus" = (await semantic.focus("submit")).action
+      const absent = await semantic.assert({ role: "button" }, "absent")
+      const noElement: undefined = absent.element
+      const noControl: undefined = absent.control
+
+      // @ts-expect-error Every session operation requires its envelope session ID.
+      request("status", undefined)
+      // @ts-expect-error A parameter field cannot replace the envelope session ID.
+      request("resize", { cols: 80, rows: 24, sessionId: "session-1" })
+      // @ts-expect-error Shutdown has no session target.
+      request("shutdown", undefined, "session-1")
+      // @ts-expect-error Unit methods do not accept parameter objects.
+      request("status", {}, "session-1")
+      // @ts-expect-error Driver methods do not use named MCP tool identifiers.
+      request("get_screen", { name: "session-1" }, "session-1")
+      // @ts-expect-error Resize requires dimensions, not waitForText parameters.
+      request("resize", { text: "ready" }, "session-1")
+      // @ts-expect-error Driver text input uses value, not the named MCP text field.
+      request("send", { input: [{ type: "text", text: "hello" }] }, "session-1")
+      // @ts-expect-error JSON Lines driver integers use numbers, not bigint.
+      request("send", { input: [], paceMs: 1n }, "session-1")
+      // @ts-expect-error An exact control and selector cannot identify the same query.
+      request("querySemantic", { control: "submit", selector: { role: "button" } }, "session-1")
+      const ambiguousMethod: "resize" | "waitForText" = status.recording ? "resize" : "waitForText"
+      // @ts-expect-error Parameters must match every possible method, not only one union member.
+      request(ambiguousMethod, { text: "ready" }, "session-1")
+      // @ts-expect-error Status results do not have capture payloads.
+      const wrongResult: DriverResult<"capture"> = await request("status", undefined, "session-1")
+      // @ts-expect-error Status uses snake_case fields on the wire.
+      const camelCase: number = status.cellWidth
+      // @ts-expect-error A focused result cannot claim another semantic state.
+      const wrongState: "absent" = match.state
+      // @ts-expect-error A focus receipt cannot claim activation.
+      const wrongAction: "activate" = (await semantic.focus("submit")).action
+      // @ts-expect-error Public void methods do not expose wire null receipts.
+      const wireNull: null = await session.resize({ cols: 80, rows: 24 })
+      void [width, version, receipt, shutdown, state, pane, element, action, noElement, noControl]
+      void [wrongResult, camelCase, wrongState, wrongAction, wireNull]
+    }
+    void contracts
+  })
+})
+
 describe("isolated terminal sessions", () => {
   test("types only implemented key descriptions", () => {
     type ImplementedKey = Parameters<import("./index").Keyboard["press"]>[0]
@@ -114,11 +175,11 @@ describe("isolated terminal sessions", () => {
       viewport: { cols: 20, rows: 4 },
     })
 
-    await session.screen.waitForText("ready", { timeoutMs: 2_000 })
-    await session.keyboard.type("hello")
-    await session.keyboard.press("Enter")
-    await session.screen.waitForText("got:hello", { timeoutMs: 2_000 })
-    await session.resize({ cols: 30, rows: 5 })
+    expect(await session.screen.waitForText("ready", { timeoutMs: 2_000 })).toBeUndefined()
+    expect(await session.keyboard.type("hello")).toBeUndefined()
+    expect(await session.keyboard.press("Enter")).toBeUndefined()
+    expect(await session.screen.waitForText("got:hello", { timeoutMs: 2_000 })).toBeUndefined()
+    expect(await session.resize({ cols: 30, rows: 5 })).toBeUndefined()
 
     const capture = await session.screen.capture({ settleMs: 10, deadlineMs: 2_000 })
     expect(capture.frame.cols).toBe(30)
@@ -488,12 +549,12 @@ describe("semantic controls", () => {
     for (const state of ["available", "absent", "enabled", "disabled", "focused", "unfocused"] as const) {
       for (const target of ["private-control", selector]) {
         const methods: string[] = []
-        const semantic = new Semantic(async <T>(method: string) => {
+        const semantic = new Semantic(async <const R extends Parameters<DriverRequest>>(...[method]: R) => {
           methods.push(method)
           return {
             state, pane: 0, control: "private-control",
             ...(state === "absent" ? {} : { element: 73 }),
-          } as T
+          } as DriverResult<R[0]>
         }, "private-session")
         const result = await termaMatchers.toHaveSemanticState.call({ isNot: true }, semantic, target, state)
         expect(result.pass).toBe(true)
@@ -509,9 +570,9 @@ describe("semantic controls", () => {
     for (const count of [0, 2]) {
       for (const target of ["private-control", selector]) {
         const methods: string[] = []
-        const semantic = new Semantic(async <T>(method: string) => {
+        const semantic = new Semantic(async <const R extends Parameters<DriverRequest>>(...[method]: R) => {
           methods.push(method)
-          return { pane: 0, count } as T
+          return { pane: 0, count } as DriverResult<R[0]>
         }, "private-session")
         const result = await termaMatchers.toHaveCount.call({ isNot: true }, semantic, target, count)
         expect(result.pass).toBe(true)

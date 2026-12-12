@@ -13,7 +13,7 @@ Connection handles, stream delivery, cancellation, and background task managemen
 | CLI commands and help | [src/main.rs](src/main.rs); process-level coverage in [tests/cli.rs](tests/cli.rs). |
 | Shared named-session operations | Declare the name, request, successful result, read-only policy, and optional CLI name in [src/operations.rs](src/operations.rs). [Lifecycle](src/lifecycle.rs), [terminal](src/operations/terminal.rs), [workspace](src/operations/workspace.rs), [semantic](src/operations/semantic.rs), [events](src/operations/events.rs), and [recording](src/operations/recording.rs) own the types and behavior. |
 | MCP for named sessions and workspaces | [src/mcp.rs](src/mcp.rs) builds discovery and validates calls from that contract. [Dispatch](src/mcp/dispatch.rs) matches the generated requests. [Events](src/mcp/events.rs) and [tasks](src/mcp/tasks.rs) retain connection state. See [tests/cli.rs](tests/cli.rs) for process tests. |
-| TypeScript for named sessions | Run `cargo run --example operation_bindings` after contract changes. Commit [the generated bindings](packages/test/src/operations.generated.ts) with the change. CI runs the generator with `--check`. |
+| TypeScript bindings | Run `cargo run --example operation_bindings` after contract changes. Commit the generated [named-session](packages/test/src/operations.generated.ts) and [driver](packages/test/src/driver.generated.ts) types. CI checks both with `--check`. |
 | TypeScript requests for isolated sessions | [packages/test/src/index.ts](packages/test/src/index.ts) starts `terma driver`; [src/driver.rs](src/driver.rs) dispatches JSON Lines requests to embedded sessions. Tests live [beside the client](packages/test/src/index.test.ts) and inside the driver. [vitest.ts](packages/test/src/vitest.ts) adds the Vitest adapter. |
 | PTY lifecycle and named-session control | [src/session.rs](src/session.rs) owns embedded sessions and the named-session socket protocol; [src/workspace.rs](src/workspace.rs) owns windows, panes, layout, attachment, and composed recording. Both contain tests. |
 | Waiting, assertions, and events | [src/session/conditions.rs](src/session/conditions.rs), its [helpers](src/session/conditions), and [src/session/events.rs](src/session/events.rs); inline tests cover these contracts. |
@@ -26,7 +26,7 @@ Connection handles, stream delivery, cancellation, and background task managemen
 
 - Keep Ghostty terminal ownership on one thread. Its terminal objects are not `Send` or `Sync`.
 - Keep MCP and driver adapters separate: MCP controls named sessions; the driver manages isolated embedded sessions.
-- Share named-session behavior through operation modules. Keep transport handles, asynchronous cancellation, streaming, and task state in their adapters.
+- Reuse operation parameters and results in the [driver contract](src/driver/contract.rs). Declare driver-specific receipts where protocol v1 differs. Keep cancellation, streaming, and task state in the adapters.
 - Keep named-session protocol changes additive. Follow the compatibility and capability rules in [AGENTS.md](AGENTS.md).
 - Treat application semantics as optional provider data, not inferred screen text. See the [semantic protocol](docs/semantic-protocol.md).
 - Keep public commands, client types, protocol docs, and agent guidance aligned. Use [AGENTS.md](AGENTS.md) for the affected documentation list.

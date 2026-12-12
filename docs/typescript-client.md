@@ -65,6 +65,8 @@ expect(exit).toMatchObject({ reason: "exited", exit: { code: 0 } })
 ```
 
 The client runs `terma driver` as a child process. Set `TERMA_BINARY` or pass an absolute `binaryPath` to `Terma.make()` to select a specific build.
+The client uses generated driver types for its requests and results. `Terma.make()` still owns private sessions, not MCP connections.
+When an `await using` scope ends, the client closes the session or driver for that scope.
 
 ## Stable Snapshots By Default
 

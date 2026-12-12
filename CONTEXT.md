@@ -162,6 +162,8 @@ timeline, including while detached.
 
 A versioned JSON Lines stdin/stdout adapter over embedded sessions for external agent tooling and the TypeScript test client. A driver process can manage multiple isolated sessions without exposing terminal process details to its client. Its capture response includes the reason capture completed so test clients can distinguish settled screen state from deadline fallback, and can optionally include ANSI or rendered SVG failure evidence.
 
+Operation Contract supplies the TypeScript method, parameter, and result types for both clients. The driver uses its own `sessionId`, not a name, window, or pane. A driver session never appears in `terma list`.
+
 The driver `mouse` method takes one gesture as its parameters. MCP places the same gesture in the
 `gesture` field alongside the target name and optional window or pane. Both support click, unpressed
 move, and drag. They limit total drag pacing to 30 seconds. The TypeScript client exposes these

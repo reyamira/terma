@@ -53,7 +53,7 @@ impl Terma {
             GetLogs(r) => local(move || r.run()).await,
             ResizeSession(r) => local(move || {
                 r.run()?;
-                Ok(format!("resized {} to {}x{}", r.name, r.cols, r.rows))
+                Ok(format!("resized {} to {}x{}", r.name, r.params.cols, r.params.rows))
             }).await,
             Mouse(r) => local(move || r.run()).await,
 

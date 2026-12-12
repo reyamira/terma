@@ -926,21 +926,6 @@ struct SemanticConditionArgs {
     window: Option<String>,
 }
 
-impl From<SemanticConditionArgs> for semantic::SemanticCondition {
-    fn from(args: SemanticConditionArgs) -> Self {
-        let (control, selector) = args.query.into_parts();
-        Self {
-            name: args.name,
-            state: args.state,
-            control,
-            selector,
-            element: args.element,
-            window: args.window,
-            pane: args.pane,
-        }
-    }
-}
-
 #[derive(Args)]
 struct WaitSemanticArgs {
     #[command(flatten)]
@@ -993,20 +978,6 @@ struct SemanticCountArgs {
     /// Target the active pane of this exact window.
     #[arg(long, conflicts_with = "pane")]
     window: Option<String>,
-}
-
-impl From<SemanticCountArgs> for semantic::SemanticCountCondition {
-    fn from(args: SemanticCountArgs) -> Self {
-        let (control, selector) = args.query.into_parts();
-        Self {
-            name: args.name,
-            count: args.count,
-            control,
-            selector,
-            window: args.window,
-            pane: args.pane,
-        }
-    }
 }
 
 #[derive(Args)]
@@ -1376,17 +1347,35 @@ fn main() -> Result<()> {
         Command::Attach(args) => attach_session(&args)?,
         Command::Wait(args) => args.run()?,
         Command::WaitSemantic(args) => {
+            let condition = args.condition;
+            let (control, selector) = condition.query.into_parts();
             let request = semantic::WaitSemanticRequest {
-                condition: args.condition.into(),
-                timeout_ms: args.timeout,
+                name: condition.name,
+                window: condition.window,
+                pane: condition.pane,
+                params: semantic::WaitSemanticParams {
+                    query: semantic::SemanticQueryParts { control, selector },
+                    state: condition.state,
+                    element: condition.element,
+                    timeout_ms: args.timeout,
+                },
             };
             let result = run_async(request.run())?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::AssertSemantic(args) => {
+            let condition = args.condition;
+            let (control, selector) = condition.query.into_parts();
             let result = semantic::AssertSemanticRequest {
-                condition: args.condition.into(),
-                deadline_ms: args.deadline_ms,
+                name: condition.name,
+                window: condition.window,
+                pane: condition.pane,
+                params: semantic::AssertSemanticParams {
+                    query: semantic::SemanticQueryParts { control, selector },
+                    state: condition.state,
+                    element: condition.element,
+                    deadline_ms: args.deadline_ms,
+                },
             }
             .run()?;
             println!("{}", serde_json::to_string(&result)?);
@@ -1394,31 +1383,46 @@ fn main() -> Result<()> {
         Command::QuerySemantic(args) => {
             let (control, selector) = args.query.into_parts();
             let result = semantic::QuerySemanticRequest {
-                target: SemanticTarget {
-                    name: args.name,
-                    window: args.window,
-                    pane: args.pane,
+                name: args.name,
+                window: args.window,
+                pane: args.pane,
+                params: semantic::QuerySemanticParams {
+                    query: semantic::SemanticQueryParts { control, selector },
+                    count_only: args.count_only,
                     deadline_ms: args.deadline_ms,
                 },
-                control,
-                selector,
-                count_only: args.count_only,
             }
             .run()?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::WaitCount(args) => {
+            let condition = args.condition;
+            let (control, selector) = condition.query.into_parts();
             let request = semantic::WaitSemanticCountRequest {
-                condition: args.condition.into(),
-                timeout_ms: args.timeout,
+                name: condition.name,
+                window: condition.window,
+                pane: condition.pane,
+                params: semantic::WaitSemanticCountParams {
+                    query: semantic::SemanticQueryParts { control, selector },
+                    count: condition.count,
+                    timeout_ms: args.timeout,
+                },
             };
             let result = run_async(request.run())?;
             println!("{}", serde_json::to_string(&result)?);
         }
         Command::AssertCount(args) => {
+            let condition = args.condition;
+            let (control, selector) = condition.query.into_parts();
             let result = semantic::AssertSemanticCountRequest {
-                condition: args.condition.into(),
-                deadline_ms: args.deadline_ms,
+                name: condition.name,
+                window: condition.window,
+                pane: condition.pane,
+                params: semantic::AssertSemanticCountParams {
+                    query: semantic::SemanticQueryParts { control, selector },
+                    count: condition.count,
+                    deadline_ms: args.deadline_ms,
+                },
             }
             .run()?;
             println!("{}", serde_json::to_string(&result)?);
@@ -1427,16 +1431,15 @@ fn main() -> Result<()> {
         Command::Act(args) => {
             let (control, selector) = args.query.into_parts();
             let result = semantic::SemanticActionRequest {
-                target: SemanticTarget {
-                    name: args.name,
-                    window: args.window,
-                    pane: args.pane,
+                name: args.name,
+                window: args.window,
+                pane: args.pane,
+                params: semantic::SemanticActionParams {
+                    query: semantic::SemanticQueryParts { control, selector },
+                    action: args.action,
+                    element: args.element,
                     deadline_ms: args.deadline_ms,
                 },
-                control,
-                selector,
-                action: args.action,
-                element: args.element,
             }
             .run()?;
             println!("{}", serde_json::to_string(&result)?);
@@ -2029,7 +2032,7 @@ fn prune(args: PruneArgs) -> Result<()> {
 }
 
 fn logs(args: terminal::Logs) -> Result<()> {
-    let ansi = args.ansi;
+    let ansi = args.params.ansi;
     let bytes = args.bytes()?;
     io::stdout()
         .write_all(&bytes)

@@ -201,7 +201,7 @@ pub struct Session {
 }
 
 /// Lifecycle state of a running or completed session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionState {
     Running,
@@ -209,7 +209,7 @@ pub enum SessionState {
 }
 
 /// Termination information observed for a completed terminal application.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct ProcessExit {
     pub code: u32,
     pub signal: Option<String>,
@@ -227,7 +227,7 @@ impl From<ExitStatus> for ProcessExit {
 }
 
 /// Reason a session capture returned its visible shot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CaptureReason {
     Idle,
@@ -244,7 +244,7 @@ pub struct CaptureResult {
 }
 
 /// Observable state of one embedded or named terminal session.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct SessionStatus {
     pub state: SessionState,
     pub exit: Option<ProcessExit>,
@@ -260,7 +260,7 @@ pub struct SessionStatus {
 }
 
 /// Non-secret launch settings retained for status display and named-session restart.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct SessionLaunch {
     pub command: Vec<String>,
     pub cwd: PathBuf,

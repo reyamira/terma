@@ -16,50 +16,19 @@ pub struct SemanticTarget {
     /// Stable pane ID. Omit both selectors for the current pane.
     pub pane: Option<u32>,
     /// Maximum time in milliseconds for the provider request and reply.
-    #[serde(default = "semantic_deadline_ms")]
+    #[serde(default = "default_semantic_deadline_ms")]
     #[schemars(range(min = 1, max = 30_000))]
     pub deadline_ms: u64,
 }
 
-fn semantic_deadline_ms() -> u64 {
+pub(crate) fn default_semantic_deadline_ms() -> u64 {
     1000
 }
 
+// Named operations retain their existing validation phase. The embedded driver
+// uses SemanticQuery directly, so malformed query envelopes remain parse errors.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = semantic_query_schema)]
-pub struct SemanticActionRequest {
-    #[serde(flatten)]
-    pub target: SemanticTarget,
-    pub action: session::SemanticAction,
-    /// Exact node ID from get_semantic_snapshot. Supply exactly one of control or selector.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_semantic_field"
-    )]
-    #[ts(optional)]
-    #[schemars(length(min = 1, max = 256))]
-    pub control: Option<String>,
-    /// Exact role/name query with within scopes, index or last, and same-snapshot has/hasNot descendant filters.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_semantic_field"
-    )]
-    #[ts(optional)]
-    pub selector: Option<session::conditions::SemanticSelector>,
-    /// Supply the snapshot's numeric element to reject a replacement with the same ID.
-    #[schemars(range(min = 0, max = 9_007_199_254_740_991_u64))]
-    pub element: Option<u64>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = semantic_query_schema)]
-pub struct QuerySemanticRequest {
-    #[serde(flatten)]
-    pub target: SemanticTarget,
+pub struct SemanticQueryParts {
     /// Exact control ID. Supply exactly one of control or selector.
     #[serde(
         default,
@@ -77,49 +46,77 @@ pub struct QuerySemanticRequest {
     )]
     #[ts(optional)]
     pub selector: Option<session::conditions::SemanticSelector>,
+}
+
+impl SemanticQueryParts {
+    fn resolve(self) -> Result<session::conditions::SemanticQuery> {
+        session::conditions::SemanticQuery::from_parts(self.control, self.selector)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
+pub struct QuerySemanticParams<Q = session::conditions::SemanticQuery> {
+    #[serde(flatten)]
+    #[schemars(with = "SemanticQueryParts")]
+    pub query: Q,
     /// Return pane and count without items.
     #[serde(default)]
     pub count_only: bool,
+    /// Maximum time in milliseconds for the provider request and reply.
+    #[serde(default = "default_semantic_deadline_ms")]
+    #[schemars(range(min = 1, max = 30_000))]
+    pub deadline_ms: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
-pub struct SemanticCondition {
-    /// Named running Terma session or workspace with application-provided semantics.
-    pub name: String,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
+pub struct SemanticActionParams<Q = session::conditions::SemanticQuery> {
+    pub action: session::SemanticAction,
+    #[serde(flatten)]
+    #[schemars(with = "SemanticQueryParts")]
+    pub query: Q,
+    /// Supply the snapshot's numeric element to reject a replacement with the same ID.
+    #[schemars(range(min = 0, max = 9_007_199_254_740_991_u64))]
+    pub element: Option<u64>,
+    /// Maximum time in milliseconds for the provider request and reply.
+    #[serde(default = "default_semantic_deadline_ms")]
+    #[schemars(range(min = 1, max = 30_000))]
+    pub deadline_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = semantic_query_schema)]
+pub struct AssertSemanticParams<Q = session::conditions::SemanticQuery> {
+    #[serde(flatten)]
+    #[schemars(with = "SemanticQueryParts")]
+    pub query: Q,
     /// Required control state. Available includes disabled controls; absent requires a real provider snapshot.
     pub state: session::conditions::SemanticState,
-    /// Exact control ID (1 to 256 UTF-8 bytes). Supply exactly one of control or selector.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_semantic_field"
-    )]
-    #[ts(optional)]
-    #[schemars(length(min = 1, max = 256))]
-    pub control: Option<String>,
-    /// Exact role/name query with within scopes, index or last, and same-snapshot has/hasNot descendant filters.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_semantic_field"
-    )]
-    #[ts(optional)]
-    pub selector: Option<session::conditions::SemanticSelector>,
     /// Snapshot element guard to reject replacements. Cannot be used with absent.
     #[schemars(range(min = 0, max = 9_007_199_254_740_991_u64))]
     pub element: Option<u64>,
-    /// Exact window name. Targets its active pane without selecting the window; cannot be combined with pane.
-    pub window: Option<String>,
-    /// Stable pane ID. Omit both selectors for the current pane.
-    pub pane: Option<u32>,
+    /// Maximum time in milliseconds for one fresh snapshot and its reply.
+    #[serde(default = "default_semantic_deadline_ms")]
+    #[schemars(range(min = 1, max = 30_000))]
+    pub deadline_ms: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(transform = semantic_query_schema)]
-pub struct WaitSemanticRequest {
+pub struct WaitSemanticParams<Q = session::conditions::SemanticQuery> {
     #[serde(flatten)]
-    pub condition: SemanticCondition,
+    #[schemars(with = "SemanticQueryParts")]
+    pub query: Q,
+    /// Required control state. Available includes disabled controls; absent requires a real provider snapshot.
+    pub state: session::conditions::SemanticState,
+    /// Snapshot element guard to reject replacements. Cannot be used with absent.
+    #[schemars(range(min = 0, max = 9_007_199_254_740_991_u64))]
+    pub element: Option<u64>,
     /// Maximum time in milliseconds for the complete wait, including provider requests.
     #[serde(default = "default_timeout_ms")]
     #[schemars(range(min = 1, max = 30_000))]
@@ -129,68 +126,61 @@ pub struct WaitSemanticRequest {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(transform = semantic_query_schema)]
-pub struct AssertSemanticRequest {
+pub struct AssertSemanticCountParams<Q = session::conditions::SemanticQuery> {
     #[serde(flatten)]
-    pub condition: SemanticCondition,
-    /// Maximum time in milliseconds for one fresh snapshot and its reply.
-    #[serde(default = "semantic_deadline_ms")]
-    #[schemars(range(min = 1, max = 30_000))]
-    pub deadline_ms: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
-pub struct SemanticCountCondition {
-    /// Named running Terma session or workspace with application-provided semantics.
-    pub name: String,
+    #[schemars(with = "SemanticQueryParts")]
+    pub query: Q,
     /// Exact number of current matches, including disabled controls.
     #[schemars(range(min = 0, max = 4_294_967_295_u64))]
     pub count: u32,
-    /// Exact control ID (1 to 256 UTF-8 bytes). Supply exactly one of control or selector.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_semantic_field"
-    )]
-    #[ts(optional)]
-    #[schemars(length(min = 1, max = 256))]
-    pub control: Option<String>,
-    /// Exact role/name query with within scopes, index or last, and same-snapshot has/hasNot descendant filters.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_semantic_field"
-    )]
-    #[ts(optional)]
-    pub selector: Option<session::conditions::SemanticSelector>,
-    /// Exact window name. Targets its active pane; cannot be combined with pane.
-    pub window: Option<String>,
-    /// Stable pane ID. Omit both selectors for the current pane.
-    pub pane: Option<u32>,
+    /// Maximum time in milliseconds for one fresh snapshot and its reply.
+    #[serde(default = "default_semantic_deadline_ms")]
+    #[schemars(range(min = 1, max = 30_000))]
+    pub deadline_ms: u64,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(transform = semantic_query_schema)]
-pub struct WaitSemanticCountRequest {
+pub struct WaitSemanticCountParams<Q = session::conditions::SemanticQuery> {
     #[serde(flatten)]
-    pub condition: SemanticCountCondition,
+    #[schemars(with = "SemanticQueryParts")]
+    pub query: Q,
+    /// Exact number of current matches, including disabled controls.
+    #[schemars(range(min = 0, max = 4_294_967_295_u64))]
+    pub count: u32,
     /// Maximum time in milliseconds for the complete wait, including provider requests.
     #[serde(default = "default_timeout_ms")]
     #[schemars(range(min = 1, max = 30_000))]
     pub timeout_ms: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = semantic_query_schema)]
-pub struct AssertSemanticCountRequest {
-    #[serde(flatten)]
-    pub condition: SemanticCountCondition,
-    /// Maximum time in milliseconds for one fresh snapshot and its reply.
-    #[serde(default = "semantic_deadline_ms")]
-    #[schemars(range(min = 1, max = 30_000))]
-    pub deadline_ms: u64,
+macro_rules! named_semantic_request {
+    ($request:ident, $params:ident) => {
+        #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
+        // The flattened params reject unknown keys after consuming the query.
+        // A second Serde check here would reject those same flattened keys.
+        #[serde(rename_all = "camelCase")]
+        #[schemars(deny_unknown_fields, transform = semantic_query_schema)]
+        pub struct $request {
+            /// Named running Terma session or workspace with application-provided semantics.
+            pub name: String,
+            /// Exact window name. Targets its active pane; cannot be combined with pane.
+            pub window: Option<String>,
+            /// Stable pane ID. Omit both selectors for the current pane.
+            pub pane: Option<u32>,
+            #[serde(flatten)]
+            pub params: $params<SemanticQueryParts>,
+        }
+    };
 }
+
+named_semantic_request!(QuerySemanticRequest, QuerySemanticParams);
+named_semantic_request!(SemanticActionRequest, SemanticActionParams);
+named_semantic_request!(AssertSemanticRequest, AssertSemanticParams);
+named_semantic_request!(WaitSemanticRequest, WaitSemanticParams);
+named_semantic_request!(AssertSemanticCountRequest, AssertSemanticCountParams);
+named_semantic_request!(WaitSemanticCountRequest, WaitSemanticCountParams);
 
 fn present_semantic_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
@@ -239,31 +229,31 @@ impl SemanticTarget {
 
 impl SemanticActionRequest {
     pub fn run(self) -> Result<session::SemanticActionResult> {
-        let target = self.target;
-        let query = session::conditions::SemanticQuery::from_parts(self.control, self.selector)?;
+        let params = self.params;
+        let query = params.query.resolve()?;
         session::conditions::action_query_in(
-            &target.name,
-            target.window,
-            target.pane,
-            self.action,
+            &self.name,
+            self.window,
+            self.pane,
+            params.action,
             &query,
-            self.element,
-            Duration::from_millis(target.deadline_ms),
+            params.element,
+            Duration::from_millis(params.deadline_ms),
         )
     }
 }
 
 impl QuerySemanticRequest {
     pub fn run(self) -> Result<session::conditions::SemanticCollection> {
-        let target = self.target;
-        let query = session::conditions::SemanticQuery::from_parts(self.control, self.selector)?;
+        let params = self.params;
+        let query = params.query.resolve()?;
         session::conditions::query_semantic_in(
-            &target.name,
-            target.window,
-            target.pane,
+            &self.name,
+            self.window,
+            self.pane,
             &query,
-            self.count_only,
-            Duration::from_millis(target.deadline_ms),
+            params.count_only,
+            Duration::from_millis(params.deadline_ms),
         )
     }
 }
@@ -280,17 +270,16 @@ pub(crate) struct SemanticWait {
 
 impl WaitSemanticRequest {
     pub(crate) fn prepare(self) -> Result<SemanticWait> {
-        let condition = self.condition;
-        let query =
-            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)?;
+        let params = self.params;
+        let query = params.query.resolve()?;
         Ok(SemanticWait {
-            name: condition.name,
-            window: condition.window,
-            pane: condition.pane,
-            state: condition.state,
+            name: self.name,
+            window: self.window,
+            pane: self.pane,
+            state: params.state,
             query,
-            element: condition.element,
-            timeout: Duration::from_millis(self.timeout_ms),
+            element: params.element,
+            timeout: Duration::from_millis(params.timeout_ms),
         })
     }
 
@@ -316,17 +305,16 @@ impl SemanticWait {
 
 impl AssertSemanticRequest {
     pub fn run(self) -> Result<session::conditions::QueryMatch> {
-        let condition = self.condition;
-        let query =
-            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)?;
+        let params = self.params;
+        let query = params.query.resolve()?;
         session::conditions::assert_query_in(
-            &condition.name,
-            condition.window,
-            condition.pane,
-            condition.state,
+            &self.name,
+            self.window,
+            self.pane,
+            params.state,
             &query,
-            condition.element,
-            Duration::from_millis(self.deadline_ms),
+            params.element,
+            Duration::from_millis(params.deadline_ms),
         )
     }
 }
@@ -342,16 +330,15 @@ pub(crate) struct SemanticCountWait {
 
 impl WaitSemanticCountRequest {
     pub(crate) fn prepare(self) -> Result<SemanticCountWait> {
-        let condition = self.condition;
-        let query =
-            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)?;
+        let params = self.params;
+        let query = params.query.resolve()?;
         Ok(SemanticCountWait {
-            name: condition.name,
-            window: condition.window,
-            pane: condition.pane,
+            name: self.name,
+            window: self.window,
+            pane: self.pane,
             query,
-            count: condition.count,
-            timeout: Duration::from_millis(self.timeout_ms),
+            count: params.count,
+            timeout: Duration::from_millis(params.timeout_ms),
         })
     }
 
@@ -376,16 +363,15 @@ impl SemanticCountWait {
 
 impl AssertSemanticCountRequest {
     pub fn run(self) -> Result<session::conditions::SemanticCountMatch> {
-        let condition = self.condition;
-        let query =
-            session::conditions::SemanticQuery::from_parts(condition.control, condition.selector)?;
+        let params = self.params;
+        let query = params.query.resolve()?;
         session::conditions::assert_count_in(
-            &condition.name,
-            condition.window,
-            condition.pane,
+            &self.name,
+            self.window,
+            self.pane,
             &query,
-            condition.count,
-            Duration::from_millis(self.deadline_ms),
+            params.count,
+            Duration::from_millis(params.deadline_ms),
         )
     }
 }

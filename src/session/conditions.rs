@@ -326,7 +326,7 @@ impl fmt::Display for Last {
 
 /// Only assertion facts may cross into redacted evidence. Do not serialize a
 /// query, provider node, diagnostic string or error chain into this payload.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum SemanticObservation {
     Count {

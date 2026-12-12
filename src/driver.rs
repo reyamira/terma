@@ -9,16 +9,28 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::lifecycle::HostProfile;
+use crate::operations::terminal::default_timeout_ms;
 use crate::render;
+use crate::session::Session;
 use crate::session::conditions::{
-    EmbeddedWaits, SemanticMismatch, SemanticObservation, SemanticQuery, SemanticState, WaitFor,
-    act_on_selector, assert_embedded, query_embedded,
+    EmbeddedWaits, SemanticMismatch, SemanticObservation, SemanticQuery, WaitFor, act_on_selector,
+    assert_embedded, query_embedded,
 };
-use crate::session::{SemanticAction, Session};
 use crate::shot::{ColorMode, Options};
+
+mod contract;
+pub use contract::operations;
+use contract::{Captured, CapturedShot, ExitResult, Launched, Logs, Method, Recording};
+
+/// The structured evidence attached to a semantic mismatch, not a success result.
+pub fn observation_schema() -> Value {
+    operation_contract::output_schema::<SemanticObservation>()
+}
 
 #[cfg(unix)]
 mod input;
@@ -169,31 +181,7 @@ struct Request {
     method: Method,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "method", content = "params", rename_all = "camelCase")]
-enum Method {
-    Launch(LaunchParams),
-    Status,
-    Send(SendParams),
-    Mouse(crate::mouse::Gesture),
-    QuerySemantic(QuerySemanticParams),
-    SemanticAction(SemanticActionParams),
-    AssertSemantic(AssertSemanticParams),
-    WaitSemantic(WaitSemanticParams),
-    AssertSemanticCount(AssertSemanticCountParams),
-    WaitSemanticCount(WaitSemanticCountParams),
-    WaitForText(WaitForTextParams),
-    WaitForIdle(WaitForIdleParams),
-    WaitForExit(WaitForExitParams),
-    Capture(CaptureParams),
-    Logs(LogsParams),
-    Recording,
-    Resize(ResizeParams),
-    Stop,
-    Shutdown,
-}
-
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct LaunchParams {
     command: Vec<String>,
@@ -207,136 +195,14 @@ struct LaunchParams {
     cell_height: Option<u16>,
     max_bytes: Option<usize>,
     host: Option<HostProfile>,
-    color: Option<DriverColorMode>,
+    color: Option<ColorMode>,
     #[serde(default)]
     env: HashMap<String, String>,
     #[serde(default = "default_true")]
     inherit_env: bool,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum HostProfile {
-    Opentui,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum DriverColorMode {
-    Auto,
-    Always,
-    Never,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SendParams {
-    input: Vec<InputAtom>,
-    #[serde(default)]
-    pace_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-enum InputAtom {
-    Text { value: String },
-    Key { value: Key },
-    Control { value: String },
-    Bytes { value: Vec<u8> },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Key {
-    Enter,
-    Escape,
-    ArrowUp,
-    ArrowDown,
-    ArrowLeft,
-    ArrowRight,
-    Tab,
-    ShiftTab,
-    Backspace,
-    Delete,
-    Home,
-    End,
-    PageUp,
-    PageDown,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct QuerySemanticParams {
-    #[serde(flatten)]
-    query: SemanticQuery,
-    #[serde(default)]
-    count_only: bool,
-    #[serde(default = "default_semantic_deadline_ms")]
-    deadline_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SemanticActionParams {
-    action: SemanticAction,
-    #[serde(flatten)]
-    query: SemanticQuery,
-    element: Option<u64>,
-    #[serde(default = "default_semantic_deadline_ms")]
-    deadline_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AssertSemanticParams {
-    #[serde(flatten)]
-    query: SemanticQuery,
-    state: SemanticState,
-    element: Option<u64>,
-    #[serde(default = "default_semantic_deadline_ms")]
-    deadline_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WaitSemanticParams {
-    #[serde(flatten)]
-    query: SemanticQuery,
-    state: SemanticState,
-    element: Option<u64>,
-    #[serde(default = "default_timeout_ms")]
-    timeout_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AssertSemanticCountParams {
-    #[serde(flatten)]
-    query: SemanticQuery,
-    count: u32,
-    #[serde(default = "default_semantic_deadline_ms")]
-    deadline_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WaitSemanticCountParams {
-    #[serde(flatten)]
-    query: SemanticQuery,
-    count: u32,
-    #[serde(default = "default_timeout_ms")]
-    timeout_ms: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WaitForTextParams {
-    text: String,
-    #[serde(default = "default_timeout_ms")]
-    timeout_ms: u64,
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct WaitForIdleParams {
     #[serde(default = "default_settle_ms")]
@@ -345,14 +211,14 @@ struct WaitForIdleParams {
     timeout_ms: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct WaitForExitParams {
     #[serde(default = "default_timeout_ms")]
     timeout_ms: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct CaptureParams {
     #[serde(default = "default_settle_ms")]
@@ -363,21 +229,6 @@ struct CaptureParams {
     include_ansi: bool,
     #[serde(default)]
     include_svg: bool,
-}
-
-#[derive(Default, Deserialize)]
-struct LogsParams {
-    #[serde(default)]
-    ansi: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ResizeParams {
-    cols: u16,
-    rows: u16,
-    cell_width: Option<u16>,
-    cell_height: Option<u16>,
 }
 
 type SessionOperation = Box<dyn FnOnce(&mut Session) -> Result<Value> + Send>;
@@ -582,14 +433,14 @@ fn dispatch(
                 session_id.to_owned(),
                 ManagedSession::start(params.command, params.cwd, params.record, options)?,
             );
-            Ok(json!({ "sessionId": session_id }))
+            Ok(serde_json::to_value(Launched { session_id })?)
         }
         Method::Status => session(sessions, &request.session_id)?
             .call(|session| Ok(serde_json::to_value(session.status()?)?)),
         Method::Send(params) => {
-            let input = input_bytes(params.input, params.pace_ms > 0)?;
+            let (input, pace) = params.into_input()?;
             session(sessions, &request.session_id)?.call(move |session| {
-                session.send_all(&input, Duration::from_millis(params.pace_ms))?;
+                session.send_all(&input, pace)?;
                 Ok(Value::Null)
             })
         }
@@ -683,10 +534,10 @@ fn dispatch(
         Method::WaitForExit(params) => {
             session(sessions, &request.session_id)?.call(move |session| {
                 let exit = session.wait_for_exit(Duration::from_millis(params.timeout_ms))?;
-                Ok(match exit {
-                    Some(exit) => json!({ "reason": "exited", "exit": exit }),
-                    None => json!({ "reason": "deadline" }),
-                })
+                Ok(serde_json::to_value(match exit {
+                    Some(exit) => ExitResult::Exited { exit },
+                    None => ExitResult::Deadline,
+                })?)
             })
         }
         Method::Capture(params) => session(sessions, &request.session_id)?.call(move |session| {
@@ -709,27 +560,24 @@ fn dispatch(
             if !params.include_ansi {
                 capture.shot.ansi.clear();
             }
-            let mut result = serde_json::to_value(capture)?;
-            result["shot"]["text"] = json!(text);
-            if let Some(svg) = svg {
-                result["shot"]["svg"] = json!(svg);
-            }
-            Ok(result)
+            Ok(serde_json::to_value(Captured {
+                reason: capture.reason,
+                shot: CapturedShot {
+                    shot: capture.shot,
+                    text,
+                    svg,
+                },
+            })?)
         }),
         Method::Logs(params) => session(sessions, &request.session_id)?.call(move |session| {
-            Ok(json!({
-                "ansi": params.ansi,
-                "bytes": session.logs(params.ansi)?
-            }))
+            Ok(serde_json::to_value(Logs {
+                ansi: params.ansi,
+                bytes: session.logs(params.ansi)?,
+            })?)
         }),
         Method::Recording => {
-            let session_id = required_session_id(&request.session_id)?;
-            Ok(json!({
-                "bytes": sessions
-                    .get(session_id)
-                    .ok_or_else(|| anyhow!("driver session {session_id:?} does not exist"))?
-                    .recording()?
-            }))
+            let bytes = session(sessions, &request.session_id)?.recording()?;
+            Ok(serde_json::to_value(Recording { bytes })?)
         }
         Method::Resize(params) => session(sessions, &request.session_id)?.call(move |session| {
             let status = session.status()?;
@@ -784,73 +632,15 @@ fn options(params: &LaunchParams) -> Options {
     options.cell_height = params.cell_height.unwrap_or(options.cell_height);
     options.max_bytes = params.max_bytes.unwrap_or(options.max_bytes);
     options.opentui_host = matches!(params.host, Some(HostProfile::Opentui));
-    options.color = match params.color {
-        Some(DriverColorMode::Always) => ColorMode::Always,
-        Some(DriverColorMode::Never) => ColorMode::Never,
-        Some(DriverColorMode::Auto) | None => ColorMode::Auto,
-    };
+    options.color = params.color.unwrap_or(options.color);
     options.env.extend(params.env.clone());
     options.inherit_env = params.inherit_env;
     options.pointer_recording = params.record_pointer;
     options
 }
 
-fn input_bytes(input: Vec<InputAtom>, paced: bool) -> Result<Vec<Vec<u8>>> {
-    let mut output = Vec::new();
-    for atom in input {
-        match atom {
-            InputAtom::Text { value } if paced => {
-                output.extend(value.chars().map(|char| char.to_string().into_bytes()));
-            }
-            InputAtom::Text { value } => output.push(value.into_bytes()),
-            InputAtom::Key { value } => output.push(key_bytes(value).to_vec()),
-            InputAtom::Control { value } => output.push(control_bytes(&value)?),
-            InputAtom::Bytes { value } => output.push(value),
-        }
-    }
-    Ok(output)
-}
-
-fn key_bytes(key: Key) -> &'static [u8] {
-    match key {
-        Key::Enter => b"\r",
-        Key::Escape => b"\x1b",
-        Key::ArrowUp => b"\x1b[A",
-        Key::ArrowDown => b"\x1b[B",
-        Key::ArrowLeft => b"\x1b[D",
-        Key::ArrowRight => b"\x1b[C",
-        Key::Tab => b"\t",
-        Key::ShiftTab => b"\x1b[Z",
-        Key::Backspace => b"\x7f",
-        Key::Delete => b"\x1b[3~",
-        Key::Home => b"\x1b[H",
-        Key::End => b"\x1b[F",
-        Key::PageUp => b"\x1b[5~",
-        Key::PageDown => b"\x1b[6~",
-    }
-}
-
-fn control_bytes(value: &str) -> Result<Vec<u8>> {
-    if value.len() != 1 {
-        bail!("control input value must be one ASCII letter");
-    }
-    let value = value.as_bytes()[0].to_ascii_lowercase();
-    if !value.is_ascii_lowercase() {
-        bail!("control input value must be one ASCII letter");
-    }
-    Ok(vec![value - b'a' + 1])
-}
-
 fn default_settle_ms() -> u64 {
     250
-}
-
-fn default_timeout_ms() -> u64 {
-    5_000
-}
-
-fn default_semantic_deadline_ms() -> u64 {
-    1_000
 }
 
 fn default_true() -> bool {
@@ -1022,13 +812,6 @@ mod tests {
                 .unwrap()
                 .starts_with("<svg")
         );
-    }
-
-    #[test]
-    fn rejects_unsupported_control_input_in_protocol() {
-        assert!(control_bytes("meta").is_err());
-        assert!(control_bytes("1").is_err());
-        assert_eq!(control_bytes("C").unwrap(), b"\x03");
     }
 
     #[test]

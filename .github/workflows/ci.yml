@@ -24,7 +24,7 @@ jobs:
           version: 0.15.2
       - run: cargo fmt --all -- --check
       - run: cargo test
-      - name: Check named-session TypeScript bindings
+      - name: Check named-session and driver TypeScript bindings
         run: cargo run --locked --example operation_bindings -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - if: env.TERMA_PROFILE == 'release'

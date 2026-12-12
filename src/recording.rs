@@ -102,7 +102,7 @@ impl PointerButton {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PointerSnapshot {
     pub x: u16,
     pub y: u16,
