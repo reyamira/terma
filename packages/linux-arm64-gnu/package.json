@@ -1,8 +1,13 @@
 {
   "name": "@terma/linux-arm64-gnu",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Native terma binary for Terma on Linux arm64 GNU",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reyamira/terma.git",
+    "directory": "packages/linux-arm64-gnu"
+  },
   "os": [
     "linux"
   ],
@@ -15,7 +20,8 @@
   "files": [
     "bin/terma",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md"
   ],
   "bin": {
     "terma": "bin/terma"

@@ -1,8 +1,13 @@
 {
   "name": "@terma/darwin-x64",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Native terma binary for Terma on macOS x64",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reyamira/terma.git",
+    "directory": "packages/darwin-x64"
+  },
   "os": [
     "darwin"
   ],
@@ -12,7 +17,8 @@
   "files": [
     "bin/terma",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_LICENSES.md"
   ],
   "bin": {
     "terma": "bin/terma"

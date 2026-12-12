@@ -1,8 +1,13 @@
 {
   "name": "@terma/test",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Typed terminal application control and testing with snapshots, recordings, and failure artifacts",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reyamira/terma.git",
+    "directory": "packages/test"
+  },
   "type": "module",
   "files": [
     "dist",
@@ -33,10 +38,10 @@
     "prepack": "bun run build"
   },
   "optionalDependencies": {
-    "@terma/darwin-arm64": "0.6.0",
-    "@terma/darwin-x64": "0.6.0",
-    "@terma/linux-arm64-gnu": "0.6.0",
-    "@terma/linux-x64-gnu": "0.6.0"
+    "@terma/darwin-arm64": "0.7.0",
+    "@terma/darwin-x64": "0.7.0",
+    "@terma/linux-arm64-gnu": "0.7.0",
+    "@terma/linux-x64-gnu": "0.7.0"
   },
   "peerDependencies": {
     "vitest": ">=3.0.0"

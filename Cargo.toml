@@ -1,15 +1,20 @@
 [package]
-name = "terma"
-version = "0.6.0"
+name = "reyamira-terma"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.93"
-description = "Give AI agents eyes and hands in real terminals, with human supervision"
+description = "Terminal workspaces, automation, and testing for AI agents, with a CLI and MCP server"
+repository = "https://github.com/reyamira/terma"
+documentation = "https://github.com/reyamira/terma/blob/main/docs/rust-library.md"
 license = "MIT"
 readme = "README.md"
 keywords = ["terminal", "tui", "testing", "automation", "ansi"]
 categories = ["command-line-utilities", "development-tools::testing"]
 include = ["/src/**", "/schemas/**", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/THIRD_PARTY_LICENSES.md"]
 autobins = false
+
+[lib]
+name = "terma"
 
 [[bin]]
 name = "terma"

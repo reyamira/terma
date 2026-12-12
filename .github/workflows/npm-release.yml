@@ -12,8 +12,22 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: Validate release identities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.93"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - run: node scripts/github-release.mjs preflight
+
   native:
     name: native ${{ matrix.package }}
+    needs: preflight
     strategy:
       matrix:
         include:
@@ -37,15 +51,22 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 26
-      - run: cargo build --release
+      - run: cargo build --locked --release --bin terma
       - run: node scripts/native-packages.mjs "${{ matrix.package }}" "$PWD/target/release/terma" "$PWD/npm-artifacts"
+      - run: node scripts/github-release.mjs pack "${{ matrix.package }}" "$PWD/target/release/terma" "$PWD/github-release"
       - uses: actions/upload-artifact@v7
         with:
           name: npm-${{ matrix.package }}
           path: npm-artifacts/*.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: github-release-${{ matrix.package }}
+          path: github-release/*.tar.gz
+          if-no-files-found: error
 
   client:
     name: TypeScript client
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -63,6 +84,7 @@ jobs:
 
   opentui:
     name: OpenTUI adapter
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -109,10 +131,37 @@ jobs:
       - run: node scripts/publish-npm-tarballs.mjs npm-artifacts --check
       - run: node scripts/validate-npm-packages.mjs --tarballs npm-artifacts "${{ matrix.package }}"
 
+  github-release:
+    name: Assemble standalone release archives
+    needs: [native, validate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: github-release-*
+          path: github-release
+          merge-multiple: true
+      - run: node scripts/github-release.mjs check-set github-release
+      - name: Generate sorted release checksums
+        working-directory: github-release
+        shell: bash
+        run: |
+          sha256sum -- *.tar.gz | LC_ALL=C sort -k2 > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: github-release
+          path: github-release/*
+          if-no-files-found: error
+
   publish:
     name: Publish npm packages
     if: ${{ inputs.publish }}
-    needs: [native, client, validate]
+    needs: github-release
     runs-on: ubuntu-latest
     permissions:
       contents: read

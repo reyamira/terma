@@ -2,6 +2,14 @@
 
 History through 0.6.0 comes from `@kitlangton/terminal-control-darwin-x64`.
 
+## 0.7.0
+
+### Minor Changes
+
+- 75bf2cf: `terma mcp` now includes `start_session` and `restart_session` by default. Remove `--allow-launch` from existing client configurations. Connect only trusted clients: they can run commands as the server user.
+  
+  Use `mark_recording` to add a named marker to a live recording. Use `list_markers` to read marker names and timestamps from a local recording.
+
 ## 0.6.0
 
 ## 0.5.0

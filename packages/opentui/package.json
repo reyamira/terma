@@ -1,8 +1,13 @@
 {
   "name": "@terma/opentui",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Expose consistent OpenTUI semantic snapshots through Terma",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reyamira/terma.git",
+    "directory": "packages/opentui"
+  },
   "type": "module",
   "files": [
     "dist",

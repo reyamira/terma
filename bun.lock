@@ -10,35 +10,35 @@
     },
     "packages/darwin-arm64": {
       "name": "@terma/darwin-arm64",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "bin": {
         "terma": "bin/terma",
       },
     },
     "packages/darwin-x64": {
       "name": "@terma/darwin-x64",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "bin": {
         "terma": "bin/terma",
       },
     },
     "packages/linux-arm64-gnu": {
       "name": "@terma/linux-arm64-gnu",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "bin": {
         "terma": "bin/terma",
       },
     },
     "packages/linux-x64-gnu": {
       "name": "@terma/linux-x64-gnu",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "bin": {
         "terma": "bin/terma",
       },
     },
     "packages/opentui": {
       "name": "@terma/opentui",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "devDependencies": {
         "@opentui/core": "^0.9.17",
         "@types/bun": "^1.4.5",
@@ -51,7 +51,7 @@
     },
     "packages/test": {
       "name": "@terma/test",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "devDependencies": {
         "@types/bun": "^1.4.5",
         "@types/node": "^26.6.12",
@@ -59,10 +59,10 @@
         "vitest": "^5.1.2",
       },
       "optionalDependencies": {
-        "@terma/darwin-arm64": "0.6.0",
-        "@terma/darwin-x64": "0.6.0",
-        "@terma/linux-arm64-gnu": "0.6.0",
-        "@terma/linux-x64-gnu": "0.6.0",
+        "@terma/darwin-arm64": "0.7.0",
+        "@terma/darwin-x64": "0.7.0",
+        "@terma/linux-arm64-gnu": "0.7.0",
+        "@terma/linux-x64-gnu": "0.7.0",
       },
       "peerDependencies": {
         "vitest": ">=3.0.0",
