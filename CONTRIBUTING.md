@@ -20,7 +20,7 @@ Connection handles, stream delivery, cancellation, and background task managemen
 | Application-provided semantics | [src/semantic.rs](src/semantic.rs) handles the application socket. [OpenTUI index.ts](packages/opentui/src/index.ts) maps controls, and [provider.ts](packages/opentui/src/provider.ts) handles the provider connection. See inline Rust tests and [OpenTUI tests](packages/opentui/src/index.test.ts). |
 | Terminal output and artifacts | [src/terminal_core.rs](src/terminal_core.rs) wraps Ghostty; [src/frame.rs](src/frame.rs) defines structured screens. [shot.rs](src/shot.rs), [render.rs](src/render.rs), and [recording.rs](src/recording.rs) capture, render, and replay them. Tests are inline; wire formats live in [schemas](schemas). |
 | Tape scripts | [src/tape.rs](src/tape.rs), called by the CLI; inline tests and [tests/cli.rs](tests/cli.rs). |
-| Website | [site/index.html](site/index.html), [site/style.css](site/style.css), [site/site.js](site/site.js), and [site/assets](site/assets). |
+| Website | [SolidBase routes](site/src/routes), [theme](site/src/theme), [replay player](site/src/player), and [public assets](site/public/assets). |
 
 ## Boundaries to preserve
 
@@ -73,11 +73,18 @@ Do not post credentials or private runtime files. For sensitive security details
 
 ## Website preview
 
-The website uses static files and needs no package build. From the repository root:
+Use Bun and Node.js as listed above. From the repository root:
 
 ```bash
-python3 -m http.server 8080 --bind 127.0.0.1 --directory site
+bun install --frozen-lockfile
+bun run site:build
+bun run site:preview --host 127.0.0.1 --port 8080
 ```
 
-Open <http://127.0.0.1:8080>. Check changed layout, demo controls, copy buttons, links, and narrow-screen behavior as applicable.
+Open <http://127.0.0.1:8080>. Check search, demo controls, copy buttons, links, and narrow screens. Only `site/dist/client/` contains the static site.
+
+For live edits, use `bun run site:dev`. Edit the original files in `docs/` and `skills/terma/`, not their generated Markdown copies. Restart the dev server to import guide changes. The production build generates the Pagefind search index.
+
+To refresh the checkout demo on a machine with Vim, Bash, and Node.js, run `bun site/scripts/capture-checkout.ts target/release/terma`. Review the generated frames and commands before sharing. Never add a raw recording to the public directory.
+
 Stop the server when finished. A local preview does not deploy the site.

@@ -1,6 +1,9 @@
 /target
 /node_modules
 /packages/*/node_modules
+/site/node_modules/
+/site/dist/
+/site/src/routes/docs/*.md
 /packages/*/bin/terma
 /packages/*/dist
 .terma-artifacts/

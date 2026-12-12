@@ -1,0 +1,49 @@
+---
+title: Share a terminal workspace
+description: Open a persistent workspace, give an agent a pane to inspect, and reattach without restarting your tools.
+---
+
+# Share a terminal workspace
+
+Keep an editor in one pane and a test runner in another. An agent can read one pane while you type in the other. See [the recorded example](/docs/workspace-replay/).
+
+## Start a workspace
+
+Run `terma list --all` first. Choose an unused name: `terma run` reattaches if the name already exists. This example uses `pair` and Vim.
+
+```sh
+terma run pair -- vim
+```
+
+Press **Ctrl+B**, then **%** to split the window left and right. Press **Ctrl+B**, then **q** to see the pane IDs.
+
+## Give the agent a target
+
+From a second shell, or through an agent with access to the same Terma runtime, list the windows and panes.
+
+```sh
+terma windows pair --json
+terma panes pair --window main --json
+```
+
+Read the target before sending input. Replace `2` with the ID of the new shell pane.
+
+```sh
+terma show pair --pane 2
+```
+
+A pane keeps its ID even if you move it. Give the agent a task such as:
+
+> Inspect the shell pane in the pair workspace. Check the current directory before running the project tests. Report the failure and leave both panes open. Don't type in the editor.
+
+Targeted input does not move your focus. Check the resulting screen in the same pane. Output activity alone does not mean the tests passed.
+
+## Leave and return
+
+Press **Ctrl+B**, then **d** to detach. Your tools keep running. To return without creating a new workspace:
+
+```sh
+terma attach pair
+```
+
+One person can attach at a time. Agents can still use [CLI controls](/docs/sessions/#enter-a-shared-workspace) and [MCP tools](/docs/mcp/). When everyone has finished, save work in every pane. Run `terma stop pair` only if you intend to close the entire workspace.

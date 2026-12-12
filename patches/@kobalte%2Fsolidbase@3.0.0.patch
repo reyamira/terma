@@ -1,0 +1,13 @@
+diff --git a/dist/config/sitemap-xml.js b/dist/config/sitemap-xml.js
+index 0523aa04d9cd533a62a7850d9a214e7c51e2a75a..287cc88bf18ea4b7d14616d1073a1ed6f01f3f29 100644
+--- a/dist/config/sitemap-xml.js
++++ b/dist/config/sitemap-xml.js
+@@ -18,7 +18,7 @@ function chunkEntries(entries, maxUrlsPerSitemap) {
+     return chunks;
+ }
+ export function serializeSitemap(entries) {
+-    const hasAlternates = entries.some((entry) => entry.alternates.length > 1);
++    const hasAlternates = entries.some((entry) => entry.alternates.length > 0);
+     const namespace = hasAlternates
+         ? `xmlns="${SITEMAP_NAMESPACE}" xmlns:xhtml="${XHTML_NAMESPACE}"`
+         : `xmlns="${SITEMAP_NAMESPACE}"`;

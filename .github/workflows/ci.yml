@@ -34,6 +34,8 @@ jobs:
           node-version: 26
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - run: bun test site/src/player/engine.test.ts
+      - run: bun run site:build
       - run: bun run --cwd packages/test typecheck
       - run: TERMA_TEST_BINARY="$PWD/target/$TERMA_PROFILE/terma" bun test packages/test/src/index.test.ts
       - run: bun run --cwd packages/opentui typecheck

@@ -1,0 +1,58 @@
+@font-face { font-family: 'Inter Tight'; src: url('/assets/inter-tight.woff2') format('woff2'); font-weight: 100 900; font-display: swap }
+@font-face { font-family: Plex; src: url('/assets/ibm-plex-mono.woff2') format('woff2'); font-weight: 500; font-display: swap }
+:root {
+  --paper: #f8f5ec;
+  --ink: #171b1d;
+  --orange: #ff602b;
+  --muted: #58564d;
+  --mono: Plex, monospace;
+  --line: 1.5px solid var(--ink);
+  --rule: 1px solid #c9c5b9;
+  --pagefind-ui-primary: #a13209;
+  --pagefind-ui-text: var(--ink);
+  --pagefind-ui-background: var(--paper);
+  --pagefind-ui-font: 'Inter Tight', sans-serif;
+  scroll-padding-top: 24px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 500 16px/1.5 'Inter Tight', sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box }
+body, h1, h2, h3, p, pre, figure { margin: 0 }
+::selection { background: #ffbd91; color: #111 }
+a { color: inherit; text-underline-offset: 4px }
+button, summary { cursor: pointer }
+button { color: inherit; font: inherit; background: none; border: none; padding: 0 }
+button:disabled { cursor: default }
+:focus-visible { outline: 3px solid #2871d4; outline-offset: 4px }
+.skip { position: absolute; z-index: 2; top: 10px; left: 6%; padding: 12px 18px; background: var(--paper) }
+.skip:not(:focus) { transform: translateY(-150%) }
+.wrap { width: min(88%, 1192px); margin: auto }
+.mast, .mast nav, .brand, .github, .foot { display: flex; align-items: center }
+.mast { height: 90px; justify-content: space-between; border-bottom: var(--line) }
+.mast a, .foot a { text-decoration: none }
+.brand { gap: 10px; font-size: 34px; font-weight: 810; letter-spacing: -.045em }
+.mast nav { gap: clamp(20px, 2.5vw, 42px); font-weight: 620 }
+.mast nav a:not(.github):hover, .mast [aria-current], .foot a:hover, .more:hover { text-decoration: underline; text-decoration-color: var(--orange); text-decoration-thickness: 3px }
+.github { gap: 10px; border: var(--line); border-radius: 7px; padding: 8px 16px }
+.github:hover, .guide-tools button:hover { background: white }
+.github:active, .guide-tools button:active { background: #efebdf }
+.search, pagefind-modal-trigger { display: grid; place-items: center; width: 40px; height: 40px }
+.search pagefind-modal-trigger button { color: var(--ink); background: none; border: 0; padding: 9px; min-width: auto }
+.search pagefind-modal-trigger button:hover { background: #ece7da }
+.foot { border-top: var(--line); gap: 16px 30px; padding-block: 28px 40px; flex-wrap: wrap; font-size: 15px }
+.foot span { margin-right: auto }
+.foot span a { font-weight: 720 }
+@media (max-width: 760px) {
+  .wrap { width: 91% }
+  .mast { height: 72px }
+  .mast nav { gap: clamp(10px, 4vw, 22px); font-size: 15px }
+  .brand { font-size: 28px; gap: 5px }
+  .brand img { width: 34px; height: auto }
+  .mast .section-link { display: none }
+  .foot { gap: 12px 20px; font-size: 14px }
+  .foot span { width: 100% }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important }
+}

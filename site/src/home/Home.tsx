@@ -1,0 +1,54 @@
+import TermaPlayer from '../player/TermaPlayer'
+import Recipes from './Recipes'
+import { examples, prompts, setup } from './workflows'
+import './home.css'
+
+export default function Home() {
+  return (
+    <div class="home">
+      <section class="hero" aria-labelledby="headline">
+        <div>
+          <p class="eyebrow">Programmable terminal workspaces</p>
+          <h1 id="headline">The terminal<br />built for <span>agents<svg aria-hidden="true" viewBox="0 0 300 20" preserveAspectRatio="none"><path d="M1 14C47 4 185-5 295 6L300 11Q144 9 5 20Z" /></svg></span>.</h1>
+          <p class="lede">Terma gives AI agents a persistent workspace to run interactive apps, work across panes, and verify what changed on screen. Join the same session anytime.</p>
+          <div class="actions">
+            <a class="button primary" href="#install">Get started <span aria-hidden="true">↓</span></a>
+            <a class="button" href="#demo" onClick={() => document.querySelector('#demo [data-player]')?.dispatchEvent(new Event('terma:play'))}>
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M4 2 18 10 4 18Z" /></svg>Watch replay
+            </a>
+          </div>
+          <p class="fine">macOS &amp; Linux <span>·</span> CLI &amp; MCP <span>·</span> MIT license</p>
+        </div>
+        <div class="artwork"><img src="/assets/terminal.webp" width="1280" height="960" fetchpriority="high" alt="An ink-drawn terminal smiling in orange pixels beside a coiled keyboard cable." /></div>
+      </section>
+      <section id="demo" aria-labelledby="demo-title">
+        <div class="demo-heading">
+          <h2 id="demo-title">One failing test. Two panes.</h2>
+          <p class="fine">Recorded in Terma <span>·</span> No live shell</p>
+        </div>
+        <TermaPlayer src="/replays/checkout.json" />
+        <div class="caption"><span>Choose a step to inspect the command and its result.</span><a href="/docs/workspace-replay/">About this replay →</a></div>
+      </section>
+      <section class="features" aria-label="What Terma does">
+        <a href="/docs/sessions/"><span class="illustration" aria-hidden="true"><svg viewBox="0 0 56 44"><rect x="2" y="2" width="52" height="40" rx="5"/><path d="m10 14 9 8-9 8"/><path class="accent" d="M25 30h15"/></svg></span><h2>Operate</h2><p>Read the screen an app actually draws. Send a key, click a menu, or answer a prompt.</p></a>
+        <a href="/docs/workspaces/"><span class="illustration" aria-hidden="true"><svg viewBox="0 0 56 44"><rect x="2" y="2" width="52" height="40" rx="5"/><path d="M30 2v40m0-20h24"/><path class="accent" d="M10 12h12M10 19h7"/></svg></span><h2>Orchestrate</h2><p>Keep tools running across turns. Give each task a pane without taking focus from your editor.</p></a>
+        <a href="/docs/typescript-client/"><span class="illustration" aria-hidden="true"><svg viewBox="0 0 56 44"><rect x="2" y="2" width="52" height="40" rx="5"/><path class="accent" d="m15 22 9 9 17-18"/></svg></span><h2>Verify</h2><p>Wait for the result, not a timer. Turn an interaction into a test and keep evidence if it fails.</p></a>
+      </section>
+      <section class="split" id="install">
+        <div><p class="eyebrow">Get started</p><h2>Connect your agent.</h2><p>One executable includes the CLI, MCP server, and test driver. Install it once, then choose how your agent connects.</p><a class="more" href="/docs/">Explore the docs →</a></div>
+        <Recipes label="Setup instructions" items={setup} />
+      </section>
+      <section class="split" id="agents">
+        <div><p class="eyebrow">For agents</p><h2>Hand off the right task.</h2><p>Running a build? Use the shell. Checking whether a menu still fits at 80 columns? Use Terma. Copy a prompt into your agent chat or AGENTS.md.</p><a class="more" href="/llms.txt" target="_self">Agent documentation index →</a></div>
+        <Recipes label="Agent starting point" items={prompts} />
+      </section>
+      <section class="split" id="examples">
+        <div><p class="eyebrow">Examples</p><h2>Put it to work.</h2><p>Pair with an agent, test a terminal interface, or capture a session for someone else to review.</p><a class="more" href="/docs/tape-scripting/">Script a repeatable task →</a></div>
+        <Recipes label="Terminal workflows" items={examples} />
+      </section>
+      <aside class="origin"><img src="/assets/mark.svg" width="68" height="62" alt="" /><div><h2>Built on Terminal Control.</h2>
+        <p>Terma started with <a href="https://github.com/anomalyco/terminal-control">Terminal Control</a> by Kit Langton and contributors. Thank you for the foundation. Reyamira now maintains Terma independently.</p></div>
+      </aside>
+    </div>
+  )
+}

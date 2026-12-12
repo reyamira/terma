@@ -1,0 +1,26 @@
+---
+title: Inspect a recorded workspace
+description: See how a failing checkout test, an edit, and a passing test appear in one Terma workspace.
+---
+
+import TermaPlayer from '../../player/TermaPlayer'
+
+# Inspect a recorded workspace
+
+A checkout test fails in one pane. The editor stays open in the other. Select a step to compare the command with the terminal screen at that moment.
+
+<TermaPlayer src="/replays/checkout.json" />
+
+## What to look for
+
+1. Read the failure before changing the calculation. Which result did the test expect?
+2. Check the editor pane. Verify that the change reached the file before running the test again.
+3. Read the new result in the test pane. The previous failure may still be visible in the scrollback.
+
+## What the browser receives
+
+This example uses a scripted task with synthetic data. It plays timed, selectable terminal text and annotated commands. It does not open a shell or execute commands in your browser.
+
+A native `.terma` recording can contain typed input and output that never appears on the final screen. Keep raw recordings private. Review every exported frame and command before sharing them.
+
+[Start a workspace](/docs/workspaces/) or [record a session and export a video](/docs/sessions/#record-and-export-video).
