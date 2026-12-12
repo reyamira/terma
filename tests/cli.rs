@@ -910,6 +910,8 @@ fn tape_play_runs_state_aware_demo_and_records_exact_input() {
     let session = NamedSession::new("tape-play", "tape-play-test");
     let tape = session.runtime.join("demo.tape");
     let recording = session.runtime.join("demo.terma");
+    // Keep wait markers independent of the runtime path and keep the raw-mode
+    // input dump from moving or overwriting them.
     fs::write(
         &tape,
         r#"# comments and quoted # text are both supported
@@ -922,7 +924,7 @@ Env DEMO_ENV "quoted # value"
 Record "demo.terma"
 Pointer on
 Color never
-Launch "/bin/sh" "-c" "stty raw -echo; printf '\\033[?1003h\\033[?1006hREADY:%s:%s' \"$DEMO_ENV\" \"$PWD\"; (while [ ! -f action-ready ]; do sleep 0.01; done; printf FIXTURE) & od -An -tx1 -v"
+Launch "/bin/sh" "-c" "stty raw -echo; printf '\\033[?1003h\\033[?1006hREADY:%s\\r\\n' \"$DEMO_ENV\"; (while [ ! -f action-ready ]; do sleep 0.01; done; printf '\\r\\nFIXTURE\\r\\n') & od -An -tx1 -v > /dev/null"
 Wait "READY:quoted # value" Timeout 2s
 Type "hello" Pace 1ms
 Key enter shift+enter
