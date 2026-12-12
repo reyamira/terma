@@ -56,8 +56,9 @@ terma save demo --format png --out captures/help.png
 terma stop demo
 ```
 
-With `terma mcp --allow-launch`, agents can also [start and restart named detached sessions](mcp.md#launch-and-restart-sessions).
-Default MCP does not expose these tools. CLI and MCP share the same sessions across processes.
+With `terma mcp`, agents can also [start and restart named detached sessions](mcp.md#launch-and-restart-sessions).
+These are normal MCP tools. CLI and MCP share named-session operations and sessions across processes.
+Connection handles, stream delivery, cancellation, and background task management remain transport-specific.
 Launch success is not screen readiness; wait for an app-specific cue before sending input.
 
 - `send` and `interact` accept `text:<value>`, named keys (`enter`, `escape`, arrows, `tab`, `shift-tab`, `backspace`, `delete`, `home`, `end`, `page-up`, `page-down`), modifier chords including `shift+enter`, and `ctrl-a` through `ctrl-z`.
@@ -89,7 +90,7 @@ Launch success is not screen readiness; wait for an app-specific cue before send
 - `wait-count NAME COUNT [ID]` waits for an exact collection count. `assert-count NAME COUNT [ID]` checks once.
 - `resize demo --cols 132 --rows 38` tests responsive layouts.
 - `restart demo` relaunches with stored settings unless overridden, including command, cwd, viewport, recording, and enabled pointer recording.
-  MCP `restart_session` requires `--allow-launch`; omit `command` to reuse it. An explicit empty command array is invalid.
+  MCP `restart_session` provides the same operation; omit `command` to reuse it. An explicit empty command array is invalid.
   Pointer recording requires a recording path. Restart applies to detached single sessions, not workspaces.
 - An exited session keeps its final screen for `show` until stopped.
 
@@ -263,6 +264,12 @@ terma markers captures/demo.terma
 terma show --recording captures/demo.terma --at-marker after
 terma video captures/demo.terma --out captures/demo.mp4
 ```
+
+CLI `mark NAME MARKER` corresponds to MCP `mark_recording {name, marker}` and adds a unique marker while recording.
+MCP success returns plain text.
+CLI `markers INPUT` corresponds to MCP `list_markers {input}`, which returns `{markers: [{atMs, name}]}`.
+`atMs` is the time in milliseconds. CLI `markers --json` returns an array using `at_ms` instead.
+See [MCP marker examples](mcp.md#recording-markers).
 
 To export just the highlight change, save this plan as `captures/demo.json`. The clip plays at one quarter speed.
 

@@ -476,6 +476,10 @@ pub struct Marker {
 /// Read and validate a versioned `.terma` JSON Lines recording.
 pub fn read(path: &Path) -> Result<Recording> {
     let file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    read_file(file)
+}
+
+pub(crate) fn read_file(file: fs::File) -> Result<Recording> {
     let mut lines = BufReader::new(file).lines();
     let Some(header) = lines.next() else {
         bail!("recording is empty");

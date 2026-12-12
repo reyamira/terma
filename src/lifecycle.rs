@@ -316,18 +316,18 @@ fn session_details(name: String, status: session::SessionStatus) -> SessionDetai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operations::{launch_surface, registry};
+    use crate::operations::registry;
     use operation_contract::Surface;
 
     #[test]
-    fn only_trusted_mcp_can_prepare_named_launches() {
+    fn mcp_and_cli_validate_launch_arguments_before_dispatch() {
         use serde_json::json;
 
         let args = json!({"name":"demo","command":["printf","%s","--literal"]});
         for tool in ["start_session", "restart_session"] {
-            for surface in [Surface::Mcp, Surface::Javascript, Surface::Repl] {
-                assert!(registry().prepare(surface, tool, args.clone()).is_err());
-            }
+            registry()
+                .prepare(Surface::Mcp, tool, args.clone())
+                .unwrap();
             for bad in [
                 json!({"command":[]}),
                 json!({"command":"echo hi"}),
@@ -341,7 +341,7 @@ mod tests {
                     .unwrap()
                     .extend(bad.as_object().unwrap().clone());
                 assert!(
-                    registry().prepare(launch_surface(), tool, request).is_err(),
+                    registry().prepare(Surface::Mcp, tool, request).is_err(),
                     "{tool}: {bad}"
                 );
             }
@@ -357,7 +357,7 @@ mod tests {
             .unwrap();
         let mcp = registry()
             .prepare(
-                launch_surface(),
+                Surface::Mcp,
                 "start_session",
                 json!({
                     "name":"demo", "command":["printf","%s","--literal"], "cellWidth":11,

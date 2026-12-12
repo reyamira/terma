@@ -4,13 +4,15 @@ Use this guide to find the code for a change. [AGENTS.md](AGENTS.md) contains re
 
 ## Code map
 
-An agent request enters through MCP, the CLI, or the TypeScript client. These paths share terminal and session behavior, but not their transports.
+An agent request enters through MCP, the CLI, or the TypeScript client.
+CLI commands and MCP tools share named-session operations; the TypeScript driver uses isolated embedded sessions.
+Connection handles, stream delivery, cancellation, and background task management remain transport-specific.
 
 | Area | Source and tests |
 | --- | --- |
 | CLI commands and help | [src/main.rs](src/main.rs); process-level coverage in [tests/cli.rs](tests/cli.rs). |
-| MCP requests for named sessions and workspaces, with opt-in detached session launch | [src/mcp.rs](src/mcp.rs), with [events](src/mcp/events.rs), [tasks](src/mcp/tasks.rs), and [video](src/mcp/video.rs) helpers; inline tests and [tests/cli.rs](tests/cli.rs). |
-| Shared named-operation contracts | [src/operations.rs](src/operations.rs) provides the service and registry; [src/lifecycle.rs](src/lifecycle.rs) and [src/operations/terminal.rs](src/operations/terminal.rs) define request types and implementations. |
+| MCP requests for named sessions and workspaces, including detached session launch | [src/mcp.rs](src/mcp.rs) composes typed tool adapters: [workspace](src/mcp/workspace.rs), [semantic](src/mcp/semantic.rs), [events](src/mcp/events.rs), and [artifacts](src/mcp/artifacts.rs). [tasks](src/mcp/tasks.rs) and [video](src/mcp/video.rs) retain MCP export management; inline tests and [tests/cli.rs](tests/cli.rs). |
+| Shared named-session operation contracts | [src/operations.rs](src/operations.rs) owns the registry from typed MCP routes, schemas, output metadata, and explicit CLI projections. [src/lifecycle.rs](src/lifecycle.rs) and [terminal](src/operations/terminal.rs), [workspace](src/operations/workspace.rs), [semantic](src/operations/semantic.rs), [events](src/operations/events.rs), and [recording](src/operations/recording.rs) operation modules define shared requests and behavior. |
 | TypeScript requests for isolated sessions | [packages/test/src/index.ts](packages/test/src/index.ts) starts `terma driver`; [src/driver.rs](src/driver.rs) dispatches JSON Lines requests to embedded sessions. Tests live [beside the client](packages/test/src/index.test.ts) and inside the driver. [vitest.ts](packages/test/src/vitest.ts) adds the Vitest adapter. |
 | PTY lifecycle and named-session control | [src/session.rs](src/session.rs) owns embedded sessions and the named-session socket protocol; [src/workspace.rs](src/workspace.rs) owns windows, panes, layout, attachment, and composed recording. Both contain tests. |
 | Waiting, assertions, and events | [src/session/conditions.rs](src/session/conditions.rs), its [helpers](src/session/conditions), and [src/session/events.rs](src/session/events.rs); inline tests cover these contracts. |
@@ -23,6 +25,7 @@ An agent request enters through MCP, the CLI, or the TypeScript client. These pa
 
 - Keep Ghostty terminal ownership on one thread. Its terminal objects are not `Send` or `Sync`.
 - Keep MCP and driver adapters separate: MCP controls named sessions; the driver manages isolated embedded sessions.
+- Share named-session behavior through operation modules. Keep transport handles, asynchronous cancellation, streaming, and task state in their adapters.
 - Keep named-session protocol changes additive. Follow the compatibility and capability rules in [AGENTS.md](AGENTS.md).
 - Treat application semantics as optional provider data, not inferred screen text. See the [semantic protocol](docs/semantic-protocol.md).
 - Keep public commands, client types, protocol docs, and agent guidance aligned. Use [AGENTS.md](AGENTS.md) for the affected documentation list.

@@ -2,44 +2,28 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rmcp::{ErrorData, model::ErrorCode, schemars};
+use rmcp::{
+    ErrorData,
+    handler::server::wrapper::{Json, Parameters},
+    model::ErrorCode,
+    schemars, tool, tool_router,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::session::events::{self, Event, EventKind, Subscription};
+use crate::operations::events::SubscribeRequest;
+use crate::session::events::{Event, EventKind, Subscription};
+
+use super::{Context, Terma, format_error};
+
+#[cfg(test)]
+use crate::session::events;
 
 pub(super) mod push;
 
 const MAX_SUBSCRIPTIONS: usize = 64;
 const MAX_TIMEOUT_MS: u64 = 30_000;
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct SubscribeRequest {
-    pub name: String,
-    #[serde(default)]
-    #[schemars(
-        description = "Exact window name; binds to its stable id and follows renames. Cannot be combined with pane"
-    )]
-    pub window: Option<String>,
-    #[serde(default)]
-    #[schemars(
-        description = "Global stable pane id; follows moves. Omit both selectors for all panes, including hidden panes"
-    )]
-    pub pane: Option<u32>,
-    #[serde(default)]
-    #[schemars(
-        description = "Receive semantic provider changes and lifecycle events instead of PTY activity. Requires --host opentui and a semantic.events provider."
-    )]
-    pub semantic: bool,
-    /// With semantic=true, include only these change kinds. An empty list selects all kinds.
-    #[serde(default)]
-    pub changes: Vec<events::SemanticChange>,
-    /// With semantic=true, match one exact node ID. Requires semantic.controls. Excludes baseline.
-    #[serde(default)]
-    pub control: Option<String>,
-}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,6 +52,48 @@ pub(super) struct Subscribed {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct NextEvent {
     pub event: Option<Event>,
+}
+
+#[tool_router(router = events_router, vis = "pub(super)")]
+impl Terma {
+    #[tool(
+        description = "Subscribe to live daemon events. Set semantic for UI events, optionally filtered by changes and control. Returns ready without replay; use next_event for notices. Omit selectors for all panes."
+    )]
+    async fn subscribe_events(
+        &self,
+        Parameters(request): Parameters<SubscribeRequest>,
+        context: Context,
+    ) -> Result<Json<Subscribed>, String> {
+        tokio::select! {
+            biased;
+            _ = self.events.cancelled(&context) => Err("event subscription cancelled or MCP client disconnected".into()),
+            result = self.events.subscribe(request) => result.map(Json),
+        }
+    }
+
+    #[tool(
+        description = "Wait for the next event on a subscription. Returns null on timeout without consuming an event. Only one wait per subscription is allowed; closed events and failures remove the subscription"
+    )]
+    async fn next_event(
+        &self,
+        Parameters(request): Parameters<NextRequest>,
+        context: Context,
+    ) -> Result<Json<NextEvent>, String> {
+        tokio::select! {
+            biased;
+            _ = self.events.cancelled(&context) => Err("event wait cancelled or MCP client disconnected".into()),
+            result = self.events.next(request) => result.map(Json),
+        }
+    }
+
+    #[tool(description = "Drop an event subscription and cancel any pending next_event call")]
+    async fn unsubscribe_events(
+        &self,
+        Parameters(UnsubscribeRequest { subscription }): Parameters<UnsubscribeRequest>,
+    ) -> Result<String, String> {
+        self.events.unsubscribe(&subscription)?;
+        Ok(format!("unsubscribed {subscription}"))
+    }
 }
 
 #[derive(Clone)]
@@ -111,12 +137,9 @@ impl EventSubscriptions {
         &self,
         request: SubscribeRequest,
     ) -> Result<(OwnedSemaphorePermit, Subscription, Event), ErrorData> {
-        if !request.semantic && (!request.changes.is_empty() || request.control.is_some()) {
-            return Err(ErrorData::invalid_params(
-                "changes and control require semantic=true",
-                None,
-            ));
-        }
+        let selection = request
+            .select()
+            .map_err(|error| ErrorData::invalid_params(format_error(error), None))?;
         // Bound pending handshakes as well as live streams. Cancellation releases the permit.
         let permit = self.capacity.clone().try_acquire_owned().map_err(|_| {
             ErrorData::new(
@@ -127,17 +150,10 @@ impl EventSubscriptions {
                 Some(serde_json::json!({"limit": "subscriptions", "max": MAX_SUBSCRIPTIONS})),
             )
         })?;
-        let (subscription, event) = if request.semantic {
-            let filter = events::SemanticFilter {
-                changes: request.changes,
-                control: request.control,
-            };
-            events::subscribe_semantic_filtered(&request.name, request.window, request.pane, filter)
-                .await
-        } else {
-            events::subscribe(&request.name, request.window, request.pane).await
-        }
-        .map_err(|error| ErrorData::invalid_params(super::format_error(error), None))?;
+        let (subscription, event) = selection
+            .open()
+            .await
+            .map_err(|error| ErrorData::invalid_params(format_error(error), None))?;
         Ok((permit, subscription, event))
     }
 
@@ -199,7 +215,7 @@ impl EventSubscriptions {
                     }
                     Ok(Err(error)) => {
                         self.remove(&request.subscription);
-                        Err(super::format_error(error))
+                        Err(format_error(error))
                     }
                 }
             }

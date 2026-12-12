@@ -7,9 +7,12 @@ Choose an interface based on how you want to control the session:
 | You want to… | Use |
 | --- | --- |
 | Give an agent access to an app you started | [MCP server](../README.md#connect-over-mcp) |
-| Let the agent launch and operate the app | [Opt-in MCP launch](mcp.md#launch-and-restart-sessions) or [CLI and agent skill](../README.md#use-the-cli-skill) |
+| Let the agent launch and operate the app | [MCP launch](mcp.md#launch-and-restart-sessions) or [CLI and agent skill](../README.md#use-the-cli-skill) |
 | Watch or take over from your keyboard | [Shared workspace](sessions.md#enter-a-shared-workspace) |
 | Test an app in isolation | [TypeScript and Vitest](typescript-client.md) |
+
+CLI commands and MCP tools share named-session operations.
+Connection handles, stream delivery, cancellation, and background task management remain transport-specific.
 
 ## Operate an application
 
@@ -22,7 +25,7 @@ Choose an interface based on how you want to control the session:
 ## Reproduce a result
 
 - [Run a tape](tape-scripting.md) to repeat a sequence of actions. Read the [picker tape](../examples/theme.tape) before running it. Tapes can execute local commands.
-- [Save a frame](sessions.md#save-evidence) or [record and export a video](sessions.md#record-and-export-video). For background exports, see [MCP Tasks](mcp.md#mcp-video-export-tasks).
+- [Save a frame](sessions.md#save-evidence) or [record and export a video](sessions.md#record-and-export-video). CLI `mark` and `markers` correspond to MCP [`mark_recording` and `list_markers`](mcp.md#recording-markers). For background exports, see [MCP Tasks](mcp.md#mcp-video-export-tasks).
 - [Write TypeScript tests](typescript-client.md) with isolated sessions. Choose [what Vitest saves on failure](typescript-client.md#choose-semantic-failure-evidence) before testing with sensitive data.
 
 ## Build an integration

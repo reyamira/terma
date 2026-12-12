@@ -6,35 +6,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use rmcp::model::{CallToolResult, ContentBlock};
-use rmcp::schemars;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct VideoRequest {
-    pub input: PathBuf,
-    pub path: PathBuf,
-    pub edit: Option<PathBuf>,
-    pub fps: Option<u32>,
-    #[serde(default = "default_pixel_ratio")]
-    #[schemars(default = "default_pixel_ratio")]
-    pub pixel_ratio: f32,
-    #[serde(default = "default_tail_ms")]
-    #[schemars(default = "default_tail_ms")]
-    pub tail_ms: u64,
-    #[serde(default)]
-    pub footer: bool,
-    #[serde(default)]
-    pub pointer: bool,
-}
-
-fn default_pixel_ratio() -> f32 {
-    2.0
-}
-
-fn default_tail_ms() -> u64 {
-    1000
-}
+use crate::operations::recording::{VideoRequest, local_file};
 
 pub(super) fn export(
     request: VideoRequest,
@@ -49,11 +22,11 @@ pub(super) fn export(
     if request.fps.is_some_and(|fps| !(1..=1000).contains(&fps)) {
         bail!("fps must be between 1 and 1000");
     }
-    let input = local_file(&request.input, "input recording")?;
+    let (input, _) = local_file(&request.input, "input recording")?;
     let edit = request
         .edit
         .as_deref()
-        .map(|path| local_file(path, "edit plan"))
+        .map(|path| local_file(path, "edit plan").map(|(path, _)| path))
         .transpose()?;
     let output = output_path(&request.path)?;
     let executable =
@@ -74,29 +47,6 @@ pub(super) fn export(
     );
     scratch.remove()?;
     result
-}
-
-fn local_file(path: &Path, label: &str) -> Result<PathBuf> {
-    let path = fs::canonicalize(path).with_context(|| format!("find local {label}"))?;
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Opening a FIFO must not block cancellation or the worker.
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options
-        .open(&path)
-        .with_context(|| format!("open local {label}"))?;
-    if !file
-        .metadata()
-        .with_context(|| format!("inspect local {label}"))?
-        .is_file()
-    {
-        bail!("{label} must be a local regular file");
-    }
-    Ok(path)
 }
 
 fn output_path(path: &Path) -> Result<PathBuf> {

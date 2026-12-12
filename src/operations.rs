@@ -1,10 +1,12 @@
 //! Operations on named daemons. The CLI calls the typed implementations directly;
 //! MCP prepares and dispatches the same requests through the projected contract.
 
-use operation_contract::{ContractError, Exposure, Registry, Surface};
+use std::sync::LazyLock;
+
+use operation_contract::{ContractError, Exposure, Operation, Registry, Surface};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tarpc::{context::Context, server::Serve};
 use ts_rs::TS;
 
@@ -13,18 +15,14 @@ use terminal::{
     InteractRequest, LogOutput, Logs, Resize, Screen, ScreenRequest, SendRequest, Wait,
 };
 
+pub mod events;
+pub mod recording;
+pub mod semantic;
 pub mod terminal;
+pub mod workspace;
 
-// Only a server configured for process launch installs these extra routes.
-pub(crate) fn launch_surface() -> Surface {
-    Surface::Named("mcp-launch".into())
-}
-
-fn project(name: &str, definition: &Value, surface: Surface) -> Vec<Exposure> {
-    let mut cli = Exposure::new(
-        Surface::Cli,
-        definition["tool"].as_str().expect("CLI command"),
-    );
+fn cli_projection(command: &str, definition: &Value) -> Exposure {
+    let mut cli = Exposure::new(Surface::Cli, command);
     let fields = &definition["inputSchema"]["properties"];
     for (external, canonical) in [
         ("cell-width", "cellWidth"),
@@ -34,20 +32,29 @@ fn project(name: &str, definition: &Value, surface: Surface) -> Vec<Exposure> {
         ("pace-ms", "paceMs"),
         ("wait-for", "waitFor"),
         ("timeout", "timeoutMs"),
+        ("count-only", "countOnly"),
+        ("deadline-ms", "deadlineMs"),
+        ("new_name", "newName"),
+        ("change", "changes"),
+        ("out", "path"),
+        ("pixel-ratio", "pixelRatio"),
+        ("tail-ms", "tailMs"),
     ] {
         if fields.get(canonical).is_some() {
             cli = cli.rename(external, canonical);
         }
     }
-    vec![cli, Exposure::new(surface, name)]
+    cli
 }
 
 fn standard(name: &str, definition: &Value) -> Vec<Exposure> {
-    project(name, definition, Surface::Mcp)
-}
-
-fn launch(name: &str, definition: &Value) -> Vec<Exposure> {
-    project(name, definition, launch_surface())
+    vec![
+        cli_projection(
+            definition["tool"].as_str().expect("CLI command"),
+            definition,
+        ),
+        Exposure::new(Surface::Mcp, name),
+    ]
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, TS)]
@@ -68,10 +75,10 @@ impl From<anyhow::Error> for Failure {
 #[operation_contract::service]
 trait NamedSessions {
     /// Start a detached named terminal using an explicit argument array. Wait for visible readiness separately.
-    #[operation(exposures = launch, tool = "start")]
+    #[operation(exposures = standard, tool = "start")]
     async fn start_session(request: Start) -> Result<SessionDetails, Failure>;
     /// Stop and relaunch a direct session. Omitted settings are retained. Requires authorization to replace the process.
-    #[operation(exposures = launch, tool = "restart")]
+    #[operation(exposures = standard, tool = "restart")]
     async fn restart_session(request: Restart) -> Result<SessionDetails, Failure>;
     /// Get structured status and launch details for a named terminal session.
     #[operation(exposures = standard, tool = "status")]
@@ -180,8 +187,81 @@ pub fn registry() -> &'static Registry {
     NamedSessionsContract::registry()
 }
 
-pub(crate) fn dispatch(surface: Surface, name: &str, arguments: Value) -> Result<Value, String> {
-    let request = NamedSessionsContract::prepare(surface, name, arguments)
+/// Contracts for the typed adapters, including connection-bound waits, streams and tasks.
+/// The CLI surface describes parsed inputs, after grid and selector shorthand expansion.
+pub fn interactive_registry() -> &'static Registry {
+    static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
+        let tools = crate::mcp::Terma::interactive_routes().list_all();
+        Registry::new(tools.into_iter().map(interactive_operation).collect())
+            .expect("invalid interactive operation contract")
+    });
+    &REGISTRY
+}
+
+fn interactive_operation(tool: rmcp::model::Tool) -> Operation {
+    let name = tool.name.as_ref();
+    let (command, read_only) = match name {
+        "list_panes" => ("panes", true),
+        "list_windows" => ("windows", true),
+        "get_workspace_context" => ("current", true),
+        "set_workspace_tab_position" => ("tab-position", false),
+        "move_workspace_window" => ("move-window", false),
+        "create_workspace_window" => ("new-window", false),
+        "select_workspace_window" => ("select-window", false),
+        "rename_workspace_window" => ("rename-window", false),
+        "close_workspace_window" => ("close-window", false),
+        "set_workspace_layout" => ("layout", false),
+        "focus_workspace_pane" => ("focus", false),
+        "close_workspace_pane" => ("close-pane", false),
+        "move_workspace_pane" => ("move-pane", false),
+        "resize_workspace_pane" => ("resize-pane", false),
+        "toggle_workspace_zoom" => ("zoom-pane", false),
+        "get_semantic_snapshot" => ("show", true),
+        "semantic_action" => ("act", false),
+        "query_semantic" => ("query-semantic", true),
+        "wait_semantic" => ("wait-semantic", true),
+        "assert_semantic" => ("assert-semantic", true),
+        "wait_semantic_count" => ("wait-count", true),
+        "assert_semantic_count" => ("assert-count", true),
+        "subscribe_events" => ("events", true),
+        "mark_recording" => ("mark", false),
+        "list_markers" => ("markers", true),
+        "save_screen" => ("save", false),
+        "export_video" => ("video", false),
+        // Stream handles belong to one MCP connection. CLI events is a continuous stream.
+        "next_event" | "unsubscribe_events" => return mcp_only(tool),
+        // CLI click and drag take positional coordinates, not a gesture object.
+        "mouse" => return mcp_only(tool),
+        _ => panic!("missing CLI projection for {name}"),
+    };
+    let mut definition = json!({
+        "name": name, "description": tool.description, "inputSchema": tool.input_schema,
+        "readOnly": read_only,
+    });
+    definition["tool"] = json!(command);
+    let exposures = standard(name, &definition);
+    Operation::new(name, name, definition, output_schema(&tool), exposures)
+}
+
+fn mcp_only(tool: rmcp::model::Tool) -> Operation {
+    let name = tool.name.as_ref();
+    Operation::new(
+        name,
+        name,
+        json!({"name": name, "description": tool.description, "inputSchema": tool.input_schema}),
+        output_schema(&tool),
+        vec![Exposure::new(Surface::Mcp, name)],
+    )
+}
+
+fn output_schema(tool: &rmcp::model::Tool) -> Value {
+    tool.output_schema
+        .as_ref()
+        .map_or_else(|| json!({"type": "string"}), |s| json!(s))
+}
+
+pub(crate) fn dispatch(name: &str, arguments: Value) -> Result<Value, String> {
+    let request = NamedSessionsContract::prepare(Surface::Mcp, name, arguments)
         .map_err(|error| error.to_string())?;
     let response =
         futures_executor::block_on(Local.serve().serve(tarpc::context::current(), request))

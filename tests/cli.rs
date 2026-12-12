@@ -148,16 +148,12 @@ fn next_json_line(output: &mut ChildStdout, deadline: Instant) -> serde_json::Va
 
 fn mcp_request(
     session: &NamedSession,
-    allow_launch: bool,
     method: &str,
     mut params: serde_json::Value,
     deadline: Instant,
 ) -> serde_json::Value {
     let mut command = session.command();
     command.arg("mcp");
-    if allow_launch {
-        command.arg("--allow-launch");
-    }
     let mut server = BoundedChild(
         command
             .stdin(Stdio::piped())
@@ -328,49 +324,21 @@ fn events_deliver_live_activity_without_blocking_controls_and_close_cleanly() {
 }
 
 #[test]
-fn mcp_without_launch_permission_cannot_create_or_replace_a_cli_session() {
+fn mcp_rejects_duplicate_start_without_replacing_the_cli_session() {
     use serde_json::json;
 
-    let session = NamedSession::new("mcp-denied", "mcp-denied-test");
+    let session = NamedSession::new("mcp-conflict", "mcp-conflict-test");
     let deadline = Instant::now() + Duration::from_secs(5);
-    let discovery = mcp_request(&session, false, "tools/list", json!({}), deadline);
-    let tools = discovery["result"]["tools"].as_array().unwrap();
-    for name in ["start_session", "restart_session"] {
-        assert!(tools.iter().all(|tool| tool["name"] != name), "{discovery}");
-    }
-
-    let marker = session.runtime.join("unauthorized-command");
-    let arguments = json!({
-        "name": session.name,
-        "command": ["/bin/sh", "-c", "printf forbidden > \"$1\"", "terma-denied", marker]
-    });
-    let call = |name| {
-        let response = mcp_request(
-            &session,
-            false,
-            "tools/call",
-            json!({"name": name, "arguments": arguments}),
-            deadline,
-        );
-        assert!(
-            response["error"].is_object() || response["result"]["isError"] == true,
-            "{response}"
-        );
-        assert!(!marker.exists(), "unauthorized tool executed its command");
-    };
-    call("start_session");
-    assert!(
-        !session
-            .output(&["status", session.name, "--json"])
-            .status
-            .success()
-    );
-
     let control = start_event_session(&session, deadline);
-    let before = session.output(&["status", session.name, "--json"]);
-    assert_success(&before);
-    let before: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
-    call("restart_session");
+    let response = mcp_request(
+        &session,
+        "tools/call",
+        json!({"name":"start_session", "arguments":{
+            "name":session.name, "command":["/bin/sh", "-c", "exit 0"]
+        }}),
+        deadline,
+    );
+    assert_eq!(response["result"]["isError"], true, "{response}");
     control(&["send", session.name, "text:still-running", "enter"]);
     control(&[
         "wait",
@@ -379,11 +347,6 @@ fn mcp_without_launch_permission_cannot_create_or_replace_a_cli_session() {
         "--timeout",
         "1500",
     ]);
-    let after = session.output(&["status", session.name, "--json"]);
-    assert_success(&after);
-    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
-    assert_eq!(after["state"], "running");
-    assert_eq!(after["launch"], before["launch"]);
 }
 
 #[test]
@@ -392,7 +355,7 @@ fn mcp_launches_persistent_cli_sessions_and_restarts_without_losing_settings() {
 
     let session = NamedSession::new("mcp-launch", "mcp-launch-test");
     let deadline = Instant::now() + Duration::from_secs(10);
-    let discovery = mcp_request(&session, true, "tools/list", json!({}), deadline);
+    let discovery = mcp_request(&session, "tools/list", json!({}), deadline);
     let tools = discovery["result"]["tools"].as_array().unwrap();
     let tool = |name| tools.iter().find(|tool| tool["name"] == name).unwrap();
     for name in ["start_session", "restart_session"] {
@@ -420,7 +383,6 @@ fn mcp_launches_persistent_cli_sessions_and_restarts_without_losing_settings() {
     let call = |name: &str, arguments: Value| {
         let response = mcp_request(
             &session,
-            true,
             "tools/call",
             json!({"name": name, "arguments": arguments}),
             deadline,
@@ -475,7 +437,6 @@ fn mcp_launches_persistent_cli_sessions_and_restarts_without_losing_settings() {
     assert_eq!(original["pointer_recording"], true);
     let observed = mcp_request(
         &session,
-        false,
         "tools/call",
         json!({"name": "get_session_status", "arguments": {"name": session.name}}),
         deadline,
@@ -493,7 +454,6 @@ fn mcp_launches_persistent_cli_sessions_and_restarts_without_losing_settings() {
     ] {
         let response = mcp_request(
             &session,
-            true,
             "tools/call",
             json!({"name": "restart_session", "arguments": invalid}),
             deadline,
@@ -558,13 +518,52 @@ fn mcp_launches_persistent_cli_sessions_and_restarts_without_losing_settings() {
     assert_eq!(retained["command"], expected["command"]);
     let stop = mcp_request(
         &session,
-        false,
         "tools/call",
         json!({"name":"stop_session", "arguments":{"name":session.name}}),
         deadline,
     );
     assert_eq!(stop["result"]["isError"], false, "{stop}");
     assert!(!session.output(&["status", session.name]).status.success());
+}
+
+#[test]
+fn cli_and_mcp_share_recording_markers() {
+    use serde_json::json;
+
+    let session = NamedSession::new("mcp-markers", "marker-test");
+    let recording = session.runtime.join("demo.terma");
+    let path = recording.to_str().unwrap();
+    assert_success(&session.output(&["start", session.name, "--record", path, "--", "cat"]));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let call = |name: &str, arguments| {
+        let response = mcp_request(
+            &session,
+            "tools/call",
+            json!({"name":name, "arguments":arguments}),
+            deadline,
+        );
+        assert!(response["result"].is_object(), "{response}");
+        assert_ne!(response["result"]["isError"], true, "{response}");
+        response
+    };
+    assert_success(&session.output(&["mark", session.name, "before"]));
+    call(
+        "mark_recording",
+        json!({"name":session.name,"marker":"after"}),
+    );
+    assert_success(&session.output(&["stop", session.name]));
+    let cli = session.output(&["markers", path, "--json"]);
+    assert_success(&cli);
+    let cli: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let listed = call("list_markers", json!({"input":path}));
+    let markers = &listed["result"]["structuredContent"]["markers"];
+    assert_eq!(markers[0]["name"], "before");
+    assert_eq!(markers[1]["name"], "after");
+    assert!(markers[1]["atMs"].is_u64());
+    for (index, marker) in cli.as_array().unwrap().iter().enumerate() {
+        assert_eq!(markers[index]["atMs"], marker["at_ms"]);
+        assert_eq!(markers[index]["name"], marker["name"]);
+    }
 }
 
 #[test]
@@ -607,7 +606,6 @@ fn cli_and_mcp_terminal_operations_share_state_without_partial_invalid_actions()
     let request = |name: &str, arguments: Value| {
         mcp_request(
             &session,
-            false,
             "tools/call",
             json!({"name": name, "arguments": arguments}),
             deadline,

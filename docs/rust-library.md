@@ -34,6 +34,8 @@ session.stop()?;
 ```
 
 `session::Session` is the embedded lifecycle interface; the flat named-session CLI commands and the external driver are adapters over the same implementation.
+CLI commands and MCP tools share named-session operations; they do not share transport handles, streaming, cancellation, or task management.
+The [code map](../CONTRIBUTING.md#code-map) identifies the shared operation modules and MCP adapters.
 
 For a [JSON Lines driver](driver-protocol.md), call `terma::driver::serve(reader, writer)`.
 On Unix, use a `BufReader` over a file descriptor, a byte slice, or a `Cursor` as `driver::DriverInput`.

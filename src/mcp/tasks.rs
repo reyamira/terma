@@ -17,10 +17,8 @@ use rmcp::{
 };
 use uuid::Uuid;
 
-use super::{
-    Context, blocking, format_error,
-    video::{self, VideoRequest},
-};
+use super::{Context, blocking, format_error, video};
+use crate::operations::recording::VideoRequest;
 
 const TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_EXPORTS: usize = 4;

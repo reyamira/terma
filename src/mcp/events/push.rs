@@ -15,7 +15,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Event, EventKind, EventSubscriptions, SubscribeRequest};
+use crate::operations::{self, events::SubscribeRequest};
+
+use super::{Event, EventKind, EventSubscriptions};
 
 pub(in crate::mcp) const EXTENSION: &str = "io.modelcontextprotocol/events";
 const EVENT_NAME: &str = "terma.session";
@@ -87,7 +89,9 @@ fn list(params: Option<Value>) -> Result<CustomResult, ErrorData> {
             "name": EVENT_NAME,
             "description": "Live session or workspace activity. Set semantic for UI changes, optionally filtered by changes and control. No screen contents or replay.",
             "delivery": ["push"],
-            "inputSchema": schemars::schema_for!(SubscribeRequest),
+            "inputSchema": operations::interactive_registry()
+                .definition("subscribe_events")
+                .expect("subscribe_events operation")["inputSchema"],
             "payloadSchema": schemars::schema_for!(Event),
         }]
     })))
