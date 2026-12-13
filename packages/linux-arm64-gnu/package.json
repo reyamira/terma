@@ -1,5 +1,5 @@
 {
-  "name": "@terma/linux-arm64-gnu",
+  "name": "@reyamira/terma-linux-arm64-gnu",
   "version": "0.7.0",
   "description": "Native terma binary for Terma on Linux arm64 GNU",
   "license": "MIT",
@@ -23,9 +23,6 @@
     "LICENSE",
     "THIRD_PARTY_LICENSES.md"
   ],
-  "bin": {
-    "terma": "bin/terma"
-  },
   "publishConfig": {
     "access": "public"
   }

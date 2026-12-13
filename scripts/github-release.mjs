@@ -8,8 +8,9 @@ import { nativePackage, nativePackages, run, runtimeTargets } from "./native-pac
 const repository = resolve(import.meta.dirname, "..")
 const archiveFiles = ["terma", "LICENSE", "THIRD_PARTY_LICENSES.md"]
 const packageSet = [
-  { target: "test", name: "@terma/test" },
-  { target: "opentui", name: "@terma/opentui" },
+  { target: "test", name: "@reyamira/terma-test" },
+  { target: "cli", name: "@reyamira/terma" },
+  { target: "opentui", name: "@reyamira/terma-opentui" },
   ...nativePackages,
 ]
 
@@ -40,10 +41,12 @@ async function packageVersion() {
   if (manifests.some((manifest) => manifest.version !== version)) {
     throw new Error("release package versions must match")
   }
-  const dependencies = Object.entries(manifests[0].optionalDependencies ?? {}).sort()
   const expectedDependencies = nativePackages.map(({ name }) => [name, version]).sort()
-  if (JSON.stringify(dependencies) !== JSON.stringify(expectedDependencies)) {
-    throw new Error("@terma/test must depend on exactly the four native packages at the release version")
+  for (const manifest of manifests.filter(({ name }) => name === "@reyamira/terma-test" || name === "@reyamira/terma")) {
+    const dependencies = Object.entries(manifest.optionalDependencies ?? {}).sort()
+    if (JSON.stringify(dependencies) !== JSON.stringify(expectedDependencies)) {
+      throw new Error(`${manifest.name} must depend on exactly the four native packages at the release version`)
+    }
   }
   return version
 }

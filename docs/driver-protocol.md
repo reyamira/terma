@@ -8,7 +8,7 @@ terma driver
 
 The driver writes a `hello` message with protocol and Terma versions, then accepts typed operations:
 `launch`, `status`, `send`, `mouse`, `waitForText`, `waitForIdle`, `waitForExit`, `capture`, `logs`, `recording`, `resize`, `semanticAction`, `assertSemantic`, `waitSemantic`, `querySemantic`, `waitSemanticCount`, `assertSemanticCount`, `stop`, and `shutdown`.
-It serves clients such as `@terma/test`; flat CLI commands remain available for individual workflows.
+It serves clients such as `@reyamira/terma-test`; flat CLI commands remain available for individual workflows.
 
 Each request has a numeric `id`, a `method`, and optional `params`. Every method except `shutdown` requires a top-level `sessionId`.
 For `launch`, choose an unused ID. Later calls use that ID only within the same driver process.

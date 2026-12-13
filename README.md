@@ -40,9 +40,10 @@ Get explicit approval before restarting a user's app.
 
 | After publication | Install |
 | --- | --- |
-| CLI and MCP server | `cargo install reyamira-terma --locked` |
-| TypeScript tests with Vitest | `npm install -D @terma/test vitest` |
-| Semantic controls for OpenTUI apps | `npm install @terma/opentui` |
+| Prebuilt CLI and MCP server | `npm install -g @reyamira/terma` |
+| CLI and MCP server from Rust source | `cargo install reyamira-terma --locked` |
+| TypeScript tests with Vitest | `npm install -D @reyamira/terma-test vitest` |
+| Semantic controls for OpenTUI apps | `npm install @reyamira/terma-opentui` |
 
 The command is `terma`. The crate named `terma` on crates.io belongs to another project.
 
@@ -175,7 +176,7 @@ Screen reads and input work without app integration. Semantic controls require a
 
 ### MCP tool reference
 
-For an existing MCP connection, use [typed named-session requests](docs/typescript-client.md#named-session-tools) from `@terma/test`.
+For an existing MCP connection, use [typed named-session requests](docs/typescript-client.md#named-session-tools) from `@reyamira/terma-test`.
 
 <details>
 <summary>Show tools by task</summary>

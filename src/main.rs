@@ -394,7 +394,7 @@ screens with `terma show --recording FILE --at-marker NAME` before exporting a d
 
 const DRIVER_HELP: &str = "\
 Driver mode serves isolated embedded sessions as newline-delimited JSON over standard input and
-standard output. It is used by the `@terma/test` package; standard output
+standard output. It is used by the `@reyamira/terma-test` package; standard output
 contains protocol messages only. Driver sessions support isolated child environments, stable
 captures, SVG evidence, recordings, resizing, and explicit exit waiting. The mouse method sends
 click, move, or drag gestures. Set recordPointer with a recording path to retain pointer events.

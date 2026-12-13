@@ -1,5 +1,5 @@
 {
-  "name": "@terma/darwin-arm64",
+  "name": "@reyamira/terma-darwin-arm64",
   "version": "0.7.0",
   "description": "Native terma binary for Terma on macOS arm64",
   "license": "MIT",
@@ -20,9 +20,6 @@
     "LICENSE",
     "THIRD_PARTY_LICENSES.md"
   ],
-  "bin": {
-    "terma": "bin/terma"
-  },
   "publishConfig": {
     "access": "public"
   }

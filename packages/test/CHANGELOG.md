@@ -1,4 +1,4 @@
-# @terma/test
+# @reyamira/terma-test
 
 History through 0.6.0 comes from `@kitlangton/terminal-control`.
 

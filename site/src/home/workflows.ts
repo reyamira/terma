@@ -12,15 +12,18 @@ terma show -- printf 'Terma is ready\\n'`,
   },
   {
     label: 'Packages', title: 'Terma 0.7.0 preview',
-    body: 'These packages are not published yet. For now, use Source. After publication, install the CLI with Cargo and add only the npm packages your app needs.',
-    code: `# CLI and MCP server
+    body: 'These packages are not published yet. For now, use Source. After publication, choose npm for a prebuilt CLI or Cargo to compile it.',
+    code: `# Prebuilt CLI and MCP server
+npm install -g @reyamira/terma
+
+# Or build from the Rust crate
 cargo install reyamira-terma --locked
 
 # Testing with Vitest
-npm install -D @terma/test vitest
+npm install -D @reyamira/terma-test vitest
 
 # OpenTUI integration
-npm install @terma/opentui`,
+npm install @reyamira/terma-opentui`,
     link: 'Package and platform details', href: '/docs/install/#package-preview',
   },
   {

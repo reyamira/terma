@@ -1,4 +1,4 @@
-# @terma/linux-x64-gnu
+# @reyamira/terma-linux-x64-gnu
 
 History through 0.6.0 comes from `@kitlangton/terminal-control-linux-x64-gnu`.
 

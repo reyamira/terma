@@ -21,7 +21,7 @@ const markdown = unified().use(remarkParse).use(remarkGfm).use(remarkStringify, 
 });
 
 const descriptions: Record<string, string> = {
-  "install": "Build Terma from source and preview the planned reyamira-terma, @terma/test, and @terma/opentui packages.",
+  "install": "Build Terma from source. Preview the planned Cargo and npm packages for the CLI, MCP server, TypeScript tests, and OpenTUI.",
   "sessions": "Read terminal screens, drive persistent sessions, share workspaces, and save evidence.",
   "mcp": "Connect agents to named sessions with MCP tools, events, and background video exports.",
   "semantic-controls": "Find application controls by role and name, send actions, and verify state.",

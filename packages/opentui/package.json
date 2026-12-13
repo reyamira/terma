@@ -1,5 +1,5 @@
 {
-  "name": "@terma/opentui",
+  "name": "@reyamira/terma-opentui",
   "version": "0.7.0",
   "description": "Expose consistent OpenTUI semantic snapshots through Terma",
   "license": "MIT",

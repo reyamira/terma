@@ -9,7 +9,7 @@ import './guide.css'
 const sections = {
   'Start here': {
     '/docs/': ['Overview', 'Docs', 'Getting started'],
-    '/docs/install/': ['Install Terma', 'Install', 'Installation'],
+    '/docs/install/': ['Install Terma', 'Install', 'Installation', '@reyamira/terma'],
     '/docs/workspace-replay/': ['Explore a session', 'Replay', 'Orbit'],
   },
   'Use Terma': {
@@ -20,8 +20,8 @@ const sections = {
     '/docs/tape-scripting/': ['Tape scripts', 'Tapes'],
   },
   'Build & test': {
-    '/docs/typescript-client/': ['TypeScript & Vitest', 'TypeScript client', 'Vitest', '@terma/test'],
-    '/docs/semantic-controls/': ['Semantic controls', 'Semantic actions', 'Locators'],
+    '/docs/typescript-client/': ['TypeScript & Vitest', 'TypeScript client', 'Vitest', '@reyamira/terma-test'],
+    '/docs/semantic-controls/': ['Semantic controls', 'Semantic actions', 'Locators', '@reyamira/terma-opentui'],
     '/docs/rust-library/': ['Rust library', 'Rust API'],
     '/docs/driver-protocol/': ['Driver protocol', 'JSON Lines driver'],
     '/docs/semantic-protocol/': ['Semantic protocol', 'Semantic socket'],

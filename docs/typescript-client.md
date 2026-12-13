@@ -1,10 +1,10 @@
 # TypeScript and Vitest
 
-Use `@terma/test` to drive your terminal app in an isolated session. Each test can type, wait for a screen change, and check the result without touching a user's workspace.
+Use `@reyamira/terma-test` to drive your terminal app in an isolated session. Each test can type, wait for a screen change, and check the result without touching a user's workspace.
 
 [Install the client](install.md#typescript-and-vitest) · [Run your first test](../packages/test/README.md) · [Vitest matchers](#vitest-matchers-and-failure-evidence)
 
-Use the same version of `@terma/test` and the `terma` executable.
+Use the same version of `@reyamira/terma-test` and the `terma` executable.
 If you override the native package with `TERMA_BINARY`, check `"$TERMA_BINARY" --version` after upgrading.
 
 ## Named session tools
@@ -13,7 +13,7 @@ If you already have an MCP connection to `terma mcp`, use `namedSessionRequest` 
 The helper does not open a connection, start a driver, or send the request.
 
 ```ts
-import { namedSessionRequest, type NamedSessionPayload } from "@terma/test"
+import { namedSessionRequest, type NamedSessionPayload } from "@reyamira/terma-test"
 
 const request = namedSessionRequest("get_screen", { name: "demo" })
 const result = await client.callTool(request)
@@ -31,7 +31,7 @@ The Rust operation contract generates these types. For an isolated test process 
 For an app with a `Ready` prompt and a `help` command, configure the viewport and evidence to keep on failure. Replace the executable path with your own.
 
 ```ts
-import { Terma } from "@terma/test"
+import { Terma } from "@reyamira/terma-test"
 import { expect } from "vitest"
 
 await using terminal = await Terma.make({
@@ -115,13 +115,13 @@ A rejected gesture does not close the session.
 
 Launch with `host: "opentui"` and connect an application provider advertising `semantic.snapshot`.
 Actions also require `semantic.actions` and the requested action on the target node.
-For `@terma/opentui`, opt in with `actions: { focus: true, activate: { submit: submitForm } }`.
+For `@reyamira/terma-opentui`, opt in with `actions: { focus: true, activate: { submit: submitForm } }`.
 Focus requires a focusable control; activation requires an explicit handler.
 Neither action sends a key or click.
 
 ```ts
 import { expect } from "vitest"
-import { extendTermaMatchers } from "@terma/test/vitest"
+import { extendTermaMatchers } from "@reyamira/terma-test/vitest"
 
 extendTermaMatchers(expect)
 
@@ -375,7 +375,7 @@ Standard `toMatchSnapshot()` and `toMatchInlineSnapshot()` remain the simplest s
 
 ```ts
 import { expect } from "vitest"
-import { extendTermaMatchers } from "@terma/test/vitest"
+import { extendTermaMatchers } from "@reyamira/terma-test/vitest"
 
 extendTermaMatchers(expect)
 

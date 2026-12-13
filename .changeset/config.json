@@ -4,12 +4,13 @@
   "commit": false,
   "fixed": [
     [
-      "@terma/test",
-      "@terma/opentui",
-      "@terma/darwin-arm64",
-      "@terma/darwin-x64",
-      "@terma/linux-arm64-gnu",
-      "@terma/linux-x64-gnu"
+      "@reyamira/terma",
+      "@reyamira/terma-test",
+      "@reyamira/terma-opentui",
+      "@reyamira/terma-darwin-arm64",
+      "@reyamira/terma-darwin-x64",
+      "@reyamira/terma-linux-arm64-gnu",
+      "@reyamira/terma-linux-x64-gnu"
     ]
   ],
   "linked": [],

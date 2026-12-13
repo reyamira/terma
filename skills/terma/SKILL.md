@@ -12,7 +12,7 @@ description: Use Terma when the next terminal action depends on the visible scre
 | Run a non-interactive command whose output answers the question | The shell directly; Terma adds no value. |
 | Read or control a real terminal across interactions | Terma CLI with shell access. No MCP setup is required. |
 | Control named sessions through an existing MCP connection | Terma MCP tools. The server command is `terma mcp`. |
-| Test an app without touching a user's sessions | The isolated `@terma/test` driver; see [testing](references/testing.md). |
+| Test an app without touching a user's sessions | The isolated `@reyamira/terma-test` driver; see [testing](references/testing.md). |
 
 CLI and MCP share named sessions across processes. Use either interface; do not launch a second app just to change interfaces.
 MCP connection handles, subscriptions, cancellation, and background tasks belong to their transport.

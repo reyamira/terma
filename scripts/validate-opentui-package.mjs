@@ -6,14 +6,14 @@ import { spawnSync } from "node:child_process"
 const input = resolve(process.argv[2] ?? "npm-artifacts")
 const files = await readdir(input)
 const matches = files.filter(
-  (file) => file.startsWith("terma-opentui-") && file.endsWith(".tgz"),
+  (file) => file.startsWith("reyamira-terma-opentui-") && file.endsWith(".tgz"),
 )
 if (matches.length !== 1) {
   throw new Error(`expected one OpenTUI adapter tarball in ${input}, found ${matches.length}`)
 }
 const tarball = join(input, matches[0])
 const manifest = JSON.parse(run("tar", ["-xOf", tarball, "package/package.json"]))
-if (manifest.name !== "@terma/opentui") {
+if (manifest.name !== "@reyamira/terma-opentui") {
   throw new Error(`unexpected OpenTUI adapter package name ${manifest.name}`)
 }
 
@@ -30,7 +30,7 @@ try {
           private: true,
           type: "module",
           dependencies: {
-            "@terma/opentui": `file:${tarball}`,
+            "@reyamira/terma-opentui": `file:${tarball}`,
             "@opentui/core": opentuiVersion,
             "@types/node": manifest.devDependencies["@types/node"],
             typescript: manifest.devDependencies.typescript,
@@ -63,7 +63,7 @@ try {
       join(consumer, "consumer.ts"),
       `import { BoxRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
-import { provideTerma, semanticSnapshot } from "@terma/opentui"
+import { provideTerma, semanticSnapshot } from "@reyamira/terma-opentui"
 const { renderer, renderOnce } = await createTestRenderer({ width: 20, height: 5 })
 const provider = provideTerma(renderer, { application: { name: "consumer" } })
 try {
@@ -79,7 +79,7 @@ try {
     )
     await writeFile(
       join(consumer, "consumer.mjs"),
-      `import { elements, provideTerma, semanticSnapshot } from "@terma/opentui"\nfor (const value of [elements, provideTerma, semanticSnapshot]) {\n  if (typeof value !== "function") throw new Error("missing OpenTUI adapter export")\n}\n`,
+      `import { elements, provideTerma, semanticSnapshot } from "@reyamira/terma-opentui"\nfor (const value of [elements, provideTerma, semanticSnapshot]) {\n  if (typeof value !== "function") throw new Error("missing OpenTUI adapter export")\n}\n`,
     )
     run("npm", ["install", "--ignore-scripts"], consumer)
     run("npm", ["exec", "--", "tsc", "--noEmit"], consumer)

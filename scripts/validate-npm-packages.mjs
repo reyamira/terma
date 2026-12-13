@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
+import { spawnSync } from "node:child_process"
 import { nativePackage, nativePackages, pack, packNativePackage, run, runtimeTargets } from "./native-packages.mjs"
 
 const repository = resolve(import.meta.dirname, "..")
@@ -9,11 +10,14 @@ const target = packaged ? process.argv[4] : runtimeTargets[`${process.platform}-
 if (!target) throw new Error(`cannot validate native npm package for ${process.platform}-${process.arch}`)
 const native = nativePackage(target)
 
-const temp = await mkdtemp(join(tmpdir(), "terma-npm-validation-"))
+const temp = await realpath(await mkdtemp(join(tmpdir(), "terma-npm-validation-")))
 try {
-  const { clientTarball, nativeTarball } = await inputTarballs(temp)
+  const { clientTarball, cliTarball, nativeTarball } = await inputTarballs(temp)
   verifyDependencyVersion(clientTarball, nativeTarball)
-  const installableClient = await clientWithLocalNative(temp, clientTarball, nativeTarball)
+  verifyDependencyVersion(cliTarball, nativeTarball)
+  const installableClient = await packageWithLocalNative(temp, clientTarball, nativeTarball)
+  const installableCli = await packageWithLocalNative(temp, cliTarball, nativeTarball)
+  await validateCliConsumer(join(temp, "cli-consumer"), installableCli, archiveManifest(cliTarball).version)
   await validateBunConsumer(join(temp, "bun-consumer"), installableClient)
   const current = archiveManifest(clientTarball).devDependencies
   await validateNodeConsumer(join(temp, "vitest-5-consumer"), installableClient, {
@@ -24,7 +28,7 @@ try {
     typescript: "^5.9.0",
     vitest: "^3.2.4",
   })
-  console.log(`validated ${basename(clientTarball)} with automatic ${basename(nativeTarball)} install`)
+  console.log(`validated ${basename(clientTarball)} and ${basename(cliTarball)} with automatic ${basename(nativeTarball)} install`)
 } finally {
   if (!process.env.TERMA_KEEP_NPM_VALIDATION_TEMP) {
     await rm(temp, { recursive: true, force: true })
@@ -35,8 +39,8 @@ function verifyDependencyVersion(clientTarball, nativeTarball) {
   const client = archiveManifest(clientTarball)
   const packagedNative = archiveManifest(nativeTarball)
   const declared = client.optionalDependencies?.[native.name]
-  if (declared !== packagedNative.version) {
-    throw new Error(`${client.name} declares ${native.name}@${declared}, but tarball is ${packagedNative.version}`)
+  if (packagedNative.name !== native.name || declared !== packagedNative.version || client.version !== packagedNative.version) {
+    throw new Error(`${client.name}@${client.version} declares ${native.name}@${declared}, but tarball is ${packagedNative.name}@${packagedNative.version}`)
   }
 }
 
@@ -49,8 +53,9 @@ async function inputTarballs(temp) {
     const tarballs = resolve(process.argv[3])
     const files = await readdir(tarballs)
     return {
-      nativeTarball: join(tarballs, required(files, `terma-${target}-`)),
-      clientTarball: join(tarballs, requiredClient(files)),
+      nativeTarball: join(tarballs, required(files, native.name)),
+      clientTarball: join(tarballs, required(files, "@reyamira/terma-test")),
+      cliTarball: join(tarballs, required(files, "@reyamira/terma")),
     }
   }
   const tarballs = join(temp, "tarballs")
@@ -62,15 +67,16 @@ async function inputTarballs(temp) {
       tarballs,
     ),
     clientTarball: pack(join(repository, "packages/test"), tarballs),
+    cliTarball: pack(join(repository, "packages/cli"), tarballs),
   }
 }
 
-async function clientWithLocalNative(temp, clientTarball, nativeTarball) {
-  const staging = join(temp, "client-package")
+async function packageWithLocalNative(temp, tarball, nativeTarball) {
+  const staging = join(temp, `${basename(tarball, ".tgz")}-package`)
   const output = join(temp, "installable")
   await mkdir(staging, { recursive: true })
   await mkdir(output, { recursive: true })
-  run("tar", ["-xzf", clientTarball, "-C", staging], temp)
+  run("tar", ["-xzf", tarball, "-C", staging], temp)
   const directory = join(staging, "package")
   const manifestPath = join(directory, "package.json")
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"))
@@ -82,14 +88,85 @@ async function clientWithLocalNative(temp, clientTarball, nativeTarball) {
   return pack(directory, output, true)
 }
 
-function required(files, prefix) {
-  const matches = files.filter((file) => file.startsWith(prefix) && file.endsWith(".tgz"))
-  if (matches.length !== 1) throw new Error(`expected one ${prefix} tarball, found ${matches.length}`)
+function required(files, name) {
+  // The CLI tarball shares its prefix with every other package in the release.
+  const prefix = name.slice(1).replace("/", "-") + "-"
+  const matches = files.filter(file => file.startsWith(prefix) && /^\d+\.\d+\.\d+.*\.tgz$/.test(file.slice(prefix.length)))
+  if (matches.length !== 1) throw new Error(`expected one ${name} tarball, found ${matches.length}`)
   return matches[0]
 }
 
-function requiredClient(files) {
-  return required(files, "terma-test-")
+async function validateCliConsumer(directory, cli, version) {
+  const home = join(directory, "home")
+  const cache = join(directory, "cache")
+  const prefix = join(directory, "prefix")
+  const npxDirectory = join(directory, "npx")
+  await mkdir(home, { recursive: true })
+  await mkdir(npxDirectory, { recursive: true })
+  const userconfig = join(directory, "npmrc")
+  const globalconfig = join(directory, "global-npmrc")
+  await writeFile(userconfig, "")
+  await writeFile(globalconfig, "")
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)))
+  delete env.TERMA_BINARY
+  Object.assign(env, {
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, "config"),
+    XDG_CACHE_HOME: join(home, "cache"),
+    XDG_DATA_HOME: join(home, "data"),
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_RUNTIME_DIR: join(directory, "runtime"),
+    TERMA_RUNTIME_DIR: join(directory, "runtime"),
+    npm_config_cache: cache,
+    npm_config_userconfig: userconfig,
+    npm_config_globalconfig: globalconfig,
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_update_notifier: "false",
+    npm_config_include: "optional",
+  })
+  const execute = (command, args, cwd = directory, input) => {
+    const result = spawnSync(command, args, {
+      cwd, env, input, encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL",
+    })
+    if (result.error || result.status !== 0) {
+      throw new Error(`${command} ${args.join(" ")} failed:\n${result.error ?? ""}\n${result.stdout}\n${result.stderr}`)
+    }
+    return result.stdout.trim()
+  }
+  const verifyVersion = output => {
+    if (output.split(/\s+/).at(-1) !== version) throw new Error(`expected terma ${version}, got ${output}`)
+  }
+  execute("npm", [
+    "install", "--global", "--prefix", prefix, "--offline", "--ignore-scripts", cli,
+  ])
+  const binary = join(prefix, "bin", "terma")
+  if (await realpath(binary) !== join(prefix, "lib/node_modules/@reyamira/terma/bin/terma.mjs")) {
+    throw new Error("global terma bin does not point to @reyamira/terma")
+  }
+  verifyVersion(execute(binary, ["--version"]))
+  // Use a fresh directory and cache, not a workspace bin or an installed terma.
+  const npxArgs = ["--offline", "--yes", "--ignore-scripts", `--package=${cli}`]
+  const npxBinary = execute("npx", [...npxArgs, "--call", "command -v terma"], npxDirectory)
+  if (!npxBinary.startsWith(`${cache}/_npx/`)
+      || !(await realpath(npxBinary)).endsWith("/node_modules/@reyamira/terma/bin/terma.mjs")) {
+    throw new Error(`npx did not resolve the isolated @reyamira/terma bin: ${npxBinary}`)
+  }
+  verifyVersion(execute("npx", [...npxArgs, "--", "terma", "--version"], npxDirectory))
+
+  const protocolVersion = "2025-11-25"
+  const initialize = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion, capabilities: {}, clientInfo: { name: "terma-npm-validation", version: "1.0.0" } },
+  })
+  const output = execute("npx", [...npxArgs, "--", "terma", "mcp"], npxDirectory, initialize + "\n")
+  const { jsonrpc, id, result } = JSON.parse(output)
+  if (jsonrpc !== "2.0" || id !== 1 || result?.protocolVersion !== protocolVersion
+      || result.serverInfo?.name !== "terma" || result.serverInfo.version !== version) {
+    throw new Error(`unexpected MCP initialize response: ${output}`)
+  }
 }
 
 async function validateBunConsumer(directory, client) {
@@ -98,11 +175,11 @@ async function validateBunConsumer(directory, client) {
     private: true,
     type: "module",
     dependencies: {
-      "@terma/test": `file:${client}`,
+      "@reyamira/terma-test": `file:${client}`,
     },
   }, null, 2))
   await writeFile(join(directory, "client.test.ts"), `import { expect, test } from "bun:test"
-import { Terma } from "@terma/test"
+import { Terma } from "@reyamira/terma-test"
 
 test("resolves the installed native binary", async () => {
   await using client = await Terma.make()
@@ -122,7 +199,7 @@ async function validateNodeConsumer(directory, client, tools) {
     type: "module",
     scripts: { test: "vitest run" },
     dependencies: {
-      "@terma/test": `file:${client}`,
+      "@reyamira/terma-test": `file:${client}`,
       "@types/node": tools["@types/node"],
       typescript: tools.typescript,
       vitest: tools.vitest,
@@ -140,8 +217,8 @@ async function validateNodeConsumer(directory, client, tools) {
     },
   }, null, 2))
   await writeFile(join(directory, "client.test.ts"), `import { describe, expect, test } from "vitest"
-import { Terma, type Session, type SemanticCountMatch, type SemanticFilterOptions, type SemanticItem, type SemanticLocator, type SemanticMatch, type SemanticRelative, type SemanticSelector } from "@terma/test"
-import { extendTermaMatchers } from "@terma/test/vitest"
+import { Terma, type Session, type SemanticCountMatch, type SemanticFilterOptions, type SemanticItem, type SemanticLocator, type SemanticMatch, type SemanticRelative, type SemanticSelector } from "@reyamira/terma-test"
+import { extendTermaMatchers } from "@reyamira/terma-test/vitest"
 extendTermaMatchers(expect)
 
 // Compile these signatures against both supported Vitest declaration shapes.

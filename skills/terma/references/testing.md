@@ -1,6 +1,6 @@
 # Isolated tests
 
-Use `@terma/test` when testing an app, not when operating a user's existing session.
+Use `@reyamira/terma-test` when testing an app, not when operating a user's existing session.
 `Terma.make()` starts a private driver and owns isolated sessions. It does not connect to MCP or control named sessions.
 
 Use the same Terma revision for the client and executable.
@@ -12,7 +12,7 @@ Set `TERMA_BINARY` to the installed executable when using local packages, or pas
 After client setup, this Vitest example needs POSIX `sh`, not a Terma source checkout:
 
 ```ts
-import { Terma } from '@terma/test'
+import { Terma } from '@reyamira/terma-test'
 import { expect, test } from 'vitest'
 
 test('updates the entered value', async () => {

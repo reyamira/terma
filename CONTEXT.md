@@ -35,7 +35,7 @@ Retained bytes are bounded output history, not the active alternate screen.
 Named sessions retain launch settings so status can identify them and restart can reuse them.
 CLI and MCP use the same named sessions across processes in the same runtime directory.
 One operation contract defines named-session tool names, requests, results, read-only hints, and CLI mappings. Clap handles positional arguments and local display options.
-`@terma/test` builds typed requests for these MCP tools separately from its embedded driver. Connection handles, stream delivery, cancellation, and background task management remain transport-specific.
+`@reyamira/terma-test` builds typed requests for these MCP tools separately from its embedded driver. Connection handles, stream delivery, cancellation, and background task management remain transport-specific.
 MCP `list_sessions {all?: boolean}` defaults to false; true includes exited sessions and stale entries, like `terma list --all`.
 MCP launch tools return the same structured details as `get_session_status`, not proof of screen readiness.
 Wait for an app-specific visible cue before input.

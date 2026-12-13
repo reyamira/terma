@@ -9,13 +9,17 @@ After publication, choose the package for your task:
 
 | Task | Planned command |
 | --- | --- |
-| Run the CLI, MCP server, or test driver | `cargo install reyamira-terma --locked` |
-| Test a terminal app with Vitest | `npm install -D @terma/test vitest` |
-| Expose semantic controls from an OpenTUI app | `npm install @terma/opentui` |
+| Install the prebuilt CLI, MCP server, and test driver | `npm install -g @reyamira/terma` |
+| Start the MCP server without a global install | `npx --yes @reyamira/terma@0.7.0 mcp` |
+| Build the CLI from the Rust crate | `cargo install reyamira-terma --locked` |
+| Test a terminal app with Vitest | `npm install -D @reyamira/terma-test vitest` |
+| Expose semantic controls from an OpenTUI app | `npm install @reyamira/terma-opentui` |
 
 The Cargo build requires Rust 1.93 or later and Zig 0.15.2.
 The planned [GitHub release](https://github.com/reyamira/terma/releases) includes prebuilt binaries and `SHA256SUMS` for macOS and GNU/Linux on arm64 and x64.
-The test client selects the matching native npm package on these platforms. You do not need to install a platform package by hand.
+Both `@reyamira/terma` and `@reyamira/terma-test` select the matching native package. Keep npm optional dependencies enabled.
+The npm launcher requires Node.js 22.x from 22.15.0, or 23.11.0 or later. It does not require Rust or Zig.
+Use only trusted MCP clients. They can run commands with your account permissions.
 
 ## Install the CLI
 
@@ -101,5 +105,5 @@ Use `@opentui/core` 0.4.x from 0.4.1 or 0.9.x from 0.9.17. [Connect the provider
 
 - **Command not found:** Check `command -v terma`. Cargo normally installs into `$HOME/.cargo/bin`. If the MCP client uses a different `PATH`, set `command` to the absolute executable path.
 - **Ghostty build fails:** Check `zig version`. Put Zig 0.15.2 first on `PATH`, even if a newer version is installed. For a keg-only Homebrew install, use `export PATH="$(brew --prefix zig@0.15)/bin:$PATH"`.
-- **Bun warns about an optional `@terma` platform package:** If installation succeeds, use `TERMA_BINARY` to select your installed executable. Missing optional packages do not prevent this configuration from working.
+- **Bun warns about an optional `@reyamira` platform package:** If installation succeeds, use `TERMA_BINARY` to select your installed executable. Missing optional packages do not prevent this configuration from working.
 - **MCP lists no sessions:** Run `terma list` as the same local user. Check that server and CLI use the same `TERMA_RUNTIME_DIR` if set. Use `list_sessions {"all":true}` to include exited/stale entries. Start with `terma start`, MCP `start_session`, or `terma run` for a workspace.

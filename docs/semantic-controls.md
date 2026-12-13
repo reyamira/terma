@@ -22,7 +22,7 @@ Without a provider, the application still works and Terma returns an empty snaps
 If you build an OpenTUI app, [install the adapter](install.md#opentui) and pass it the live renderer:
 
 ```ts
-import { provideTerma } from "@terma/opentui"
+import { provideTerma } from "@reyamira/terma-opentui"
 
 const semanticProvider = provideTerma(renderer, {
   application: { name: "my-tui", version: "1.0.0" },
@@ -131,7 +131,7 @@ For example, find the Personal Account row, then activate its Edit button:
 terma act app activate --selector '{"role":"button","name":"Edit","within":[{"role":"row","has":{"name":"Personal Account"},"hasNot":{"role":"alert"},"index":0}]}'
 ```
 
-With `@terma/test`, keep the relative locators in the same session and filter before selecting a position:
+With `@reyamira/terma-test`, keep the relative locators in the same session and filter before selecting a position:
 
 ```ts
 await session.getByRole("row")

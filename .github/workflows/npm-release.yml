@@ -82,6 +82,22 @@ jobs:
           name: npm-test
           path: npm-artifacts/*.tgz
 
+  cli:
+    name: CLI wrapper
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - run: mkdir -p npm-artifacts && npm pack ./packages/cli --pack-destination npm-artifacts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-cli
+          path: npm-artifacts/*.tgz
+          if-no-files-found: error
+
   opentui:
     name: OpenTUI adapter
     needs: preflight
@@ -104,7 +120,7 @@ jobs:
 
   validate:
     name: Validate publishable install
-    needs: [native, client, opentui]
+    needs: [native, client, cli, opentui]
     strategy:
       matrix:
         include:

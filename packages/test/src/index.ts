@@ -292,10 +292,10 @@ export class IncompleteCaptureError extends Error {
 }
 
 const nativePackages: Record<string, string> = {
-  "darwin-arm64": "@terma/darwin-arm64",
-  "darwin-x64": "@terma/darwin-x64",
-  "linux-arm64": "@terma/linux-arm64-gnu",
-  "linux-x64": "@terma/linux-x64-gnu",
+  "darwin-arm64": "@reyamira/terma-darwin-arm64",
+  "darwin-x64": "@reyamira/terma-darwin-x64",
+  "linux-arm64": "@reyamira/terma-linux-arm64-gnu",
+  "linux-x64": "@reyamira/terma-linux-x64-gnu",
 }
 
 export function resolveTermaBinary(explicit?: string): string {

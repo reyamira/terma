@@ -8,36 +8,37 @@
         "@changesets/cli": "^3.1.0",
       },
     },
-    "packages/darwin-arm64": {
-      "name": "@terma/darwin-arm64",
+    "packages/cli": {
+      "name": "@reyamira/terma",
       "version": "0.7.0",
       "bin": {
-        "terma": "bin/terma",
+        "terma": "bin/terma.mjs",
       },
+      "optionalDependencies": {
+        "@reyamira/terma-darwin-arm64": "0.7.0",
+        "@reyamira/terma-darwin-x64": "0.7.0",
+        "@reyamira/terma-linux-arm64-gnu": "0.7.0",
+        "@reyamira/terma-linux-x64-gnu": "0.7.0",
+      },
+    },
+    "packages/darwin-arm64": {
+      "name": "@reyamira/terma-darwin-arm64",
+      "version": "0.7.0",
     },
     "packages/darwin-x64": {
-      "name": "@terma/darwin-x64",
+      "name": "@reyamira/terma-darwin-x64",
       "version": "0.7.0",
-      "bin": {
-        "terma": "bin/terma",
-      },
     },
     "packages/linux-arm64-gnu": {
-      "name": "@terma/linux-arm64-gnu",
+      "name": "@reyamira/terma-linux-arm64-gnu",
       "version": "0.7.0",
-      "bin": {
-        "terma": "bin/terma",
-      },
     },
     "packages/linux-x64-gnu": {
-      "name": "@terma/linux-x64-gnu",
+      "name": "@reyamira/terma-linux-x64-gnu",
       "version": "0.7.0",
-      "bin": {
-        "terma": "bin/terma",
-      },
     },
     "packages/opentui": {
-      "name": "@terma/opentui",
+      "name": "@reyamira/terma-opentui",
       "version": "0.7.0",
       "devDependencies": {
         "@opentui/core": "^0.9.17",
@@ -50,7 +51,7 @@
       },
     },
     "packages/test": {
-      "name": "@terma/test",
+      "name": "@reyamira/terma-test",
       "version": "0.7.0",
       "devDependencies": {
         "@types/bun": "^1.4.5",
@@ -59,10 +60,10 @@
         "vitest": "^5.1.2",
       },
       "optionalDependencies": {
-        "@terma/darwin-arm64": "0.7.0",
-        "@terma/darwin-x64": "0.7.0",
-        "@terma/linux-arm64-gnu": "0.7.0",
-        "@terma/linux-x64-gnu": "0.7.0",
+        "@reyamira/terma-darwin-arm64": "0.7.0",
+        "@reyamira/terma-darwin-x64": "0.7.0",
+        "@reyamira/terma-linux-arm64-gnu": "0.7.0",
+        "@reyamira/terma-linux-x64-gnu": "0.7.0",
       },
       "peerDependencies": {
         "vitest": ">=3.0.0",
@@ -72,7 +73,7 @@
       ],
     },
     "site": {
-      "name": "@terma/site",
+      "name": "@reyamira/terma-site",
       "dependencies": {
         "@kobalte/core": "2.0.0-alpha.4",
         "@kobalte/solidbase": "3.0.0",
@@ -337,6 +338,22 @@
 
     "@pnpm/deps.graph-sequencer": ["@pnpm/deps.graph-sequencer@1100.0.1", "", {}, "sha512-pOr5+q1fLYKwFN3LAJuGZEnfXDcQ73zqgDHMtGy+K+uIoUqyY+6MeDCWFwfu+4EFuq76I5EPFofoNAI+Bmmq4A=="],
 
+    "@reyamira/terma": ["@reyamira/terma@workspace:packages/cli"],
+
+    "@reyamira/terma-darwin-arm64": ["@reyamira/terma-darwin-arm64@workspace:packages/darwin-arm64"],
+
+    "@reyamira/terma-darwin-x64": ["@reyamira/terma-darwin-x64@workspace:packages/darwin-x64"],
+
+    "@reyamira/terma-linux-arm64-gnu": ["@reyamira/terma-linux-arm64-gnu@workspace:packages/linux-arm64-gnu"],
+
+    "@reyamira/terma-linux-x64-gnu": ["@reyamira/terma-linux-x64-gnu@workspace:packages/linux-x64-gnu"],
+
+    "@reyamira/terma-opentui": ["@reyamira/terma-opentui@workspace:packages/opentui"],
+
+    "@reyamira/terma-site": ["@reyamira/terma-site@workspace:site"],
+
+    "@reyamira/terma-test": ["@reyamira/terma-test@workspace:packages/test"],
+
     "@rolldown/binding-android-arm-eabi": ["@rolldown/binding-android-arm-eabi@1.4.0", "", { "os": "android", "cpu": "arm" }, "sha512-XvouOmCwiV6erLhn4u3gtzT3RE/tXmtG+0HS4r7t1sbUmSLzK4ZUsi8/dexfb/jGEgmjdh+9vWjsOz6pjpHw0Q=="],
 
     "@rolldown/binding-android-arm64": ["@rolldown/binding-android-arm64@1.4.0", "", { "os": "android", "cpu": "arm64" }, "sha512-Yp+iVZ3jPyljcLjH+0uJvcWZ4Gn92+hSoWyEJ76YL7LlPT1D5jxIdhi7tFdAJcszVVHn0bE3XnjWtoeMrQnGjA=="],
@@ -464,20 +481,6 @@
     "@solidjs/web": ["@solidjs/web@2.0.0-rc.16", "", { "dependencies": { "seroval": "1.6.7", "seroval-plugins": "1.6.7" }, "peerDependencies": { "solid-js": "^2.0.0-rc.16" } }, "sha512-dWbRvG8PlcXelWYdoOmyJwItFPrPSsppUbOJ/RLrQhesQD3sEL9BTRUi8vdXyi+rdA8klYvxJtB43/BTqxJcbw=="],
 
     "@swc/helpers": ["@swc/helpers@0.5.24", "", {}, "sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg=="],
-
-    "@terma/darwin-arm64": ["@terma/darwin-arm64@workspace:packages/darwin-arm64"],
-
-    "@terma/darwin-x64": ["@terma/darwin-x64@workspace:packages/darwin-x64"],
-
-    "@terma/linux-arm64-gnu": ["@terma/linux-arm64-gnu@workspace:packages/linux-arm64-gnu"],
-
-    "@terma/linux-x64-gnu": ["@terma/linux-x64-gnu@workspace:packages/linux-x64-gnu"],
-
-    "@terma/opentui": ["@terma/opentui@workspace:packages/opentui"],
-
-    "@terma/site": ["@terma/site@workspace:site"],
-
-    "@terma/test": ["@terma/test@workspace:packages/test"],
 
     "@tybys/wasm-util": ["@tybys/wasm-util@0.10.5", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA=="],
 
@@ -1219,6 +1222,8 @@
 
     "@oxc-parser/binding-wasm32-wasi/@emnapi/runtime": ["@emnapi/runtime@1.11.1", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-vgj7R3y3Wgx24IQaGPA/R6YFXLHVMOZ0uVEyIQPaWs+rd1AzfEMXlAC22FYwO1XkKR6NPsq7mUandH8oIRdZFw=="],
 
+    "@reyamira/terma-site/typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
+
     "@solid-primitives/a11y/@solid-primitives/utils": ["@solid-primitives/utils@7.1.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-bAO25x1gex6vdH7mnL5WKqCYFnzSVWIrvglF7xH2As2C6NvWk2rfMwuw7Fv1bEGQWVE95s1GujPZ70E60Ek9sg=="],
 
     "@solid-primitives/clipboard/@solid-primitives/utils": ["@solid-primitives/utils@7.1.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-bAO25x1gex6vdH7mnL5WKqCYFnzSVWIrvglF7xH2As2C6NvWk2rfMwuw7Fv1bEGQWVE95s1GujPZ70E60Ek9sg=="],
@@ -1256,8 +1261,6 @@
     "@solid-primitives/storage/@solid-primitives/utils": ["@solid-primitives/utils@7.1.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-bAO25x1gex6vdH7mnL5WKqCYFnzSVWIrvglF7xH2As2C6NvWk2rfMwuw7Fv1bEGQWVE95s1GujPZ70E60Ek9sg=="],
 
     "@solid-primitives/trigger/@solid-primitives/utils": ["@solid-primitives/utils@7.1.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-bAO25x1gex6vdH7mnL5WKqCYFnzSVWIrvglF7xH2As2C6NvWk2rfMwuw7Fv1bEGQWVE95s1GujPZ70E60Ek9sg=="],
-
-    "@terma/site/typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 
     "@vitest/mocker/magic-string": ["magic-string@1.4.5", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.6.0" } }, "sha512-oLLC2+YvQUfAa+vxoufE/yc1icb87M9iXIRqAoR/2EhE/8cb3SF/+Gi0c2By1B+5Vz2e2vQtUvHiu1+63Znh+w=="],
 

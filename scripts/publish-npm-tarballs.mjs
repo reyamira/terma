@@ -6,9 +6,10 @@ import { nativePackages } from "./native-packages.mjs"
 const directory = resolve(process.argv[2] ?? "npm-artifacts")
 const checkOnly = process.argv.includes("--check")
 const files = (await readdir(directory)).filter((file) => file.endsWith(".tgz"))
-const clientPackage = "@terma/test"
-const opentuiPackage = "@terma/opentui"
-const expected = [clientPackage, opentuiPackage, ...nativePackages.map((entry) => entry.name)]
+const clientPackage = "@reyamira/terma-test"
+const cliPackage = "@reyamira/terma"
+const opentuiPackage = "@reyamira/terma-opentui"
+const expected = [clientPackage, cliPackage, opentuiPackage, ...nativePackages.map((entry) => entry.name)]
 const tarballs = new Map()
 for (const file of files) {
   const manifest = manifestOf(resolve(directory, file))
@@ -18,7 +19,7 @@ for (const file of files) {
   if (tarballs.has(manifest.name)) {
     throw new Error(`duplicate npm tarball for ${manifest.name}`)
   }
-  tarballs.set(manifest.name, { file, version: manifest.version })
+  tarballs.set(manifest.name, { file, version: manifest.version, optionalDependencies: manifest.optionalDependencies })
 }
 for (const name of expected) {
   if (!tarballs.has(name)) throw new Error(`missing npm tarball for ${name}`)
@@ -27,9 +28,17 @@ const versions = new Set([...tarballs.values()].map(({ version }) => version))
 if (versions.size !== 1) {
   throw new Error(`npm package versions are not aligned: ${[...versions].join(", ")}`)
 }
+const version = [...versions][0]
+const expectedDependencies = nativePackages.map(({ name }) => [name, version]).sort()
+for (const name of [clientPackage, cliPackage]) {
+  const dependencies = Object.entries(tarballs.get(name).optionalDependencies ?? {}).sort()
+  if (JSON.stringify(dependencies) !== JSON.stringify(expectedDependencies)) {
+    throw new Error(`${name} must depend on exactly the four native packages at the release version`)
+  }
+}
 // Publish the new adapter first so a missing first-release OIDC binding cannot partially publish
 // the established fixed group. Exact versions already present are skipped on retries.
-for (const name of [opentuiPackage, ...nativePackages.map((entry) => entry.name), clientPackage]) {
+for (const name of [opentuiPackage, ...nativePackages.map((entry) => entry.name), cliPackage, clientPackage]) {
   const { file, version } = tarballs.get(name)
   if (!checkOnly && !isPublished(name, version)) publish(resolve(directory, file))
 }

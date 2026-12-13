@@ -1,9 +1,9 @@
-# @terma/test
+# @reyamira/terma-test
 
 Control terminal applications from TypeScript tests with keyboard input, stable screen snapshots, semantic controls, and failure evidence.
 
 For the 0.7.0 preview, [install from source](../../docs/install.md#typescript-and-vitest).
-After publication, use `npm install -D @terma/test vitest`. The client selects the native executable for macOS or GNU/Linux on arm64 and x64.
+After publication, use `npm install -D @reyamira/terma-test vitest`. The client selects the native executable for macOS or GNU/Linux on arm64 and x64.
 
 ## First Test
 
@@ -12,7 +12,7 @@ This POSIX shell reads a number and displays the next value.
 
 ```ts
 import { expect, test } from "vitest"
-import { Terma } from "@terma/test"
+import { Terma } from "@reyamira/terma-test"
 
 test("updates a value after keyboard input", async () => {
   await using terminal = await Terma.make()
@@ -54,7 +54,7 @@ For an application with a [semantic provider](../opentui/README.md), launch with
 
 ```ts
 import { expect } from "vitest"
-import { extendTermaMatchers } from "@terma/test/vitest"
+import { extendTermaMatchers } from "@reyamira/terma-test/vitest"
 
 extendTermaMatchers(expect)
 await using session = await terminal.launch({ command: ["my-tui"], host: "opentui" })

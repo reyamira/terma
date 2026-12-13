@@ -12,9 +12,9 @@ Run `terma --version` to check which binary is on `PATH`.
 
 ## Prepare The Version
 
-For v0.7.0, align the `reyamira-terma` Cargo package and all six npm packages in the `@terma` Changesets fixed group.
+For v0.7.0, align the `reyamira-terma` Cargo package and all seven npm packages in the `@reyamira` Changesets fixed group.
 Keep the Rust library target and executable named `terma`; the unrelated `terma` crate is not this project's package.
-The npm names are `@terma/test`, `@terma/opentui`, `@terma/darwin-arm64`, `@terma/darwin-x64`, `@terma/linux-arm64-gnu`, and `@terma/linux-x64-gnu`.
+The npm names are `@reyamira/terma`, `@reyamira/terma-test`, `@reyamira/terma-opentui`, `@reyamira/terma-darwin-arm64`, `@reyamira/terma-darwin-x64`, `@reyamira/terma-linux-arm64-gnu`, and `@reyamira/terma-linux-x64-gnu`.
 
 1. Record public-facing changes with Changesets before preparing a release.
 2. Run `bun run version-packages` when preparing the aligned package group.
@@ -37,7 +37,7 @@ cargo package -p reyamira-terma
 ```
 
 Validate packed artifacts in clean Bun and Node/Vitest consumers before release.
-Check native binary selection for each supported platform and the adapter against its supported OpenTUI versions.
+Check the global CLI, MCP over npx, native binary selection on each supported platform, and the adapter against its supported OpenTUI versions.
 Local source use must not depend on a renamed native package already existing in npm.
 
 ## Stage The Release Privately
@@ -62,7 +62,7 @@ Obtain explicit permission for each action before proceeding.
 Publishing is an irreversible external action and requires explicit release authorization.
 Before enabling publication, establish all of these conditions:
 
-- Verify registry identity and owner access for `reyamira-terma` and every package in the `@terma` fixed group.
+- Verify registry identity and owner access for `reyamira-terma` and every package in the `@reyamira` fixed group.
 - Verify package names, versions, contents, native optional dependencies, licenses, and repository metadata in the packed artifacts.
 - Confirm that package metadata and GitHub workflow settings identify `reyamira/terma`, not the upstream repository.
 - Confirm that the release workflow built and validated the exact approved commit with `publish=false`.
@@ -77,7 +77,7 @@ Revoke temporary bootstrap credentials after configuring trusted publishing.
 ## Verify The Published Release
 
 After authorized publication, install the published artifacts in clean consumers before announcing availability.
-Verify `reyamira-terma` installation, the `terma` CLI version, native npm selection, and the supported Bun and Node consumers.
+Verify `reyamira-terma` installation, `npm install -g @reyamira/terma`, `npx @reyamira/terma@0.7.0 --version`, native npm selection, and the supported Bun and Node consumers.
 Verify the [picker workflow](../README.md#try-a-task) and the [TypeScript test](../packages/test/README.md).
 Only after these installation checks pass, align the source documentation and site with the verified installation commands.
 Update the [README](../README.md#install) and [installation guide](install.md) together.

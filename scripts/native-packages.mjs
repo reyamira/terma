@@ -7,10 +7,10 @@ import { pathToFileURL } from "node:url"
 const repository = resolve(import.meta.dirname, "..")
 
 export const nativePackages = [
-  { target: "darwin-arm64", name: "@terma/darwin-arm64" },
-  { target: "darwin-x64", name: "@terma/darwin-x64" },
-  { target: "linux-arm64-gnu", name: "@terma/linux-arm64-gnu" },
-  { target: "linux-x64-gnu", name: "@terma/linux-x64-gnu" },
+  { target: "darwin-arm64", name: "@reyamira/terma-darwin-arm64" },
+  { target: "darwin-x64", name: "@reyamira/terma-darwin-x64" },
+  { target: "linux-arm64-gnu", name: "@reyamira/terma-linux-arm64-gnu" },
+  { target: "linux-x64-gnu", name: "@reyamira/terma-linux-x64-gnu" },
 ]
 
 export const runtimeTargets = {
