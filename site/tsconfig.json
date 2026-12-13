@@ -10,5 +10,5 @@
     "allowImportingTsExtensions": true,
     "types": ["bun", "vite/client", "@kobalte/solidbase/types"]
   },
-  "include": ["src", "scripts", "vite.config.ts"]
+  "include": ["src", "scripts", "orbit", "vite.config.ts"]
 }

@@ -46,9 +46,20 @@ function invalid(): never {
   throw new Error("This file is not a valid Terma replay.");
 }
 
+function validControl(value: unknown): boolean {
+  return record(value) && typeof value.id === "string" && typeof value.role === "string" &&
+    typeof value.label === "string" && typeof value.focused === "boolean" &&
+    typeof value.disabled === "boolean" && Array.isArray(value.actions) &&
+    value.actions.every(action => typeof action === "string");
+}
+
+function validToolCall(value: unknown): boolean {
+  return record(value) && typeof value.name === "string" && record(value.arguments);
+}
+
 /** Validate the versioned wire format without copying terminal snapshots. */
 export function parseReplay(value: unknown): Replay {
-  if (!record(value) || value.version !== 1 ||
+  if (!record(value) || value.version !== 2 ||
       !Number.isSafeInteger(value.cols) || (value.cols as number) <= 0 ||
       !Number.isSafeInteger(value.rows) || (value.rows as number) <= 0 ||
       !nonnegative(value.durationMs) || value.durationMs <= 0 ||
@@ -82,7 +93,9 @@ export function parseReplay(value: unknown): Replay {
     if (!record(step) || !nonnegative(step.atMs) || step.atMs < previous ||
         step.atMs > value.durationMs || (index === 0 && step.atMs !== 0) ||
         typeof step.title !== "string" || typeof step.detail !== "string" ||
-        typeof step.command !== "string") invalid();
+        typeof step.command !== "string" || !nonnegative(step.pane) || !Number.isSafeInteger(step.pane) ||
+        !Array.isArray(step.controls) || !step.controls.every(validControl) ||
+        !Array.isArray(step.mcp) || !step.mcp.length || !step.mcp.every(validToolCall)) invalid();
     previous = step.atMs;
   }
   return value as unknown as Replay;

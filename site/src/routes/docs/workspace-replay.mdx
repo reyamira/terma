@@ -1,26 +1,50 @@
 ---
-title: Inspect a recorded workspace
-description: See how a failing checkout test, an edit, and a passing test appear in one Terma workspace.
+title: Investigate a theme bug in Orbit
+description: Explore the terminal screen, semantic controls, CLI commands, and MCP calls for the same steps in a recorded Terma workspace.
 ---
 
 import TermaPlayer from '../../player/TermaPlayer'
 
-# Inspect a recorded workspace
+# Why won’t Orbit change themes?
 
-A checkout test fails in one pane. The editor stays open in the other. Select a step to compare the command with the terminal screen at that moment.
+“I picked Dawn, but the board is still dark. Can you fix it without closing my editor?”
 
-<TermaPlayer src="/replays/checkout.json" />
+<TermaPlayer src="/replays/orbit.json" />
 
-## What to look for
+## Compare the same action
 
-1. Read the failure before changing the calculation. Which result did the test expect?
-2. Check the editor pane. Verify that the change reached the file before running the test again.
-3. Read the new result in the test pane. The previous failure may still be visible in the scrollback.
+Jump to **Reproduce**. Switch views without leaving that moment:
+
+- **Screen** shows the result. The user chose Dawn, but Orbit reports `Applied: Midnight`.
+- **Semantics** lists the controls Orbit exposed to Terma, including the **Apply** button. The shell has no such controls.
+- **CLI** shows the command that activated the button by role and name, then waited for the result.
+- **MCP** shows the equivalent tool calls for an agent connected to Terma. The calls target the same pane.
+
+Now jump to **Verify**. The same button produces `Applied: Dawn`, and the terminal changes color. **Hand back** shows the task board with Dawn still active. Vim's `[+]` marks the developer's unsaved notes.
+
+## Try Orbit locally
+
+Orbit is a small project manager built with OpenTUI. From the repository root, after [installing Terma](/docs/install/) and Bun:
+
+```sh
+bun install --frozen-lockfile
+terma start orbit-demo --host opentui --cols 58 --rows 19 -- bun site/orbit/orbit.ts
+terma wait orbit-demo 'Task board'
+terma show orbit-demo --format semantic
+terma act orbit-demo activate --role button --label Settings
+terma act orbit-demo activate --role button --label Dawn
+terma act orbit-demo activate --role button --label Apply
+terma wait orbit-demo 'Applied: Dawn'
+terma show orbit-demo
+terma stop orbit-demo
+```
+
+Use an unused session name. Orbit defaults to a working theme map. The [recording script](https://github.com/reyamira/terma/blob/main/site/scripts/capture-orbit.ts) creates the broken map in a temporary directory.
 
 ## What the browser receives
 
-This example uses a scripted task with synthetic data. It plays timed, selectable terminal text and annotated commands. It does not open a shell or execute commands in your browser.
+This is a scripted investigation with fictional project data. Terma recorded a real workspace with Vim and Orbit. The player pairs selected frames with the controls available at each step, commands, and equivalent MCP requests. The pauses give you time to read. No shell or agent runs in your browser.
 
 A native `.terma` recording can contain typed input and output that never appears on the final screen. Keep raw recordings private. Review every exported frame and command before sharing them.
 
-[Start a workspace](/docs/workspaces/) or [record a session and export a video](/docs/sessions/#record-and-export-video).
+[Share a workspace](/docs/workspaces/) · [Find controls by name](/docs/semantic-controls/) · [Record a session](/docs/sessions/#record-and-export-video)

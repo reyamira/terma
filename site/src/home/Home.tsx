@@ -24,11 +24,11 @@ export default function Home() {
       </section>
       <section id="demo" aria-labelledby="demo-title">
         <div class="demo-heading">
-          <h2 id="demo-title">One failing test. Two panes.</h2>
+          <h2 id="demo-title">“Why won’t Orbit change themes?”</h2>
           <p class="fine">Recorded in Terma <span>·</span> No live shell</p>
         </div>
-        <TermaPlayer src="/replays/checkout.json" />
-        <div class="caption"><span>Choose a step to inspect the command and its result.</span><a href="/docs/workspace-replay/">About this replay <ArrowRight size={16} aria-hidden="true" /></a></div>
+        <TermaPlayer src="/replays/orbit.json" />
+        <div class="caption"><span>Pause at any step to compare the screen, controls, CLI commands, and MCP calls.</span><a href="/docs/workspace-replay/">Inside the replay <ArrowRight size={16} aria-hidden="true" /></a></div>
       </section>
       <section class="features" aria-label="What Terma does">
         <a href="/docs/sessions/"><span class="illustration" aria-hidden="true"><svg viewBox="0 0 56 44"><rect x="2" y="2" width="52" height="40" rx="5"/><path d="m10 14 9 8-9 8"/><path class="accent" d="M25 30h15"/></svg></span><h2>Operate <ArrowUpRight size={21} aria-hidden="true" /></h2><p>Read the screen an app actually draws. Send a key, click a menu, or answer a prompt.</p></a>

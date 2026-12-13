@@ -87,6 +87,8 @@ For live edits, use `bun run site:dev`. Edit the original files in `docs/` and `
 Restart the dev server after changing a guide. The agent page and `llms.txt` share the skill's CLI and MCP examples.
 The production build adds the Markdown guide index and Pagefind search. Check the skill archive at `/skills/terma.tar.gz` before distributing it.
 
-To refresh the checkout demo on a machine with Vim, Bash, and Node.js, run `bun site/scripts/capture-checkout.ts target/release/terma`. Review the generated frames and commands before sharing. Never add a raw recording to the public directory.
+Run `bun site/orbit/orbit.ts` to try the Orbit task board. To refresh the replay, install Vim, Bash, and `sed`. Run `bun site/scripts/capture-orbit.ts target/release/terma` from the repository root.
+
+The script opens a private workspace, creates a broken theme map, and fixes it through the app's pane. It checks the unsaved editor buffer and focus before cleanup. Review the frames, control labels, commands, and equivalent MCP calls in `site/public/replays/orbit.json` before sharing. Never add a raw recording to the public directory.
 
 Stop the server when finished. A local preview does not deploy the site.

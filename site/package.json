@@ -17,6 +17,7 @@
     "solid-js": "2.0.0-rc.16"
   },
   "devDependencies": {
+    "@opentui/core": "^0.9.17",
     "@solidjs/vite-plugin": "3.0.0-next.47",
     "@types/bun": "1.4.5",
     "@types/mdast": "^4.0.4",

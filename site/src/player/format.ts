@@ -9,9 +9,26 @@ export type Run = {
 }
 
 export type Frame = { atMs: number; lines: Run[][] }
-export type Step = { atMs: number; title: string; detail: string; command: string }
+export type Control = {
+  id: string
+  role: string
+  label: string
+  focused: boolean
+  disabled: boolean
+  actions: string[]
+}
+export type ToolCall = { name: string; arguments: Record<string, unknown> }
+export type Step = {
+  atMs: number
+  title: string
+  detail: string
+  pane: number
+  command: string
+  mcp: ToolCall[]
+  controls: Control[]
+}
 export type Replay = {
-  version: 1
+  version: 2
   cols: number
   rows: number
   durationMs: number
