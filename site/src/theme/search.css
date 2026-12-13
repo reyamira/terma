@@ -23,7 +23,11 @@ html:has(.terma-search-dialog[open]) { overflow: hidden; scrollbar-gutter: stabl
 .terma-search-link > span { min-width: 0 }
 .terma-search-link strong { display: block; font-size: 17px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere }
 .terma-search-link > svg { flex-shrink: 0; color: var(--muted) }
-.terma-search-excerpt { display: -webkit-box; margin-top: 4px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere }
+.terma-search-excerpt { display: block; margin-top: 4px; color: var(--muted); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere }
+.terma-search-link mark { padding: 0 .1em; border-radius: 2px; background: #f7d78b; color: var(--ink); font-weight: 750; -webkit-box-decoration-break: clone; box-decoration-break: clone }
+.terma-search-results > li:has(.terma-search-section) { padding-bottom: 8px }
+.terma-search-dialog .terma-search-section { margin-left: 12px; padding: 9px 12px; border-left: 2px solid #cfc7b5; border-radius: 0 5px 5px 0 }
+.terma-search-section strong { font-size: 15px; font-weight: 650 }
 .terma-search-recovery { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding: 4px 24px 24px; font-size: 14px }
 .terma-search-recovery button { padding: 6px 12px; border: var(--line); border-radius: 5px; font-weight: 650 }
 .terma-search-recovery button:hover { background: white }
@@ -38,6 +42,14 @@ html:has(.terma-search-dialog[open]) { overflow: hidden; scrollbar-gutter: stabl
   .terma-search-field input { font-size: 17px }
   .terma-search-status { padding-inline: 18px }
   .terma-search-results { padding-inline: 6px }
+  .terma-search-dialog .terma-search-link { gap: 12px; padding-block: 11px }
+  .terma-search-dialog .terma-search-section { margin-left: 8px; padding-block: 7px }
+  .terma-search-section strong { font-size: 14px }
+  .terma-search-section .terma-search-excerpt { margin-top: 2px; font-size: 13px }
   .terma-search-recovery, .terma-search-footer { padding-inline: 18px }
   .terma-search-footer { font-size: 10px }
 }
+.terma-search-more { display: block; width: 100%; min-height: 44px; margin-top: 10px; padding: 10px 16px; border: var(--line); border-radius: 5px; background: #ece7da; color: var(--ink); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer }
+.terma-search-more:hover { background: #e4dece }
+.terma-search-more:focus-visible { outline: 2px solid #a13209; outline-offset: -4px }
+.terma-search-more:disabled { cursor: progress; opacity: .65 }

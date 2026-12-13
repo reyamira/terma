@@ -15,6 +15,7 @@ export default function Layout(props: ParentProps) {
   const agents = () => /^\/agents\/?$/.test(location.pathname)
   const docs = () => /^\/docs(?:\/|$)/.test(location.pathname)
   const canonical = () => new URL(location.pathname.replace(/\/?$/, '/'), config().siteUrl).href
+  const searchTitle = () => (docs() || agents()) && !frontmatter()?.notFound ? page()?.frontmatter.title : undefined
   return (
     <>
       <Show when={!frontmatter()?.notFound} fallback={<Meta name="robots" content="noindex" />}>
@@ -38,7 +39,9 @@ export default function Layout(props: ParentProps) {
           {import.meta.env.PROD && <Search />}
         </nav>
       </header>
-      <main class="wrap" id="main">
+      <main class="wrap" id="main" data-title={searchTitle()} data-description={searchTitle() ? page()?.frontmatter.description : undefined}
+        data-pagefind-meta={searchTitle() ? 'title[data-title], description[data-description]' : undefined}
+        data-pagefind-filter={searchTitle() ? 'name[data-title]' : undefined}>
         <Show when={!docs() || frontmatter()?.notFound} fallback={<Guide>{props.children}</Guide>}>
           <Show when={!frontmatter()?.notFound} fallback={<article class="prose" data-pagefind-ignore="" style={{ margin: '80px 0' }}>{props.children}</article>}>
             {props.children}

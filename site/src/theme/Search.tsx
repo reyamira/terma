@@ -2,11 +2,15 @@ import { ArrowDown, ArrowUp, ArrowUpRight, Search as SearchIcon, X } from '@luci
 import { useLocation } from '@solidjs/router'
 import { Portal } from '@solidjs/web'
 import { For, Show, createEffect, createSignal, createUniqueId, onSettled } from 'solid-js'
+import SearchResult, { type SearchHit } from './SearchResult'
 import './search.css'
 
-type SearchHit = { url: string; meta: { title?: string }; plain_excerpt: string }
+type PageMatch = { id: string; data: () => Promise<SearchHit> }
+type NameFilter = { name: string } | { heading: string }
 type Pagefind = {
-  search: (query: string) => Promise<{ results: { data: () => Promise<SearchHit> }[] }>
+  options: (options: { excerptLength: number; excerptEllipsis: string; ranking: { metaWeights: Record<string, number> } }) => Promise<void>
+  filters: () => Promise<{ name: Record<string, number>; heading: Record<string, number> }>
+  search: (query: string | null, options?: { filters: NameFilter }) => Promise<{ results: PageMatch[] }>
 }
 type SearchState = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -15,11 +19,33 @@ const quickLinks = [
   { title: 'Connect over MCP', url: '/docs/#connect-over-mcp', detail: 'Connect your agent to Terma.' },
   { title: 'Share a workspace', url: '/docs/workspaces/', detail: 'Work together in one live workspace.' },
 ]
-const resultLimit = 12
+const batchSize = 5
 
-// Pagefind encodes plain excerpts. Decode text only; never insert its HTML into the page.
-function excerptText(excerpt: string) {
-  return new DOMParser().parseFromString(excerpt, 'text/html').body.textContent ?? ''
+async function loadPagefind() {
+  // Pagefind writes its runtime after Vite has rendered the site.
+  const bundle = new URL('/pagefind/pagefind.js', document.baseURI).href
+  const api = await import(/* @vite-ignore */ bundle) as Pagefind
+  await api.options({ excerptLength: 18, excerptEllipsis: '…', ranking: { metaWeights: { label: 5, aliases: 2 } } })
+  const { name, heading } = await api.filters()
+  const names = new Map<string, NameFilter>()
+  for (const value of Object.keys(heading)) names.set(value.toLowerCase(), { heading: value })
+  for (const value of Object.keys(name)) names.set(value.toLowerCase(), { name: value })
+
+  return async (term: string) => {
+    const key = term.replace(/^"(.+)"$/, '$1').trim().replace(/\s+/g, ' ').toLowerCase()
+    const filters = names.get(key)
+    if (!filters) return (await api.search(term)).results
+
+    // Quoted searches can miss metadata. Find exact names without loading every page.
+    const [{ results }, pinned] = await Promise.all([api.search(term), api.search(null, { filters })])
+    const exact = 'name' in filters ? filters.name : filters.heading
+    for (const match of pinned.results) {
+      const index = results.findIndex(page => page.id === match.id)
+      const page = index < 0 ? match : results.splice(index, 1)[0]
+      results.unshift({ id: page.id, data: async () => ({ ...await page.data(), matchedName: exact }) })
+    }
+    return results
+  }
 }
 
 export default function Search() {
@@ -31,40 +57,58 @@ export default function Search() {
   let returnFocus: HTMLElement | null = null
   let timer: number | undefined
   let request = 0
-  let pagefind: Promise<Pagefind> | undefined
+  let pagefind: ReturnType<typeof loadPagefind> | undefined
   const [query, setQuery] = createSignal('')
   const [state, setState] = createSignal<SearchState>('idle')
   const [results, setResults] = createSignal<SearchHit[]>([])
-  const [total, setTotal] = createSignal(0)
+  const [matches, setMatches] = createSignal<PageMatch[]>([])
+  const hasMore = () => results().length < matches().length
   const blank = () => !query().trim()
   const status = () => {
     if (blank()) return 'Quick links'
-    if (state() === 'loading') return 'Searching the documentation…'
-    if (state() === 'error') return 'Search could not load. Check your connection and try again.'
-    if (!total()) return `No results for “${query().trim()}”. Try a different term.`
-    return total() > resultLimit
-      ? `Showing ${resultLimit} of ${total()} results. Refine your search for more specific results.`
-      : `${total()} ${total() === 1 ? 'result' : 'results'}`
+    const count = results().length
+    if (state() === 'loading') return count ? 'Loading more results…' : 'Searching the documentation…'
+    if (state() === 'error') return count ? 'Could not load more results.' : 'Search could not load. Check your connection and try again.'
+    if (!count) return `No results for “${query().trim()}”. Try a different term.`
+    return hasMore() ? `Showing ${count} of ${matches().length} pages` : `${count} ${count === 1 ? 'page' : 'pages'}`
   }
 
-  async function search(term: string, current: number) {
+  async function search(term: string, current: number, offset = 0) {
     try {
-      // Pagefind writes its runtime after Vite has rendered the site.
-      const bundle = new URL('/pagefind/pagefind.js', document.baseURI).href
-      const api = await (pagefind ??= import(/* @vite-ignore */ bundle) as Promise<Pagefind>)
+      let pages = matches()
+      if (!offset) {
+        const findPages = await (pagefind ??= loadPagefind())
+        if (current !== request) return
+        pages = await findPages(term)
+        if (current !== request) return
+        setMatches(pages)
+      }
+      const batch = pages.slice(offset, offset + batchSize)
+      const hits = await Promise.all(batch.map(page => page.data()))
       if (current !== request) return
-      const response = await api.search(term)
-      if (current !== request) return
-      const hits = await Promise.all(response.results.slice(0, resultLimit).map(result => result.data()))
-      if (current !== request) return
-      setResults(hits.map(hit => ({ url: hit.url, meta: hit.meta, plain_excerpt: excerptText(hit.plain_excerpt) })))
-      setTotal(response.results.length)
+      const moveFocus = offset > 0 && document.activeElement === links.querySelector('button')
+      setResults(previous => offset ? [...previous, ...hits] : hits)
       setState('ready')
+      if (moveFocus) {
+        requestAnimationFrame(() => {
+          if (current === request && dialog.open) links.children[offset]?.querySelector('a')?.focus()
+        })
+      }
     } catch {
       if (current !== request) return
-      pagefind = undefined
+      if (!offset) pagefind = undefined
       setState('error')
     }
+  }
+
+  function loadMore() {
+    if (!hasMore() || state() === 'loading') return
+    setState('loading')
+    void search(query().trim(), ++request, results().length)
+  }
+
+  function scrollResults() {
+    if (state() === 'ready' && links.scrollHeight - links.scrollTop - links.clientHeight < 120) loadMore()
   }
 
   function updateQuery(value: string) {
@@ -72,7 +116,8 @@ export default function Search() {
     clearTimeout(timer)
     setQuery(value)
     setResults([])
-    setTotal(0)
+    setMatches([])
+    links.scrollTop = 0
     const term = value.trim()
     setState(term ? 'loading' : 'idle')
     if (term) timer = window.setTimeout(() => void search(term, current), 160)
@@ -104,9 +149,9 @@ export default function Search() {
       return
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
-    const items = Array.from(links.querySelectorAll<HTMLAnchorElement>('a[href]'))
+    const items = Array.from(links.querySelectorAll<HTMLElement>('a[href], button'))
     if (!items.length) return
-    const index = items.indexOf(document.activeElement as HTMLAnchorElement)
+    const index = items.indexOf(document.activeElement as HTMLElement)
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (event.target !== input && index < 0) return
       event.preventDefault()
@@ -166,16 +211,11 @@ export default function Search() {
         </label>
         <p class="terma-search-status" role="status" aria-live="polite" aria-atomic="true">{status()}</p>
         <ul ref={links} id={`${id}-results`} class="terma-search-results" aria-label={blank() ? 'Quick links' : 'Search results'}
-          aria-busy={state() === 'loading' ? 'true' : 'false'} onClick={event => {
+          aria-busy={state() === 'loading' ? 'true' : 'false'} onScroll={scrollResults} onClick={event => {
             if (event.target instanceof Element && event.target.closest('a')) close()
           }}>
           <Show when={blank()} fallback={
-            <For each={results()}>{hit => <li>
-              <a class="terma-search-link" href={hit.url}>
-                <span><strong>{hit.meta.title || hit.url}</strong><span class="terma-search-excerpt">{hit.plain_excerpt}</span></span>
-                <ArrowUpRight size={18} strokeWidth={1.75} aria-hidden="true" />
-              </a>
-            </li>}</For>
+            <For each={results()}>{hit => <SearchResult hit={hit} />}</For>
           }>
             <For each={quickLinks}>{link => <li>
               <a class="terma-search-link" href={link.url}>
@@ -184,8 +224,15 @@ export default function Search() {
               </a>
             </li>}</For>
           </Show>
+          <Show when={results().length && hasMore()}>
+            <li>
+              <button type="button" class="terma-search-more" aria-disabled={state() === 'loading' ? 'true' : 'false'} onClick={loadMore}>
+                {state() === 'error' ? 'Try again' : state() === 'loading' ? 'Loading…' : 'Load more results'}
+              </button>
+            </li>
+          </Show>
         </ul>
-        <Show when={state() === 'error' && !blank()}>
+        <Show when={state() === 'error' && !results().length}>
           <div class="terma-search-recovery">
             <button type="button" onClick={() => updateQuery(input.value)}>Try again</button>
             <a href="/docs/" onClick={close}>Browse documentation</a>

@@ -99,6 +99,12 @@ for (const file of files) {
   const source = (await readFile(resolve(repository, file.source), "utf8"))
     .replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
   const tree = markdown.parse(source);
+  // The standalone skill uses the product name. Give the website guide its full title.
+  if (file.slug === "agent-skill") {
+    const heading = tree.children.find(node => node.type === "heading" && node.depth === 1);
+    if (heading?.type !== "heading") throw new Error("Agent skill needs a page heading");
+    heading.children = [{ type: "text", value: "Terma agent skill" }];
+  }
   guides.set(file.source, { ...file, tree, headings: headingIds(tree) });
 }
 
@@ -192,7 +198,7 @@ for (const guide of guides.values()) {
   });
   await Promise.all(links);
   const heading = guide.tree.children.find((node) => node.type === "heading");
-  const title = guide.slug === "agent-skill" ? "Terma agent skill" : heading ? text(heading) : guide.slug;
+  const title = heading ? text(heading) : guide.slug;
   const description = descriptions[guide.slug];
   const frontmatter = `---\ntitle: ${JSON.stringify(title)}\ndescription: ${JSON.stringify(description)}\n---\n\n`;
   const output = frontmatter + escapeMdx(markdown.stringify(guide.tree));

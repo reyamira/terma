@@ -5,17 +5,29 @@ import { For, Show, type ParentProps } from 'solid-js'
 import CopyButton from './CopyButton'
 import './guide.css'
 
+// Keep searchable names next to the sidebar labels that readers see.
 const sections = {
-  'Start here': { '': 'Overview', install: 'Install Terma', 'workspace-replay': 'Explore a session' },
+  'Start here': {
+    '/docs/': ['Overview', 'Docs', 'Getting started'],
+    '/docs/install/': ['Install Terma', 'Install', 'Installation'],
+    '/docs/workspace-replay/': ['Explore a session', 'Replay', 'Orbit'],
+  },
   'Use Terma': {
-    'agent-skill': 'Agent skill', workspaces: 'Share a workspace', sessions: 'Sessions & recording',
-    mcp: 'MCP & events', 'tape-scripting': 'Tape scripts',
+    '/docs/agent-skill/': ['Agent skill', 'CLI skill', 'SKILL.md'],
+    '/docs/workspaces/': ['Share a workspace', 'Workspaces', 'Workspace', 'Panes'],
+    '/docs/sessions/': ['Sessions & recording', 'Sessions', 'Recording', 'Terminal video'],
+    '/docs/mcp/': ['MCP & events', 'MCP', 'Model Context Protocol', 'Events'],
+    '/docs/tape-scripting/': ['Tape scripts', 'Tapes'],
   },
   'Build & test': {
-    'typescript-client': 'TypeScript & Vitest', 'semantic-controls': 'Semantic controls',
-    'rust-library': 'Rust library', 'driver-protocol': 'Driver protocol', 'semantic-protocol': 'Semantic protocol',
+    '/docs/typescript-client/': ['TypeScript & Vitest', 'TypeScript client', 'Vitest', '@terma/test'],
+    '/docs/semantic-controls/': ['Semantic controls', 'Semantic actions', 'Locators'],
+    '/docs/rust-library/': ['Rust library', 'Rust API'],
+    '/docs/driver-protocol/': ['Driver protocol', 'JSON Lines driver'],
+    '/docs/semantic-protocol/': ['Semantic protocol', 'Semantic socket'],
   },
 }
+const pageNames = Object.fromEntries(Object.values(sections).flatMap(group => Object.entries(group)))
 
 function Navigation() {
   const location = useLocation()
@@ -23,10 +35,9 @@ function Navigation() {
     {Object.entries(sections).map(([section, items]) => (
       <div>
         <p class="nav-title">{section}</p>
-        {Object.entries(items).map(([slug, name]) => {
-          const path = slug ? `/docs/${slug}` : '/docs'
-          return <a href={`${path}/`} aria-current={location.pathname.replace(/\/$/, '') === path ? 'page' : undefined}>{name}</a>
-        })}
+        {Object.entries(items).map(([path, [label]]) =>
+          <a href={path} aria-current={location.pathname.replace(/\/?$/, '/') === path ? 'page' : undefined}>{label}</a>
+        )}
       </div>
     ))}
   </nav>
@@ -35,6 +46,7 @@ function Navigation() {
 export default function Guide(props: ParentProps) {
   const page = useCurrentPageData()
   const location = useLocation()
+  const names = () => pageNames[location.pathname.replace(/\/?$/, '/')]
   const markdown = useCopyPageMarkdown()
   return (
     <div class="guide">
@@ -46,6 +58,13 @@ export default function Guide(props: ParentProps) {
       </details>
       <div class="reading">
         <article class="prose" data-pagefind-body="">
+          <Show when={names()}>{entries => <>
+            <span hidden data-label={entries()[0]} data-aliases={entries().slice(1).join(', ')}
+              data-pagefind-meta="label[data-label], aliases[data-aliases]" />
+            <For each={entries().filter(name => name.toLowerCase() !== page()?.frontmatter.title?.toLowerCase())}>
+              {name => <span hidden data-pagefind-filter={`name:${name}`} />}
+            </For>
+          </>}</Show>
           <Show when={markdown.canCopy()}>
             <div class="guide-tools" data-pagefind-ignore="">
               <a class="markdown-action" href={toMarkdownPath(location.pathname)} target="_self"

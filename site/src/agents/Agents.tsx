@@ -18,7 +18,7 @@ export default function Agents() {
           <p>Copy this rule into <code>AGENTS.md</code> or your agent’s instructions.</p>
           <div class="snippet">
             <CopyButton label="Copy project instructions" text={instructions} />
-            <pre><code>{instructions}</code></pre>
+            <pre data-pagefind-weight="0.5"><code>{instructions}</code></pre>
           </div>
         </section>
         <section id="skill">

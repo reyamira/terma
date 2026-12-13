@@ -19,3 +19,12 @@ export function button(props: JSX.ButtonHTMLAttributes<HTMLButtonElement> & { 'd
     </button>
   )
 }
+
+// Some guides have a visible headline distinct from their page title.
+export function h1(props: JSX.HTMLAttributes<HTMLHeadingElement>) {
+  return <h1 {...props} data-pagefind-filter="heading" />
+}
+
+export function pre(props: JSX.HTMLAttributes<HTMLPreElement>) {
+  return <pre {...props} data-pagefind-weight="0.5" />
+}

@@ -31,7 +31,7 @@ export default function Recipes(props: { label: string; items: Recipe[] }) {
             <p>{item.body}</p>
             <div class="snippet">
               <CopyButton label="Copy snippet" text={item.code} />
-              <pre><code>{item.code}</code></pre>
+              <pre data-pagefind-weight="0.5"><code>{item.code}</code></pre>
             </div>
             <a class="more" href={item.href}>{item.link} <ArrowRight size={18} stroke-width={1.75} aria-hidden="true" /></a>
           </div>
