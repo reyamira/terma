@@ -91,4 +91,17 @@ Run `bun site/orbit/orbit.ts` to try the Orbit task board. To refresh the replay
 
 The script opens a private workspace, creates a broken theme map, and fixes it through the app's pane. It checks the unsaved editor buffer and focus before cleanup. Review the frames, control labels, commands, and equivalent MCP calls in `site/public/replays/orbit.json` before sharing. Never add a raw recording to the public directory.
 
+The homepage film and the interactive documentation replay use separate captures. The site build serves the finished film without running HyperFrames. To recreate the film from the repository root with FFmpeg, Chrome, and the release binary:
+
+```bash
+bun site/film/capture.ts target/release/terma
+bun site/film/score.ts
+npx hyperframes@0.10.40 check site/film
+npx hyperframes@0.10.40 render site/film --quality delivery --crf 18 -o site/film/renders/orbit.mp4
+ffmpeg -i site/film/renders/orbit.mp4 -c copy -movflags +faststart site/public/replays/orbit.mp4
+ffmpeg -ss 15 -i site/public/replays/orbit.mp4 -frames:v 1 -quality 90 site/public/replays/orbit.webp
+```
+
+Review the output before replacing the public files. The chat is scripted. Orbit's screen, focus changes, and theme checks come from an isolated Terma session. Edit the scenes in `site/film/compositions/` and adjust sound cues in `site/film/score.ts` when changing the timing.
+
 Stop the server when finished. A local preview does not deploy the site.

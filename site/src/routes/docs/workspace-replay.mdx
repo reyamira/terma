@@ -1,13 +1,22 @@
 ---
 title: Investigate a theme bug in Orbit
-description: Explore the terminal screen, semantic controls, CLI commands, and MCP calls for the same steps in a recorded Terma workspace.
+description: Explore an expanded workspace version of the Orbit theme fix, with Vim notes, terminal screens, semantic controls, CLI commands, and MCP calls.
 ---
 
 import TermaPlayer from '../../player/TermaPlayer'
 
 # Why won’t Orbit change themes?
 
-“I picked Dawn, but the board is still dark. Can you fix it without closing my editor?”
+The [homepage film](/#demo) shows an Orbit theme fix in 54 seconds. Its agent chat is scripted; its terminal actions and results are real.
+
+This interactive replay expands that example into a shared workspace:
+
+- **Left: Vim notes.** The developer keeps unsaved notes open while the agent investigates. This pane shows why a persistent workspace matters: the fix must not close or overwrite the developer’s work.
+- **Right: Orbit.** The agent targets the app’s pane to reproduce the theme bug, fix its mapping, restart it, and verify the result.
+
+The request here adds a workspace constraint: “I picked Dawn, but the board is still dark. Can you fix it without closing my editor?”
+
+Use the player to inspect recorded screens, controls, commands, and equivalent MCP calls. It does not run a shell or agent in your browser.
 
 <TermaPlayer src="/replays/orbit.json" />
 
@@ -43,7 +52,9 @@ Use an unused session name. Orbit defaults to a working theme map. The [recordin
 
 ## What the browser receives
 
-This is a scripted investigation with fictional project data. Terma recorded a real workspace with Vim and Orbit. The player pairs selected frames with the controls available at each step, commands, and equivalent MCP requests. The pauses give you time to read. No shell or agent runs in your browser.
+The homepage film and this expanded workspace replay tell a scripted investigation with fictional project data. The film has music and typing effects, with no speech. Its [text description](/#demo) explains the visual story.
+
+For this replay, Terma recorded a real workspace with Vim and Orbit. The player pairs selected frames with the controls available at each step, commands, and equivalent MCP requests. The pauses give you time to read. The MCP view explains an alternative interface; it does not imply that a browser agent made these calls.
 
 A native `.terma` recording can contain typed input and output that never appears on the final screen. Keep raw recordings private. Review every exported frame and command before sharing them.
 

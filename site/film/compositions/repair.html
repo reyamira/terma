@@ -1,0 +1,67 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0 }
+    #workbench { position: absolute; inset: 0; background: var(--accent); padding: 134px 222px }
+    #read-file { height: 590px; border-radius: 27px; background: var(--paper); border: 5px solid; box-shadow: 12px 12px var(--ink); overflow: hidden }
+    #file-heading { height: 124px; border-bottom: 4px solid; display: flex; align-items: center; padding: 0 74px; gap: 36px; font-size: 54px; font-weight: 710 }
+    #file-heading svg { width: 54px }
+    #file-heading code { margin-left: auto; font-size: 42px }
+    #file-body { padding-top: 38px }
+    #file-body code { display: flex; padding: 0 80px; align-items: center; height: 96px; font-size: 64px; white-space: pre }
+    #file-body b { font-weight: 400; color: #254595 }
+    #file-body em { font-style: normal; color: #973421 }
+    #file-body b, #file-body em { display: block }
+    #file-body .indent { padding-left: 154px }
+    #mapping { position: relative }
+    #replacement { position: absolute; inset: 0; background: #bfe7cb }
+    #file-body #replacement em { color: #155330 }
+    #edit-note { position: relative; margin-top: 80px; font-size: 70px; font-weight: 700; letter-spacing: -.035em }
+    #edit-note div { position: absolute; inset: 0 auto auto 0 }
+    #restart { position: absolute; inset: 0; background: var(--night); color: var(--paper); display: flex; align-items: center; justify-content: center; gap: 40px; font-size: 80px; font-weight: 620 }
+    #restart svg { width: 100px; color: var(--accent) }
+  </style>
+  <div id="root" data-composition-id="repair" data-width="1920" data-height="1080">
+    <div id="workbench">
+      <div id="read-file">
+        <div id="file-heading">
+          <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="M14 2H5v20h14V7zM14 2v5h5M9 12h6m-6 4h4"/></svg>
+          <span id="operation">Read file</span><code>themes.json</code>
+        </div>
+        <div id="file-body">
+          <code>{</code>
+          <code class="indent"><b>"Midnight"</b>: <em>"Midnight"</em>,</code>
+          <div id="mapping" data-layout-allow-overlap>
+            <code class="indent" id="bad-line"><b>"Dawn"</b>: <em>"Midnight"</em></code>
+            <code class="indent" id="replacement"><b>"Dawn"</b>: <em>"Dawn"</em></code>
+          </div>
+          <code>}</code>
+        </div>
+      </div>
+      <div id="edit-note">
+        <div id="cause">Both choices point to Midnight.</div>
+        <div id="change">Point Dawn to its own palette.</div>
+      </div>
+    </div>
+    <div id="restart"><svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 1 1 1 6m-1-6V4m0 7h7"/></svg>Restart Orbit in Terma</div>
+  </div>
+  <script>
+    const tl = gsap.timeline({paused:true})
+    tl.fromTo('#workbench', {clipPath:'inset(100% 0 0)'}, {clipPath:'inset(0% 0 0)',duration:.54,ease:'power3.inOut'}, 0)
+      .fromTo('#read-file', {y:320}, {y:0,duration:.69,ease:'power4.out'}, .24)
+      .fromTo('#file-body code:not(#replacement)', {opacity:0,x:-36}, {opacity:1,x:0,stagger:.15,duration:.33,ease:'power3.out'}, .7)
+      .to('#bad-line', {backgroundColor:'#ffc6b3',duration:.34}, 2.1)
+      .fromTo('#cause', {opacity:0,x:-48}, {opacity:1,x:0,duration:.43,ease:'power4.out'}, 2.55)
+      .to('#cause', {opacity:0,y:-36,duration:.22,ease:'power2.in'}, 4.64)
+      .set('#operation', {textContent:'Edit file'}, 5)
+      .fromTo('#change', {opacity:0,y:46}, {opacity:1,y:0,duration:.46,ease:'power4.out'}, 5)
+      .to('#bad-line em', {textDecoration:'line-through'}, 5.02)
+      .fromTo('#replacement', {clipPath:'inset(0 100% 0 0)'}, {clipPath:'inset(0 0% 0 0)',duration:.79,ease:'power2.inOut'}, 5.61)
+      .set('#bad-line', {opacity:0}, 6.41)
+      .set('#operation', {textContent:'Saved'}, 6.56)
+      .fromTo('#restart', {clipPath:'inset(0 0 100%)'}, {clipPath:'inset(0 0 0%)',duration:.58,ease:'power3.inOut'}, 8)
+      .fromTo('#restart svg', {rotation:-330}, {rotation:0,duration:1.14,ease:'power3.out'}, 8.3)
+      .to('#restart', {opacity:0,duration:.35}, 10.12)
+      .set('#workbench', {opacity:0}, 8.64)
+    window.__timelines.repair = tl
+  </script>
+</template>

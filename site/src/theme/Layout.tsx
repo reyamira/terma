@@ -25,13 +25,13 @@ export default function Layout(props: ParentProps) {
       <Meta property="og:type" content={docs() ? 'article' : 'website'} />
       <Meta property="og:title" content={metaTitle()} />
       <Meta property="og:description" content={page()?.frontmatter.description ?? config().description} />
-      <Meta property="og:image" content={new URL('/assets/terminal.webp', config().siteUrl).href} />
+      <Meta property="og:image" content={new URL(location.pathname === '/' ? '/replays/orbit.webp' : '/assets/terminal.webp', config().siteUrl).href} />
       <Meta name="twitter:card" content="summary_large_image" />
       <a class="skip" href="#main">Skip to content</a>
       <header class="mast wrap" id="top">
         <a class="brand" href="/"><img src="/assets/mark.svg" alt="" width="42" height="38" />Terma</a>
         <nav aria-label="Main">
-          <a class="section-link" href="/#demo" aria-current={location.pathname === '/' && location.hash === '#demo' ? 'location' : 'false'}>Replay</a>
+          <a class="section-link" href="/#demo" aria-current={location.pathname === '/' && location.hash === '#demo' ? 'location' : 'false'}>Film</a>
           <a href="/agents/" aria-current={agents() ? 'page' : undefined}>For agents</a>
           <a href="/docs/" aria-current={docs() ? 'location' : undefined}>Docs</a>
           <a class="github section-link" href="https://github.com/reyamira/terma">GitHub <ArrowUpRight size={17} aria-hidden="true" /></a>

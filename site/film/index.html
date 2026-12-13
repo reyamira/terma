@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-composition-variables='[{"id":"accent","type":"color","label":"Agent orange","default":"#ff602b"}]'>
+<head>
+  <meta charset="utf-8">
+  <title>Terma — One theme bug</title>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+  <style>
+    @font-face { font-family: Tight; src: url(assets/inter-tight.woff2); font-weight: 100 900 }
+    @font-face { font-family: Plex; src: url(assets/ibm-plex-mono.woff2) }
+    :root { --ink: #191b1a; --paper: #f8f5ec; --night: #101827; --accent: #ff602b }
+    * { margin: 0; box-sizing: border-box }
+    body { background: var(--paper); color: var(--ink); font: 550 56px/1.14 Tight; letter-spacing: -.035em }
+    #root { position: absolute; inset: 0; overflow: hidden }
+    .scene { position: absolute; inset: 0; overflow: hidden }
+    code { font: 400 38px/1.4 Plex; letter-spacing: -.025em }
+    .speaker { display: flex; align-items: center; gap: 22px; font-weight: 740; font-size: 44px; letter-spacing: -.025em }
+    .speaker svg { width: 70px; height: 70px; border-radius: 16px; background: var(--accent); padding: 11px; stroke-width: 2.6; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round }
+    .speaker.you svg { background: var(--ink); color: var(--paper); stroke-width: 2 }
+    .thread { position: absolute; left: 242px; width: 1436px }
+    .message { padding: 32px 0 0 92px; font-size: 72px; line-height: 1.13; font-weight: 610 }
+    .cursor::after { content: ''; display: inline-block; vertical-align: -.1em; width: .095em; height: 1.02em; background: var(--accent); margin-left: 6px }
+  </style>
+</head>
+<body>
+  <main id="root" data-composition-id="main" data-duration="54" data-start="0" data-width="1920" data-height="1080" data-fps="30">
+    <div class="scene clip" id="request" data-composition-id="request" data-composition-src="compositions/request.html" data-start="0" data-duration="10" data-track-index="0" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+    <div class="scene clip" id="session" data-composition-id="session" data-composition-src="compositions/session.html" data-start="10" data-duration="36" data-track-index="0" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+    <div class="scene clip" id="repair" data-composition-id="repair" data-composition-src="compositions/repair.html" data-start="23.5" data-duration="10.5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080" style="z-index:2"></div>
+    <div class="scene clip" id="reply" data-composition-id="reply" data-composition-src="compositions/reply.html" data-start="46" data-duration="8" data-track-index="0" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+    <audio class="clip" id="score" src="assets/score.wav" data-start="0" data-duration="54" data-track-index="2"></audio>
+  </main>
+  <script>
+    window.__timelines = window.__timelines || {}
+    window.__timelines.main = gsap.timeline({paused:true})
+  </script>
+</body>
+</html>

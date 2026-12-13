@@ -1,10 +1,30 @@
 import { ArrowDown, ArrowRight, ArrowUpRight, Play } from '@lucide/solid'
-import TermaPlayer from '../player/TermaPlayer'
+import { createSignal } from 'solid-js'
 import Recipes from './Recipes'
 import { examples, prompts, setup } from './workflows'
 import './home.css'
 
 export default function Home() {
+  let film!: HTMLVideoElement
+  const [playbackNotice, setPlaybackNotice] = createSignal('')
+  const [started, setStarted] = createSignal(false)
+
+  async function playFilm(event: MouseEvent) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (event.currentTarget instanceof HTMLAnchorElement && event.currentTarget.hash !== '#demo') {
+      event.preventDefault()
+    } else if (location.hash === '#demo') {
+      film.scrollIntoView({ block: 'center' })
+    }
+    setStarted(true)
+    try {
+      await film.play()
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      setPlaybackNotice('Playback did not start. Use the video’s Play control to try again.')
+    }
+  }
+
   return (
     <div class="home">
       <section class="hero" aria-labelledby="headline">
@@ -14,8 +34,8 @@ export default function Home() {
           <p class="lede">Terma gives AI agents a persistent workspace to run interactive apps, work across panes, and verify what changed on screen. Join the same session anytime.</p>
           <div class="actions">
             <a class="button primary" href="#install">Get started <ArrowDown size={20} aria-hidden="true" /></a>
-            <a class="button" href="#demo" onClick={() => document.querySelector('#demo [data-player]')?.dispatchEvent(new Event('terma:play'))}>
-              <Play size={18} fill="currentColor" aria-hidden="true" />Watch replay
+            <a class="button" href="#demo" onClick={playFilm}>
+              <Play size={18} fill="currentColor" aria-hidden="true" />Watch film
             </a>
           </div>
           <p class="fine">macOS &amp; Linux <span>·</span> CLI &amp; MCP <span>·</span> MIT license</p>
@@ -25,10 +45,43 @@ export default function Home() {
       <section id="demo" aria-labelledby="demo-title">
         <div class="demo-heading">
           <h2 id="demo-title">“Why won’t Orbit change themes?”</h2>
-          <p class="fine">Recorded in Terma <span>·</span> No live shell</p>
+          <p class="fine">54 seconds <span>·</span> Recorded with Terma</p>
         </div>
-        <TermaPlayer src="/replays/orbit.json" />
-        <div class="caption"><span>Pause at any step to compare the screen, controls, CLI commands, and MCP calls.</span><a href="/docs/workspace-replay/">Inside the replay <ArrowRight size={16} aria-hidden="true" /></a></div>
+        <div class="film-stage">
+          <video
+            ref={film}
+            class="demo-film"
+            src="/replays/orbit.mp4"
+            poster="/replays/orbit.webp"
+            width="1920"
+            height="1080"
+            preload="none"
+            playsinline
+            controls={started()}
+            aria-label="An agent fixes Orbit’s theme switcher with Terma"
+            aria-describedby="film-caption"
+            onPlay={() => setPlaybackNotice('')}
+          >
+            <a href="/replays/orbit.mp4">Download the film</a> or read the film description below.
+          </video>
+          <a hidden={started()} class="film-play" href="/replays/orbit.mp4" onClick={playFilm} aria-label="Play the Orbit film">
+            <span><Play fill="currentColor" aria-hidden="true" /></span>
+          </a>
+        </div>
+        <p class="film-notice" role="status" hidden={!playbackNotice()}>{playbackNotice()}</p>
+        <div class="caption"><span id="film-caption">A real terminal session with scripted agent chat. Music and typing effects only; no speech.</span><a href="/docs/workspace-replay/">Explore this session <ArrowRight size={16} aria-hidden="true" /></a></div>
+        <details class="film-description">
+          <summary>Read the film description</summary>
+          <ol>
+            <li>A person asks an agent to fix Orbit: choosing Dawn leaves the task board dark.</li>
+            <li>The agent uses the shell to run Terma and finds Orbit’s controls by name.</li>
+            <li>The agent selects Dawn and applies it. Orbit shows Dawn selected, but Midnight applied. The visible result proves the bug.</li>
+            <li>The agent corrects the theme mapping in <code>themes.json</code>, then restarts Orbit.</li>
+            <li>The agent applies Dawn, then Midnight, and checks each visible result before reporting the fix.</li>
+          </ol>
+          <p>The chat tells a scripted story; the terminal actions and results are real. No shell or agent runs in your browser.</p>
+          <p>The documentation expands the example into a shared workspace, with Vim notes beside Orbit and inspectable commands and controls.</p>
+        </details>
       </section>
       <section class="features" aria-label="What Terma does">
         <a href="/docs/sessions/"><span class="illustration" aria-hidden="true"><svg viewBox="0 0 56 44"><rect x="2" y="2" width="52" height="40" rx="5"/><path d="m10 14 9 8-9 8"/><path class="accent" d="M25 30h15"/></svg></span><h2>Operate <ArrowUpRight size={21} aria-hidden="true" /></h2><p>Read the screen an app actually draws. Send a key, click a menu, or answer a prompt.</p></a>

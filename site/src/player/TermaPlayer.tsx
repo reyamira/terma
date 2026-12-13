@@ -33,7 +33,6 @@ export default function TermaPlayer(props: { src: string }) {
   let root!: HTMLDivElement;
   let viewport!: HTMLDivElement;
   let engine: PlaybackEngine | null = null;
-  let requestedPlay = false;
   let messageTimer: number | undefined;
   const id = createUniqueId();
   const [perspective, setPerspective] = createSignal<Perspective>("screen");
@@ -76,11 +75,6 @@ export default function TermaPlayer(props: { src: string }) {
     messageTimer = window.setTimeout(() => setNotice(""), 5000);
   }
 
-  function playRequested() {
-    if (document.hidden) return;
-    if (engine) engine.play();
-    else if (loading()) requestedPlay = true;
-  }
 
   function togglePlayback() {
     if (!engine) return;
@@ -162,12 +156,9 @@ export default function TermaPlayer(props: { src: string }) {
           unsubscribe = localEngine.subscribe(setState);
           setReplay(artifact);
           setLoading(false);
-          if (requestedPlay && !document.hidden) localEngine.play();
-          requestedPlay = false;
         } catch (failure) {
           if (cancelled) return;
           setLoading(false);
-          requestedPlay = false;
           setError(failure instanceof SyntaxError || (failure instanceof Error && failure.message === "This file is not a valid Terma replay.")
             ? "This file is not a valid Terma replay." : "The replay could not load. Check your connection and try again.");
         }
@@ -193,18 +184,15 @@ export default function TermaPlayer(props: { src: string }) {
     setCanFullscreen(typeof root.requestFullscreen === "function" && document.fullscreenEnabled);
     const visibilityChanged = () => {
       if (document.hidden) {
-        requestedPlay = false;
         engine?.pause();
       }
     };
     const fullscreenChanged = () => setFullscreen(document.fullscreenElement === root);
-    root.addEventListener("terma:play", playRequested);
     document.addEventListener("visibilitychange", visibilityChanged);
     document.addEventListener("fullscreenchange", fullscreenChanged);
     return () => {
       clearTimeout(messageTimer);
       observer.disconnect();
-      root.removeEventListener("terma:play", playRequested);
       document.removeEventListener("visibilitychange", visibilityChanged);
       document.removeEventListener("fullscreenchange", fullscreenChanged);
     };

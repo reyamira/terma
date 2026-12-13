@@ -6,7 +6,7 @@ import CopyButton from './CopyButton'
 import './guide.css'
 
 const sections = {
-  'Start here': { '': 'Overview', install: 'Install Terma', 'workspace-replay': 'Watch a session' },
+  'Start here': { '': 'Overview', install: 'Install Terma', 'workspace-replay': 'Explore a session' },
   'Use Terma': {
     'agent-skill': 'Agent skill', workspaces: 'Share a workspace', sessions: 'Sessions & recording',
     mcp: 'MCP & events', 'tape-scripting': 'Tape scripts',

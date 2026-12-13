@@ -1,0 +1,41 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: var(--paper) }
+    #summary { top: 163px }
+    #original { padding-bottom: 66px; border-bottom: 3px solid #bcb9af; margin-bottom: 68px }
+    #original .message { font-size: 58px }
+    #response strong { color: #186343; font-weight: 740 }
+    #signature { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 52px }
+    #lockup { display: flex; align-items: center; justify-content: center; gap: 36px; font-size: 156px; letter-spacing: -.058em; font-weight: 810 }
+    #mark { width: 165px }
+    #promise { font-size: 69px; font-weight: 600; letter-spacing: -.035em }
+  </style>
+  <div id="root" data-composition-id="reply" data-width="1920" data-height="1080">
+    <div class="thread" id="summary">
+      <div id="original">
+        <div class="speaker you"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/></svg>You</div>
+        <div class="message">Orbit stays dark when I pick Dawn. Can you fix it?</div>
+      </div>
+      <div id="response">
+        <div class="speaker"><svg viewBox="0 0 24 24"><path d="m5 6 6 6-6 6m8 0h6"/></svg>Agent</div>
+        <div class="message"><strong>Fixed.</strong> Dawn pointed to Midnight.<br><span id="verified">I tested both themes in Orbit.</span></div>
+      </div>
+    </div>
+    <div id="signature">
+      <div id="lockup"><img id="mark" src="assets/mark.svg" alt=""><span id="brand">Terma</span></div>
+      <div id="promise">A terminal your agent can operate.</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({paused:true})
+    tl.fromTo('#original', {y:96,opacity:0}, {y:0,opacity:1,duration:.51,ease:'power4.out'}, 0)
+      .fromTo('#response', {x:-58,opacity:0}, {x:0,opacity:1,duration:.48,ease:'power4.out'}, .43)
+      .fromTo('#verified', {opacity:0}, {opacity:1,duration:.25}, 1.52)
+      .to('#summary', {y:-160,opacity:0,duration:.34,ease:'power3.in'}, 4.1)
+      .fromTo('#mark', {scale:.1,rotation:-12,x:207,opacity:0}, {scale:1,rotation:0,x:207,opacity:1,duration:.36,ease:'back.out(1.25)'}, 4.35)
+      .to('#mark', {x:0,duration:.56,ease:'power3.inOut'}, 4.82)
+      .fromTo('#brand', {clipPath:'inset(0 100% 0 0)'}, {clipPath:'inset(0 -5% 0 0)',duration:.5,ease:'power2.out'}, 5.1)
+      .fromTo('#promise', {y:36,opacity:0}, {y:0,opacity:1,duration:.44,ease:'power4.out'}, 5.44)
+    window.__timelines.reply = tl
+  </script>
+</template>

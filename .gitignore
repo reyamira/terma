@@ -3,6 +3,11 @@
 /packages/*/node_modules
 /site/node_modules/
 /site/dist/
+/site/film/.hyperframes/
+/site/film/.thumbnails/
+/site/film/.waveform-cache/
+/site/film/assets/
+/site/film/renders/
 /site/src/routes/docs/*.md
 /site/public/skills/
 /site/src/agents/examples.json
