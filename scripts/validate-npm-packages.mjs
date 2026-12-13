@@ -10,6 +10,9 @@ const target = packaged ? process.argv[4] : runtimeTargets[`${process.platform}-
 if (!target) throw new Error(`cannot validate native npm package for ${process.platform}-${process.arch}`)
 const native = nativePackage(target)
 
+// Every consumer must resolve the packaged binary, not a developer's local build.
+delete process.env.TERMA_BINARY
+
 const temp = await realpath(await mkdtemp(join(tmpdir(), "terma-npm-validation-")))
 try {
   const { clientTarball, cliTarball, nativeTarball } = await inputTarballs(temp)
@@ -108,7 +111,6 @@ async function validateCliConsumer(directory, cli, version) {
   await writeFile(userconfig, "")
   await writeFile(globalconfig, "")
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)))
-  delete env.TERMA_BINARY
   Object.assign(env, {
     HOME: home,
     XDG_CONFIG_HOME: join(home, "config"),

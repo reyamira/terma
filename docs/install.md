@@ -10,7 +10,7 @@ The npm launcher requires Node.js 22.x from 22.15.0, or 23.11.0 or later. It doe
 | Task | Command |
 | --- | --- |
 | Install the prebuilt CLI, MCP server, and test driver | `npm install -g @reyamira/terma` |
-| Start the MCP server without a global install | `npx --yes @reyamira/terma@0.7.0 mcp` |
+| Start the MCP server without a global install | `npx --yes @reyamira/terma@0.7.1 mcp` |
 | Build the CLI from the Rust crate | `cargo install reyamira-terma --locked` |
 
 For a standalone binary without Node.js, download the archive for your platform and `SHA256SUMS` from [GitHub Releases](https://github.com/reyamira/terma/releases/latest).

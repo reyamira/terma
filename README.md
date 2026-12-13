@@ -42,7 +42,7 @@ Install a prebuilt binary with npm, or [download a standalone release](https://g
 | Task | Command |
 | --- | --- |
 | Prebuilt CLI and MCP server | `npm install -g @reyamira/terma` |
-| Start MCP without a global install | `npx --yes @reyamira/terma@0.7.0 mcp` |
+| Start MCP without a global install | `npx --yes @reyamira/terma@0.7.1 mcp` |
 | CLI and MCP server from Rust source | `cargo install reyamira-terma --locked` |
 | TypeScript tests with Vitest | `npm install -D @reyamira/terma-test vitest` |
 | Semantic controls for OpenTUI apps | `npm install @reyamira/terma-opentui` |
