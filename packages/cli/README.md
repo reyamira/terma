@@ -23,7 +23,7 @@ For a global install, use `terma` as the command and `mcp` as its argument. To u
   "mcpServers": {
     "terma": {
       "command": "npx",
-      "args": ["--yes", "@reyamira/terma@0.7.0", "mcp"]
+      "args": ["--yes", "@reyamira/terma@0.7.1", "mcp"]
     }
   }
 }

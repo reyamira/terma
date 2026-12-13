@@ -53,7 +53,7 @@ Use the full checks in [AGENTS.md](AGENTS.md) before finishing code changes; thi
 
 Pull requests and branch pushes run Rust and TypeScript tests and install packed consumers with npm 11 and 12.
 Pull requests and non-default branches use the debug binary.
-Default-branch pushes, tags, and manual CI runs use a release build and also check Cargo packaging and the OpenTUI publish dry run.
+Default-branch pushes, tags, and manual CI runs use a release build. They also check Cargo packaging and test the packed OpenTUI adapter in clean consumer projects.
 
 ## Issues and pull requests
 

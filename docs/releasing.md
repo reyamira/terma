@@ -12,13 +12,13 @@ Run `terma --version` to check which binary is on `PATH`.
 
 ## Prepare The Version
 
-For v0.7.0, align the `reyamira-terma` Cargo package and all seven npm packages in the `@reyamira` Changesets fixed group.
+Align the `reyamira-terma` Cargo package and all seven npm packages in the `@reyamira` Changesets fixed group.
 Keep the Rust library target and executable named `terma`; the unrelated `terma` crate is not this project's package.
 The npm names are `@reyamira/terma`, `@reyamira/terma-test`, `@reyamira/terma-opentui`, `@reyamira/terma-darwin-arm64`, `@reyamira/terma-darwin-x64`, `@reyamira/terma-linux-arm64-gnu`, and `@reyamira/terma-linux-x64-gnu`.
 
 1. Record public-facing changes with Changesets before preparing a release.
 2. Run `bun run version-packages` when preparing the aligned package group.
-3. Set `0.7.0` in `Cargo.toml` and refresh the `reyamira-terma` entry in `Cargo.lock`.
+3. Set the same version in `Cargo.toml` and refresh the `reyamira-terma` entry in `Cargo.lock`.
 4. Keep workspace versions and native optional dependencies aligned in `bun.lock`.
 5. Confirm that generated changelogs describe Terma rather than an upstream release.
 
@@ -30,6 +30,7 @@ Keep the OpenTUI adapter and TypeScript client at the same release version.
 Choose the relevant checks from `AGENTS.md`. Assemble packages without publishing:
 
 ```bash
+bun run --cwd packages/opentui release:check
 bun run build:npm
 bun run validate:npm
 cargo package --list -p reyamira-terma
@@ -40,21 +41,20 @@ Validate packed artifacts in clean Bun and Node/Vitest consumers before release.
 Check the global CLI, MCP over npx, native binary selection on each supported platform, and the adapter against its supported OpenTUI versions.
 Local source use must not depend on a renamed native package already existing in npm.
 
-## Stage The Release Privately
+## Stage The Release
 
-Keep `reyamira/terma` private during preparation.
 Select the exact release commit and manually dispatch `.github/workflows/npm-release.yml` with `publish=false` at that commit.
 Do not use a moving branch as the artifact identity.
 
 The workflow produces the `github-release` artifact with `SHA256SUMS` and these archives:
 
-- `terma-v0.7.0-darwin-arm64.tar.gz`
-- `terma-v0.7.0-darwin-x64.tar.gz`
-- `terma-v0.7.0-linux-arm64-gnu.tar.gz`
-- `terma-v0.7.0-linux-x64-gnu.tar.gz`
+- `terma-v<version>-darwin-arm64.tar.gz`
+- `terma-v<version>-darwin-x64.tar.gz`
+- `terma-v<version>-linux-arm64-gnu.tar.gz`
+- `terma-v<version>-linux-x64-gnu.tar.gz`
 
 Check the workflow commit, archive contents, checksums, binary versions, and npm package checks before approving these staged artifacts.
-Staging does not authorize repository visibility changes, a `v0.7.0` tag, a public GitHub release, or registry publication.
+Staging does not authorize a tag, a public GitHub release, or registry publication.
 Obtain explicit permission for each action before proceeding.
 
 ## Publication Prerequisites
@@ -74,10 +74,13 @@ The first npm publication requires separate authorization, including any bootstr
 Publish only already validated tarballs during that bootstrap.
 Revoke temporary bootstrap credentials after configuring trusted publishing.
 
+For subsequent releases, run the same workflow with `publish=true` on the approved release tag. Check the run's commit and npm provenance for all seven packages.
+Use the publishing run's `github-release` archives and checksums for GitHub Releases so the binaries match the npm packages.
+
 ## Verify The Published Release
 
 After authorized publication, install the published artifacts in clean consumers before announcing availability.
-Verify `reyamira-terma` installation, `npm install -g @reyamira/terma`, `npx @reyamira/terma@0.7.0 --version`, native npm selection, and the supported Bun and Node consumers.
+Verify `reyamira-terma` installation, `npm install -g @reyamira/terma`, `npx @reyamira/terma@<version> --version`, native npm selection, and the supported Bun and Node consumers.
 Verify the [picker workflow](../README.md#try-a-task) and the [TypeScript test](../packages/test/README.md).
 Only after these installation checks pass, align the source documentation and site with the verified installation commands.
 Update the [README](../README.md#install) and [installation guide](install.md) together.

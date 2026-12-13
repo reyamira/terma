@@ -1,6 +1,6 @@
 {
   "name": "@reyamira/terma-opentui",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Expose consistent OpenTUI semantic snapshots through Terma",
   "license": "MIT",
   "repository": {

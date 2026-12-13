@@ -1,6 +1,6 @@
 {
   "name": "@reyamira/terma",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Terma CLI and MCP server for interactive terminal workspaces",
   "license": "MIT",
   "repository": {
@@ -23,9 +23,9 @@
     "node": "^22.15.0 || >=23.11.0"
   },
   "optionalDependencies": {
-    "@reyamira/terma-darwin-arm64": "0.7.0",
-    "@reyamira/terma-darwin-x64": "0.7.0",
-    "@reyamira/terma-linux-arm64-gnu": "0.7.0",
-    "@reyamira/terma-linux-x64-gnu": "0.7.0"
+    "@reyamira/terma-darwin-arm64": "0.7.1",
+    "@reyamira/terma-darwin-x64": "0.7.1",
+    "@reyamira/terma-linux-arm64-gnu": "0.7.1",
+    "@reyamira/terma-linux-x64-gnu": "0.7.1"
   }
 }

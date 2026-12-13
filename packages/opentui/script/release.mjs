@@ -1,33 +1,30 @@
-import { readFile, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
+import { pack } from "../../../scripts/native-packages.mjs"
 
-const manifestUrl = new URL("../package.json", import.meta.url)
-const originalManifest = await readFile(manifestUrl, "utf8")
-const manifest = JSON.parse(originalManifest)
+const directory = fileURLToPath(new URL("..", import.meta.url))
+const manifest = JSON.parse(await readFile(join(directory, "package.json"), "utf8"))
 const terma = JSON.parse(
   await readFile(new URL("../../test/package.json", import.meta.url), "utf8"),
 )
 const check = process.argv.includes("--check")
 
-const aligned = manifest.version !== terma.version
-if (aligned && !check) {
+if (manifest.version !== terma.version) {
   throw new Error(
     `${manifest.name} is ${manifest.version}, but ${terma.name} is ${terma.version}; prepare the aligned release versions before publishing`,
   )
 }
-if (aligned) {
-  console.log(`aligning ${manifest.name} from ${manifest.version} to ${terma.version}`)
-  manifest.version = terma.version
-  await writeFile(manifestUrl, `${JSON.stringify(manifest, null, 2)}\n`)
-}
 
 if (check) {
+  const output = await mkdtemp(join(tmpdir(), "terma-opentui-pack-"))
   try {
-    run("npm", ["publish", "--dry-run", "--access", "public"])
-    console.log(`validated ${manifest.name}@${manifest.version} release`)
+    pack(directory, output)
+    run(process.execPath, ["../../scripts/validate-opentui-package.mjs", output])
   } finally {
-    if (aligned) await writeFile(manifestUrl, originalManifest)
+    await rm(output, { recursive: true, force: true })
   }
 } else if (isPublished(manifest.name, manifest.version)) {
   console.log(`skipping already published ${manifest.name}@${manifest.version}`)
@@ -49,6 +46,6 @@ function isPublished(name, version) {
 }
 
 function run(command, args) {
-  const result = spawnSync(command, args, { cwd: fileURLToPath(new URL("..", import.meta.url)), stdio: "inherit" })
+  const result = spawnSync(command, args, { cwd: directory, stdio: "inherit" })
   if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed`)
 }

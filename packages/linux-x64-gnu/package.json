@@ -1,6 +1,6 @@
 {
   "name": "@reyamira/terma-linux-x64-gnu",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Native terma binary for Terma on Linux x64 GNU",
   "license": "MIT",
   "repository": {

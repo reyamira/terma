@@ -10,36 +10,36 @@
     },
     "packages/cli": {
       "name": "@reyamira/terma",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "bin": {
         "terma": "bin/terma.mjs",
       },
       "optionalDependencies": {
-        "@reyamira/terma-darwin-arm64": "0.7.0",
-        "@reyamira/terma-darwin-x64": "0.7.0",
-        "@reyamira/terma-linux-arm64-gnu": "0.7.0",
-        "@reyamira/terma-linux-x64-gnu": "0.7.0",
+        "@reyamira/terma-darwin-arm64": "0.7.1",
+        "@reyamira/terma-darwin-x64": "0.7.1",
+        "@reyamira/terma-linux-arm64-gnu": "0.7.1",
+        "@reyamira/terma-linux-x64-gnu": "0.7.1",
       },
     },
     "packages/darwin-arm64": {
       "name": "@reyamira/terma-darwin-arm64",
-      "version": "0.7.0",
+      "version": "0.7.1",
     },
     "packages/darwin-x64": {
       "name": "@reyamira/terma-darwin-x64",
-      "version": "0.7.0",
+      "version": "0.7.1",
     },
     "packages/linux-arm64-gnu": {
       "name": "@reyamira/terma-linux-arm64-gnu",
-      "version": "0.7.0",
+      "version": "0.7.1",
     },
     "packages/linux-x64-gnu": {
       "name": "@reyamira/terma-linux-x64-gnu",
-      "version": "0.7.0",
+      "version": "0.7.1",
     },
     "packages/opentui": {
       "name": "@reyamira/terma-opentui",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "devDependencies": {
         "@opentui/core": "^0.9.17",
         "@types/bun": "^1.4.5",
@@ -52,7 +52,7 @@
     },
     "packages/test": {
       "name": "@reyamira/terma-test",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "devDependencies": {
         "@types/bun": "^1.4.5",
         "@types/node": "^26.6.12",
@@ -60,10 +60,10 @@
         "vitest": "^5.1.2",
       },
       "optionalDependencies": {
-        "@reyamira/terma-darwin-arm64": "0.7.0",
-        "@reyamira/terma-darwin-x64": "0.7.0",
-        "@reyamira/terma-linux-arm64-gnu": "0.7.0",
-        "@reyamira/terma-linux-x64-gnu": "0.7.0",
+        "@reyamira/terma-darwin-arm64": "0.7.1",
+        "@reyamira/terma-darwin-x64": "0.7.1",
+        "@reyamira/terma-linux-arm64-gnu": "0.7.1",
+        "@reyamira/terma-linux-x64-gnu": "0.7.1",
       },
       "peerDependencies": {
         "vitest": ">=3.0.0",
