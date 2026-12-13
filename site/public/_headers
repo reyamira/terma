@@ -1,0 +1,3 @@
+# Cloudflare otherwise treats version pins like terma@0.7.0 as email addresses.
+/docs/*
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
