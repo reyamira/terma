@@ -2,8 +2,7 @@
 
 Control terminal applications from TypeScript tests with keyboard input, stable screen snapshots, semantic controls, and failure evidence.
 
-For the 0.7.0 preview, [install from source](../../docs/install.md#typescript-and-vitest).
-After publication, use `npm install -D @reyamira/terma-test vitest`. The client selects the native executable for macOS or GNU/Linux on arm64 and x64.
+Run `npm install -D @reyamira/terma-test vitest`. The client selects the native executable for macOS or GNU/Linux on arm64 and x64.
 
 ## First Test
 

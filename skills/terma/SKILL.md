@@ -134,6 +134,6 @@ See [recording, capture, and export](references/recording.md) when retained evid
 - If an older daemon lacks a capability, get authorization before replacing a user-owned session or workspace.
 - For long socket paths, set `TERMA_RUNTIME_DIR` to a short private directory before creating sessions.
 - Check `terma --version` in the agent's environment. Use `terma COMMAND --help` for installed command options.
-- **Terma 0.7.0 and `reyamira-terma` are not published yet.** Follow the [source installation guide](https://github.com/reyamira/terma/blob/main/docs/install.md#install-the-cli). Do not install the unrelated `terma` crate.
+- **Terma is missing:** Follow the [installation guide](https://terma.reyamira.com/docs/install/). Use `npm install -g @reyamira/terma` or `cargo install reyamira-terma --locked` with the user's permission. Do not install the unrelated `terma` crate.
 
 Keep this file and `references/` together when copying the skill. Deeper links use the canonical online guides, not a local checkout.

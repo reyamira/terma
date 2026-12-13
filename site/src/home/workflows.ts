@@ -2,29 +2,19 @@ import type { Recipe } from './Recipes'
 
 export const setup: Recipe[] = [
   {
-    label: 'Source', title: 'Build from source',
-    body: 'Use Git, Rust 1.93 or later, and Zig 0.15.2. This preview requires repository access. The build downloads the Ghostty terminal core.',
-    code: `git clone https://github.com/reyamira/terma.git
-cd terma
-cargo install --path . --locked
+    label: 'npm', title: 'Install the prebuilt CLI',
+    body: 'Get the native binary for macOS or GNU/Linux on arm64 or x64. No Rust toolchain required.',
+    code: `npm install -g @reyamira/terma
+terma --version
 terma show -- printf 'Terma is ready\\n'`,
-    link: 'Installation and upgrades', href: '/docs/install/',
+    link: 'Platform requirements and standalone downloads', href: '/docs/install/#install-the-cli',
   },
   {
-    label: 'Packages', title: 'Terma 0.7.0 preview',
-    body: 'These packages are not published yet. For now, use Source. After publication, choose npm for a prebuilt CLI or Cargo to compile it.',
-    code: `# Prebuilt CLI and MCP server
-npm install -g @reyamira/terma
-
-# Or build from the Rust crate
-cargo install reyamira-terma --locked
-
-# Testing with Vitest
-npm install -D @reyamira/terma-test vitest
-
-# OpenTUI integration
-npm install @reyamira/terma-opentui`,
-    link: 'Package and platform details', href: '/docs/install/#package-preview',
+    label: 'Cargo', title: 'Build with Cargo',
+    body: 'Use Rust 1.93 or later and Zig 0.15.2. The build downloads the pinned Ghostty terminal core.',
+    code: `cargo install reyamira-terma --locked
+terma --version`,
+    link: 'Installation and upgrades', href: '/docs/install/',
   },
   {
     label: 'MCP', title: 'Connect a trusted client',

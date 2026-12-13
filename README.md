@@ -1,6 +1,7 @@
 # ![Terma — Give your agent the terminal.](.github/social-preview.png)
 
 <p align="center">
+  <a href="https://terma.reyamira.com/">Website</a> ·
   <a href="#for-agents">For agents</a> ·
   <a href="#install">Install</a> ·
   <a href="#try-a-task">Quickstart</a> ·
@@ -36,11 +37,12 @@ Get explicit approval before restarting a user's app.
 
 **macOS and Linux** · One binary includes the CLI, MCP server, and test driver.
 
-**0.7.0 preview** · These packages are not published yet. [Build from source](#build-from-source) to use Terma now.
+Install a prebuilt binary with npm, or [download a standalone release](https://github.com/reyamira/terma/releases/latest) without Node.js.
 
-| After publication | Install |
+| Task | Command |
 | --- | --- |
 | Prebuilt CLI and MCP server | `npm install -g @reyamira/terma` |
+| Start MCP without a global install | `npx --yes @reyamira/terma@0.7.0 mcp` |
 | CLI and MCP server from Rust source | `cargo install reyamira-terma --locked` |
 | TypeScript tests with Vitest | `npm install -D @reyamira/terma-test vitest` |
 | Semantic controls for OpenTUI apps | `npm install @reyamira/terma-opentui` |
@@ -62,12 +64,12 @@ terma --version
 
 ## Try a task
 
-Ask an agent to pick a color scheme from a keyboard-driven menu. The [theme picker](site/theme.py) needs only Python 3.
+Ask an agent to pick a color scheme from a keyboard-driven menu. [Download the theme picker](https://terma.reyamira.com/theme.py). It needs only Python 3.
 
-From the Terma source directory, start a session named `demo`. If that name is taken, choose another name throughout the example.
+From the directory containing `theme.py`, start a session named `demo`. If that name is taken, choose another name throughout the example.
 
 ```bash
-terma start demo -- python3 site/theme.py
+terma start demo -- python3 theme.py
 terma wait demo "Choose a theme"
 terma show demo
 ```

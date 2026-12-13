@@ -3,8 +3,7 @@
 Make an OpenTUI application available to Terma's semantic queries, state waits, and explicit actions.
 Use this adapter to test controls by role or accessible name instead of screen coordinates.
 
-For the 0.7.0 preview, [install from source](../../docs/install.md#opentui).
-After publication, use `npm install @reyamira/terma-opentui` in your OpenTUI project.
+Run `npm install @reyamira/terma-opentui` in your OpenTUI project. See the [installation guide](https://terma.reyamira.com/docs/install/#opentui) for supported versions.
 [Install the Terma CLI](../../docs/install.md#install-the-cli) for the commands below.
 
 Use OpenTUI 0.4.x from 0.4.1 or 0.9.x from 0.9.17.

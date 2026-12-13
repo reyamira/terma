@@ -4,8 +4,8 @@ Use `@reyamira/terma-test` when testing an app, not when operating a user's exis
 `Terma.make()` starts a private driver and owns isolated sessions. It does not connect to MCP or control named sessions.
 
 Use the same Terma revision for the client and executable.
-The packages are unpublished for 0.7.0; follow the [local package setup](https://github.com/reyamira/terma/blob/main/docs/install.md#typescript-and-vitest).
-Set `TERMA_BINARY` to the installed executable when using local packages, or pass an absolute `binaryPath` to `Terma.make()`.
+Install the client with `npm install -D @reyamira/terma-test vitest`. It selects the matching native binary automatically.
+To use a different executable, set `TERMA_BINARY` or pass an absolute `binaryPath` to `Terma.make()`.
 
 ## Small consumer-visible test
 
