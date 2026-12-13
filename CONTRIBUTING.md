@@ -83,6 +83,10 @@ bun run site:preview --host 127.0.0.1 --port 8080
 
 Open <http://127.0.0.1:8080>. Check search, demo controls, copy buttons, links, and narrow screens. Only `site/dist/client/` contains the static site.
 
+To check Cloudflare Pages locally, run `wrangler pages dev dist/client --ip 127.0.0.1` from `site/` after the build.
+Use `site/` as the Pages project directory so Wrangler includes `functions/` alongside the static output.
+Start the film and skip ahead before it finishes loading. A byte-range request to `/replays/orbit.mp4` should return `206 Partial Content`.
+
 For live edits, use `bun run site:dev`. Edit the original files in `docs/` and `skills/terma/`, not the generated Markdown copies.
 Restart the dev server after changing a guide. The agent page and `llms.txt` share the skill's CLI and MCP examples.
 The production build adds the Markdown guide index and Pagefind search. Check the skill archive at `/skills/terma.tar.gz` before distributing it.
