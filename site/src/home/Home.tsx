@@ -45,7 +45,7 @@ export default function Home() {
       <section id="demo" aria-labelledby="demo-title">
         <div class="demo-heading">
           <h2 id="demo-title">“Why won’t Orbit change themes?”</h2>
-          <p class="fine">54 seconds <span>·</span> Recorded with Terma</p>
+          <p class="fine">1 min 16 sec <span>·</span> Recorded with Terma</p>
         </div>
         <div class="film-stage">
           <video
@@ -58,7 +58,7 @@ export default function Home() {
             preload="none"
             playsinline
             controls={started()}
-            aria-label="An agent fixes Orbit’s theme switcher with Terma"
+            aria-label="Claude Code fixes Orbit’s theme switcher with Terma"
             aria-describedby="film-caption"
             onPlay={() => setPlaybackNotice('')}
           >
@@ -69,17 +69,17 @@ export default function Home() {
           </a>
         </div>
         <p class="film-notice" role="status" hidden={!playbackNotice()}>{playbackNotice()}</p>
-        <div class="caption"><span id="film-caption">A real terminal session with scripted agent chat. Music and typing effects only; no speech.</span><a href="/docs/workspace-replay/">Explore this session <ArrowRight size={16} aria-hidden="true" /></a></div>
+        <div class="caption"><span id="film-caption">Claude Code on the left, Orbit on the right. Edited for time. Keyboard and click sounds only.</span><a href="/docs/workspace-replay/">Explore the workspace replay <ArrowRight size={16} aria-hidden="true" /></a></div>
         <details class="film-description">
           <summary>Read the film description</summary>
           <ol>
-            <li>A person asks an agent to fix Orbit: choosing Dawn leaves the task board dark.</li>
-            <li>The agent uses the shell to run Terma and finds Orbit’s controls by name.</li>
-            <li>The agent selects Dawn and applies it. Orbit shows Dawn selected, but Midnight applied. The visible result proves the bug.</li>
-            <li>The agent corrects the theme mapping in <code>themes.json</code>, then restarts Orbit.</li>
-            <li>The agent applies Dawn, then Midnight, and checks each visible result before reporting the fix.</li>
+            <li>Someone types a request in Claude Code: “Orbit stays dark when I pick Dawn. Can you fix it?”</li>
+            <li>Claude Code runs <code>terma start orbit</code> in its shell. A second terminal shows Orbit’s dark task board.</li>
+            <li>Claude Code opens Settings, selects Dawn, and applies it. Orbit shows <code>Selected: Dawn</code> but <code>Applied: Midnight</code>.</li>
+            <li>Claude Code reads <code>themes.json</code>, changes Dawn’s mapping from Midnight to Dawn, and restarts Orbit.</li>
+            <li>It repeats the same steps. Orbit switches to light colors and shows <code>Applied: Dawn</code>. Claude Code returns to the board and reports the fix.</li>
           </ol>
-          <p>The chat tells a scripted story; the terminal actions and results are real. No shell or agent runs in your browser.</p>
+          <p>We replayed both recorded terminal sessions side by side on a private desktop. No shell or agent runs in your browser.</p>
           <p>The documentation expands the example into a shared workspace, with Vim notes beside Orbit and inspectable commands and controls.</p>
         </details>
       </section>

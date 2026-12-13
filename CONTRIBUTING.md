@@ -91,17 +91,17 @@ Run `bun site/orbit/orbit.ts` to try the Orbit task board. To refresh the replay
 
 The script opens a private workspace, creates a broken theme map, and fixes it through the app's pane. It checks the unsaved editor buffer and focus before cleanup. Review the frames, control labels, commands, and equivalent MCP calls in `site/public/replays/orbit.json` before sharing. Never add a raw recording to the public directory.
 
-The homepage film and the interactive documentation replay use separate captures. The site build serves the finished film without running HyperFrames. To recreate the film from the repository root with FFmpeg, Chrome, and the release binary:
+The homepage film uses a separate capture. `site/film/footage/desktop.mp4` contains the reviewed desktop footage, including keyboard and click effects from the bundled HyperFrames library. It shows two real Terma sessions replayed side by side with extra reading time. Rendering does not require a Claude account or access to raw terminal data. To render with Chrome and FFmpeg from the repository root:
 
 ```bash
-bun site/film/capture.ts target/release/terma
-bun site/film/score.ts
+mkdir -p site/film/assets site/film/renders
+cp site/public/assets/{mark.svg,inter-tight.woff2} site/film/assets/
 npx hyperframes@0.10.40 check site/film
-npx hyperframes@0.10.40 render site/film --quality delivery --crf 18 -o site/film/renders/orbit.mp4
-ffmpeg -i site/film/renders/orbit.mp4 -c copy -movflags +faststart site/public/replays/orbit.mp4
-ffmpeg -ss 15 -i site/public/replays/orbit.mp4 -frames:v 1 -quality 90 site/public/replays/orbit.webp
+npx hyperframes@0.10.40 render site/film --quality delivery --video-frame-format png --crf 18 -o site/film/renders/orbit.mp4
+ffmpeg -i site/film/renders/orbit.mp4 -c copy -movflags +faststart site/film/renders/web.mp4
+ffmpeg -ss 17 -i site/film/renders/web.mp4 -frames:v 1 -quality 90 site/film/renders/orbit.webp
 ```
 
-Review the output before replacing the public files. The chat is scripted. Orbit's screen, focus changes, and theme checks come from an isolated Terma session. Edit the scenes in `site/film/compositions/` and adjust sound cues in `site/film/score.ts` when changing the timing.
+Edit the camera moves and closing title in `site/film/index.html`. Review the render before copying `web.mp4` and `orbit.webp` to `site/public/replays/` as `orbit.mp4` and `orbit.webp`. If you replace the footage, use a private display and disposable project. Check every visible path, command, and response before sharing.
 
 Stop the server when finished. A local preview does not deploy the site.
