@@ -83,7 +83,9 @@ bun run site:preview --host 127.0.0.1 --port 8080
 
 Open <http://127.0.0.1:8080>. Check search, demo controls, copy buttons, links, and narrow screens. Only `site/dist/client/` contains the static site.
 
-For live edits, use `bun run site:dev`. Edit the original files in `docs/` and `skills/terma/`, not their generated Markdown copies. Restart the dev server to import guide changes. The production build generates the Pagefind search index.
+For live edits, use `bun run site:dev`. Edit the original files in `docs/` and `skills/terma/`, not the generated Markdown copies.
+Restart the dev server after changing a guide. The agent page and `llms.txt` share the skill's CLI and MCP examples.
+The production build adds the Markdown guide index and Pagefind search. Check the skill archive at `/skills/terma.tar.gz` before distributing it.
 
 To refresh the checkout demo on a machine with Vim, Bash, and Node.js, run `bun site/scripts/capture-checkout.ts target/release/terma`. Review the generated frames and commands before sharing. Never add a raw recording to the public directory.
 

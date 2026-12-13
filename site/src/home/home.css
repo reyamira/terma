@@ -1,6 +1,4 @@
 .hero { display: grid; grid-template-columns: 53% 47%; align-items: center; padding: clamp(54px, 5vw, 76px) 0 clamp(64px, 6vw, 96px) }
-.eyebrow { display: flex; align-items: center; gap: 11px; font: 500 13px/1.35 var(--mono); letter-spacing: .065em; text-transform: uppercase }
-.eyebrow::before { content: ''; display: inline-block; width: 30px; height: 14px; flex: none; background: repeating-linear-gradient(90deg, var(--orange) 0 5px, transparent 5px 8px); transform: skewX(-24deg); margin-left: 3px }
 .hero h1 { font-size: min(6.65vw, 90px); line-height: 1.015; font-weight: 750; letter-spacing: -.044em; word-spacing: .02em; margin: 26px 0 34px -.045em }
 .hero h1 span { position: relative }
 .hero h1 svg { position: absolute; left: 0; bottom: -4%; width: 100%; height: .15em; fill: var(--orange) }
@@ -8,7 +6,6 @@
 .actions, .button, .demo-heading, .caption, .origin { display: flex; align-items: center }
 .actions { gap: 16px; margin-top: 32px; flex-wrap: wrap }
 .button { justify-content: center; gap: 12px; font-size: 17px; line-height: 1.2; font-weight: 650; border: 2px solid var(--ink); border-radius: 8px; padding: 16px 25px; text-decoration: none; transition: transform .09s, box-shadow .09s, background .12s; box-shadow: 2px 3px var(--ink) }
-.button span { font-size: 1.3em; line-height: .8 }
 .primary { background: var(--orange) }
 @media (hover: hover) {
   .button:hover { background: white }
@@ -24,35 +21,17 @@
 .demo-heading { border-top: var(--line); padding: 32px 0 24px; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap }
 .demo-heading h2 { font-size: clamp(30px, 3vw, 42px); line-height: 1.1; font-weight: 700; letter-spacing: -.035em }
 .caption { margin: 20px 2px 0; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 15px; font-weight: 480; color: var(--muted) }
-.caption a { color: var(--ink); font: 500 13px var(--mono) }
+.caption a { display: inline-flex; gap: 5px; align-items: center; color: var(--ink); font: 500 13px var(--mono) }
 .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6%; padding: 72px 0 }
 .features a { text-decoration: none }
-.features a:hover h2::after { color: #b93709 }
+.features a:hover h2 svg { color: #b93709 }
 .features h2, .origin h2 { font-size: 30px; margin: 12px 0 6px; letter-spacing: -.025em }
-.features h2::after { content: ' ↗'; font-size: .7em; font-weight: 480 }
 .features p, .origin p, .split p:not(.eyebrow) { font-size: 18px; color: #43423b; font-weight: 460; line-height: 1.55 }
 .illustration svg { width: 52px; height: 40px; fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linejoin: round }
 .illustration .accent { stroke: var(--orange); stroke-width: 4 }
 .split { display: grid; grid-template-columns: 42% 58%; border-top: var(--line); padding: 68px 0; align-items: start }
 .split > div:first-child { max-width: 450px; padding-right: 56px }
 .split h2 { font-size: clamp(42px, 4.3vw, 60px); letter-spacing: -.035em; line-height: 1.02; margin: 24px 0 }
-.more { display: inline-block; margin-top: 20px; text-decoration: none; font-size: 17px; font-weight: 640 }
-.recipes { min-width: 0 }
-.recipes [role=radiogroup] { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px }
-.recipes label { cursor: pointer; display: block; font-weight: 610; padding: 9px 15px; border: 1.5px solid #938f84; border-radius: 7px }
-.recipes label:hover { border-color: var(--ink) }
-.recipes input:focus-visible + label { outline: 3px solid #2871d4; outline-offset: 3px }
-.recipes label[data-checked] { background: var(--ink); border-color: var(--ink); color: var(--paper) }
-/* Mounted panels share a single track. The tallest sizes the row, even after fonts reflow. */
-.panels { display: grid; grid-template-columns: minmax(0, 1fr) }
-.panels > div { grid-area: 1 / 1; min-width: 0 }
-.panels > div:not([data-selected]) { visibility: hidden }
-.panels h3 { font-size: 24px; line-height: 1.25; margin-bottom: 10px; font-weight: 665; letter-spacing: -.02em }
-.snippet { margin-top: 20px; padding: 16px 20px 20px; display: flow-root; background: var(--ink); color: var(--paper); border-radius: 10px }
-.snippet button { float: right; border: 1px solid #6d706d; border-radius: 5px; padding: 6px 10px; font: 500 13px/1.2 var(--mono); margin: 0 0 5px 14px }
-.snippet button:hover { color: #ff996d; border-color: currentColor }
-.snippet pre { padding-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere }
-.snippet code { font: 500 14px/1.65 var(--mono) }
 .origin { gap: 28px; margin-bottom: 44px; padding: 32px 4%; border: var(--line); border-radius: 14px; background: #efeadd }
 .origin h2 { font-size: 24px; margin-top: 0 }
 .origin p { font-size: 16px }
@@ -77,16 +56,10 @@
   .features p { grid-column: 2 }
   .features p, .split p:not(.eyebrow) { font-size: 17px }
   .illustration svg { width: 44px }
-  .recipes label { font-size: 14px; padding: 10px 9px }
-  .snippet { padding: 14px }
-  .snippet code { font-size: 13px }
   .origin { flex-direction: column; align-items: start; gap: 12px; padding: 24px }
 }
 @media (max-width: 410px) {
-  .eyebrow { letter-spacing: .02em; font-size: 11px }
   .fine { font-size: 11px }
   .fine span { margin: 0 1px }
   .button { padding: 13px 10px; font-size: 15px }
-  .recipes label { padding-inline: 7px; font-size: 13px }
-  .recipes [role=radiogroup] { gap: 5px }
 }

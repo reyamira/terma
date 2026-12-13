@@ -1,6 +1,8 @@
+import { FileCode2 } from '@lucide/solid'
 import { toMarkdownPath, useCopyPageMarkdown, useCurrentPageData } from '@kobalte/solidbase/client'
 import { useLocation } from '@solidjs/router'
 import { For, Show, type ParentProps } from 'solid-js'
+import CopyButton from './CopyButton'
 import './guide.css'
 
 const sections = {
@@ -43,20 +45,26 @@ export default function Guide(props: ParentProps) {
         <summary>Browse documentation</summary><Navigation />
       </details>
       <div class="reading">
-        <Show when={markdown.canCopy()}>
-          <div class="guide-tools">
-            <a href={toMarkdownPath(location.pathname)} target="_self">Markdown ↗</a>
-            <button type="button" onClick={() => void markdown.copy()} aria-live="polite">
-              {{ idle: 'Copy page', success: 'Copied', error: 'Copy failed' }[markdown.state()]}
-            </button>
-          </div>
-        </Show>
-        <article class="prose" data-pagefind-body="">{props.children}</article>
+        <article class="prose" data-pagefind-body="">
+          <Show when={markdown.canCopy()}>
+            <div class="guide-tools" data-pagefind-ignore="">
+              <a class="markdown-action" href={toMarkdownPath(location.pathname)} target="_self"
+                aria-label="View Markdown" data-tooltip="View Markdown" data-align="end">
+                <FileCode2 size={18} stroke-width={1.75} aria-hidden="true" />
+              </a>
+              <CopyButton label="Copy page" onCopy={markdown.copy} state={markdown.state()}
+                disabled={!markdown.isReady() || markdown.isCopying()} />
+            </div>
+          </Show>
+          {props.children}
+        </article>
       </div>
       <Show when={page()?.toc?.length}>
         <nav class="contents" aria-label="On this page">
           <p class="nav-title">On this page</p>
-          <For each={page()?.toc}>{item => <a href={item.href}>{item.title}</a>}</For>
+          <For each={page()?.toc}>{item =>
+            <a href={item.href} aria-current={location.hash === item.href ? 'location' : 'false'}>{item.title}</a>
+          }</For>
         </nav>
       </Show>
     </div>

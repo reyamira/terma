@@ -35,11 +35,11 @@ npm install @terma/opentui`,
   },
   {
     label: 'Skill', title: 'Use the shell your agent already has',
-    body: 'Register skills/terma/SKILL.md in your agent’s skill loader. Ask the agent to run these commands. The last one reads a disposable terminal and leaves no session behind.',
+    body: 'Register the terma skill folder, including its references, in your agent’s skill loader. These commands check the CLI without leaving a session behind.',
     code: `terma --version
 terma list --all
 terma show -- printf 'Terma is ready\\n'`,
-    link: 'Read the agent skill', href: '/docs/agent-skill/',
+    link: 'Get the agent skill', href: '/agents/#skill',
   },
 ]
 

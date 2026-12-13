@@ -8,10 +8,6 @@
   --mono: Plex, monospace;
   --line: 1.5px solid var(--ink);
   --rule: 1px solid #c9c5b9;
-  --pagefind-ui-primary: #a13209;
-  --pagefind-ui-text: var(--ink);
-  --pagefind-ui-background: var(--paper);
-  --pagefind-ui-font: 'Inter Tight', sans-serif;
   scroll-padding-top: 24px;
   background: var(--paper);
   color: var(--ink);
@@ -25,6 +21,48 @@ button, summary { cursor: pointer }
 button { color: inherit; font: inherit; background: none; border: none; padding: 0 }
 button:disabled { cursor: default }
 :focus-visible { outline: 3px solid #2871d4; outline-offset: 4px }
+:where([data-tooltip]) { position: relative }
+[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  bottom: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--paper);
+  background: var(--ink);
+  border: 1px solid #545957;
+  border-radius: 6px;
+  font: 560 13px/1.3 'Inter Tight', sans-serif;
+  padding: 6px 9px;
+  white-space: nowrap;
+  visibility: hidden;
+}
+[data-tooltip][data-side=below]::after { top: calc(100% + 7px); bottom: auto }
+[data-tooltip][data-align=end]::after { left: auto; right: 0; transform: none }
+[data-tooltip][data-align=start]::after { left: 0; transform: none }
+[data-tooltip]:focus-visible::after { visibility: visible }
+@media (hover: hover) {
+  [data-tooltip]:hover::after { visibility: visible; transition: visibility 0s .25s }
+}
+.eyebrow { display: flex; align-items: center; gap: 11px; font: 500 13px/1.35 var(--mono); letter-spacing: .065em; text-transform: uppercase }
+.eyebrow::before { content: ''; display: inline-block; width: 30px; height: 14px; flex: none; background: repeating-linear-gradient(90deg, var(--orange) 0 5px, transparent 5px 8px); transform: skewX(-24deg); margin-left: 3px }
+.more { display: inline-flex; align-items: center; gap: 7px; margin-top: 20px; text-decoration: none; font-size: 17px; font-weight: 640 }
+.snippet { margin-top: 20px; padding: 16px 20px 20px; display: flow-root; background: var(--ink); color: var(--paper); border-radius: 10px }
+.snippet pre { padding-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere }
+.snippet code { font: 500 14px/1.65 var(--mono) }
+.recipes { min-width: 0 }
+.recipes [role=radiogroup] { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px }
+.recipes label { cursor: pointer; display: block; font-weight: 610; padding: 9px 15px; border: 1.5px solid #938f84; border-radius: 7px }
+.recipes label:hover { border-color: var(--ink) }
+.recipes input:focus-visible + label { outline: 3px solid #2871d4; outline-offset: 3px }
+.recipes label[data-checked] { background: var(--ink); border-color: var(--ink); color: var(--paper) }
+/* Mounted panels share a single track. The tallest sizes the row, even after fonts reflow. */
+.panels { display: grid; grid-template-columns: minmax(0, 1fr) }
+.panels > div { grid-area: 1 / 1; min-width: 0 }
+.panels > div:not([data-selected]) { visibility: hidden }
+.panels h3 { font-size: 24px; line-height: 1.25; margin-bottom: 10px; font-weight: 665; letter-spacing: -.02em }
 .skip { position: absolute; z-index: 2; top: 10px; left: 6%; padding: 12px 18px; background: var(--paper) }
 .skip:not(:focus) { transform: translateY(-150%) }
 .wrap { width: min(88%, 1192px); margin: auto }
@@ -33,18 +71,19 @@ button:disabled { cursor: default }
 .mast a, .foot a { text-decoration: none }
 .brand { gap: 10px; font-size: 34px; font-weight: 810; letter-spacing: -.045em }
 .mast nav { gap: clamp(20px, 2.5vw, 42px); font-weight: 620 }
-.mast nav a:not(.github):hover, .mast [aria-current], .foot a:hover, .more:hover { text-decoration: underline; text-decoration-color: var(--orange); text-decoration-thickness: 3px }
+.mast nav > a:not(.github):hover, .mast nav > a:is([aria-current="page"], [aria-current="location"]), .foot a:hover, .more:hover { text-decoration: underline; text-decoration-color: var(--orange); text-decoration-thickness: 3px }
 .github { gap: 10px; border: var(--line); border-radius: 7px; padding: 8px 16px }
-.github:hover, .guide-tools button:hover { background: white }
-.github:active, .guide-tools button:active { background: #efebdf }
-.search, pagefind-modal-trigger { display: grid; place-items: center; width: 40px; height: 40px }
-.search pagefind-modal-trigger button { color: var(--ink); background: none; border: 0; padding: 9px; min-width: auto }
-.search pagefind-modal-trigger button:hover { background: #ece7da }
+.github:hover { background: white }
+.github:active { background: #efebdf }
+.foot > a { display: inline-flex; gap: 4px; align-items: center }
 .foot { border-top: var(--line); gap: 16px 30px; padding-block: 28px 40px; flex-wrap: wrap; font-size: 15px }
 .foot span { margin-right: auto }
 .foot span a { font-weight: 720 }
 @media (max-width: 760px) {
   .wrap { width: 91% }
+  .snippet { padding: 14px }
+  .snippet code { font-size: 13px }
+  .recipes label { font-size: 14px; padding: 10px 9px }
   .mast { height: 72px }
   .mast nav { gap: clamp(10px, 4vw, 22px); font-size: 15px }
   .brand { font-size: 28px; gap: 5px }
@@ -52,6 +91,12 @@ button:disabled { cursor: default }
   .mast .section-link { display: none }
   .foot { gap: 12px 20px; font-size: 14px }
   .foot span { width: 100% }
+}
+@media (max-width: 410px) {
+  .mast nav { gap: 10px; font-size: 14px }
+  .eyebrow { letter-spacing: .02em; font-size: 11px }
+  .recipes label { padding-inline: 7px; font-size: 13px }
+  .recipes [role=radiogroup] { gap: 5px }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important }

@@ -1,6 +1,7 @@
 import { SegmentedControl } from '@kobalte/core/segmented-control'
-import { copyTextToClipboard } from '@kobalte/solidbase/client'
-import { createSignal, onSettled } from 'solid-js'
+import { ArrowRight } from '@lucide/solid'
+import { createSignal } from 'solid-js'
+import CopyButton from '../theme/CopyButton'
 
 export type Recipe = {
   label: string
@@ -9,28 +10,6 @@ export type Recipe = {
   code: string
   link: string
   href: string
-}
-
-function Snippet(props: { text: string }) {
-  const [feedback, setFeedback] = createSignal('Copy')
-  let timeout: number | undefined
-  onSettled(() => () => clearTimeout(timeout))
-  async function copy() {
-    try {
-      await copyTextToClipboard(props.text)
-      setFeedback('Copied')
-    } catch {
-      setFeedback('Select text to copy')
-    }
-    clearTimeout(timeout)
-    timeout = window.setTimeout(() => setFeedback('Copy'), 2400)
-  }
-  return (
-    <div class="snippet">
-      <button type="button" onClick={copy} aria-live="polite">{feedback()}</button>
-      <pre><code>{props.text}</code></pre>
-    </div>
-  )
 }
 
 export default function Recipes(props: { label: string; items: Recipe[] }) {
@@ -50,8 +29,11 @@ export default function Recipes(props: { label: string; items: Recipe[] }) {
           <div data-selected={selected() === item.label ? '' : undefined}>
             <h3>{item.title}</h3>
             <p>{item.body}</p>
-            <Snippet text={item.code} />
-            <a class="more" href={item.href}>{item.link} →</a>
+            <div class="snippet">
+              <CopyButton label="Copy snippet" text={item.code} />
+              <pre><code>{item.code}</code></pre>
+            </div>
+            <a class="more" href={item.href}>{item.link} <ArrowRight size={18} stroke-width={1.75} aria-hidden="true" /></a>
           </div>
         ))}
       </div>

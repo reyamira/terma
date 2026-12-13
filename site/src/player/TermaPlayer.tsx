@@ -1,23 +1,9 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { Copy, Maximize, Minimize, Pause, Play, RotateCcw, SkipBack, SkipForward, Terminal, ZoomIn, ZoomOut } from "@lucide/solid";
 import type { Replay, Run } from "./format";
 import { INITIAL_PLAYBACK_STATE, PlaybackEngine, parseReplay } from "./engine";
 import "./player.css";
-
-const icons = {
-  play: "m9 5 11 7-11 7Z",
-  pause: "M8 5v14M16 5v14",
-  previous: "M6 5v14m13-14L8 12l11 7Z",
-  next: "M18 5v14M5 5l11 7-11 7Z",
-  copy: "M9 8h11v13H9ZM15 8V3H4v13h5",
-  fullscreen: "M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6",
-  exit: "M3 9h6V3m6 0v6h6M9 21v-6H3m12 6v-6h6",
-  retry: "M20 11a8 8 0 1 0-2 6M20 4v7h-7",
-} as const;
-
-function Icon(props: { name: keyof typeof icons }) {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><path d={icons[props.name]} /></svg>;
-}
 
 function clockLabel(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1000);
@@ -202,24 +188,26 @@ export default function TermaPlayer(props: { src: string }) {
   return (
     <div class="terma-player" data-player="" ref={root} tabindex={0} role="region" aria-label="Interactive Terma terminal replay" aria-description="Space or K: play or pause. Left and right arrows: seek five seconds. Home and End: start and end. F: fullscreen." onKeyDown={onKeyDown}>
       <div class="tp-titlebar">
-        <span class="tp-terminal-mark" aria-hidden="true">&gt;_</span>
+        <span class="tp-terminal-mark" aria-hidden="true"><Terminal /></span>
         <span class="tp-title">terma<span class="tp-title-separator">/</span>replay</span>
         <span class="tp-replay-label"><span class="tp-status-dot" />recorded workspace</span>
         <Show when={fitSize() < 14}>
-          <button type="button" class="tp-zoom" onClick={() => setZoomed(value => !value)}>{zoomed() ? "Fit" : "Zoom"}</button>
+          <button type="button" class="tp-icon-button tp-zoom" onClick={() => setZoomed(value => !value)} aria-label={zoomed() ? "Fit terminal output" : "Zoom terminal output"} aria-pressed={zoomed() ? "true" : "false"} data-tooltip={zoomed() ? "Fit terminal output" : "Zoom terminal output"} data-side="below" data-align="end">
+            <Show when={zoomed()} fallback={<ZoomIn aria-hidden="true" />}><ZoomOut aria-hidden="true" /></Show>
+          </button>
         </Show>
-        <button type="button" class="tp-icon-button tp-fullscreen" onClick={() => void toggleFullscreen()} disabled={!canFullscreen()} aria-label={fullscreen() ? "Exit fullscreen" : "Enter fullscreen"} title={fullscreen() ? "Exit fullscreen (F)" : "Fullscreen (F)"}>
-          <Icon name={fullscreen() ? "exit" : "fullscreen"} />
+        <button type="button" class="tp-icon-button tp-fullscreen" onClick={() => void toggleFullscreen()} disabled={!canFullscreen()} aria-label={fullscreen() ? "Exit fullscreen" : "Enter fullscreen"} data-tooltip={fullscreen() ? "Exit fullscreen (F)" : "Fullscreen (F)"} data-side="below" data-align="end">
+          <Show when={fullscreen()} fallback={<Maximize aria-hidden="true" />}><Minimize aria-hidden="true" /></Show>
         </button>
       </div>
 
       <div class="tp-viewport" ref={viewport} tabindex={0} aria-label="Terminal output. Use Shift and arrow keys to scroll." aria-busy={loading() ? "true" : "false"}>
         <Show when={replay()} fallback={
           <div class="tp-placeholder">
-            <Show when={error()} fallback={<><span class="tp-placeholder-mark" aria-hidden="true">&gt;_</span><span role="status">Loading the terminal replay…</span></>}>
-              <span class="tp-placeholder-mark" aria-hidden="true">&gt;_</span>
+            <Show when={error()} fallback={<><span class="tp-placeholder-mark" aria-hidden="true"><Terminal /></span><span role="status">Loading the terminal replay…</span></>}>
+              <span class="tp-placeholder-mark" aria-hidden="true"><Terminal /></span>
               <span role="alert">{error()}</span>
-              <button type="button" class="tp-retry" onClick={() => setReload(value => value + 1)}><Icon name="retry" />Try again</button>
+              <button type="button" class="tp-retry" onClick={() => setReload(value => value + 1)}><RotateCcw aria-hidden="true" />Try again</button>
             </Show>
           </div>
         }>
@@ -237,12 +225,12 @@ export default function TermaPlayer(props: { src: string }) {
           <div class="tp-step-ticks" aria-hidden="true"><For each={replay()?.steps}>{item => <span style={{ left: `${item.atMs / (replay()?.durationMs ?? 1) * 100}%` }} />}</For></div>
         </div>
         <div class="tp-controls">
-          <button type="button" class="tp-play" onClick={togglePlayback} disabled={!replay()} aria-label={state().playing ? "Pause replay" : state().positionMs >= (replay()?.durationMs ?? Infinity) ? "Replay from the start" : "Play replay"} title="Play / pause (Space)">
-            <Icon name={state().playing ? "pause" : "play"} /><span>{state().playing ? "Pause" : "Play"}</span>
+          <button type="button" class="tp-play" onClick={togglePlayback} disabled={!replay()} aria-label={state().playing ? "Pause replay" : state().positionMs >= (replay()?.durationMs ?? Infinity) ? "Replay from the start" : "Play replay"} data-tooltip={state().playing ? "Pause (Space / K)" : "Play (Space / K)"} data-align="start">
+            <Show when={state().playing} fallback={<Play aria-hidden="true" />}><Pause aria-hidden="true" /></Show><span>{state().playing ? "Pause" : "Play"}</span>
           </button>
           <div class="tp-step-controls">
-            <button type="button" class="tp-icon-button" onClick={() => moveStep(-1)} disabled={!replay() || state().stepIndex === 0} aria-label="Previous action" title="Previous action"><Icon name="previous" /></button>
-            <button type="button" class="tp-icon-button" onClick={() => moveStep(1)} disabled={!replay() || state().stepIndex >= (replay()?.steps.length ?? 0) - 1} aria-label="Next action" title="Next action"><Icon name="next" /></button>
+            <button type="button" class="tp-icon-button" onClick={() => moveStep(-1)} disabled={!replay() || state().stepIndex === 0} aria-label="Previous action" data-tooltip="Previous action"><SkipBack aria-hidden="true" /></button>
+            <button type="button" class="tp-icon-button" onClick={() => moveStep(1)} disabled={!replay() || state().stepIndex >= (replay()?.steps.length ?? 0) - 1} aria-label="Next action" data-tooltip="Next action"><SkipForward aria-hidden="true" /></button>
           </div>
           <span class="tp-time"><span>{clockLabel(state().positionMs)}</span><span class="tp-time-divider">/</span>{clockLabel(replay()?.durationMs ?? 0)}</span>
           <label class="tp-speed"><span class="tp-sr-only">Playback speed</span><select value={state().speed} onChange={event => engine?.setSpeed(Number(event.currentTarget.value))} disabled={!replay()}><option value="0.5">0.5×</option><option value="1">1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label>
@@ -253,7 +241,7 @@ export default function TermaPlayer(props: { src: string }) {
         <div class="tp-action-heading"><span>Action trace</span><span>{replay() ? `${String(state().stepIndex + 1).padStart(2, "0")} / ${String(replay()!.steps.length).padStart(2, "0")}` : "— / —"}</span></div>
         <div class="tp-step-list"><For each={replay()?.steps}>{(item, index) => <button type="button" class="tp-step" aria-current={state().stepIndex === index() ? "step" : undefined} onClick={() => selectStep(index())}><span class="tp-step-number">{String(index() + 1).padStart(2, "0")}</span>{item.title}</button>}</For></div>
         <div class="tp-inspector">
-          <div class="tp-command-row"><code class="tp-command">{step()?.command || (loading() ? "Loading action trace…" : "No command selected")}</code><button type="button" class="tp-icon-button tp-copy" disabled={!step()?.command} aria-label="Copy action command" title="Copy command" onClick={() => void copyCommand()}><Icon name="copy" /></button></div>
+          <div class="tp-command-row"><code class="tp-command">{step()?.command || (loading() ? "Loading action trace…" : "No command selected")}</code><button type="button" class="tp-icon-button tp-copy" disabled={!step()?.command} aria-label="Copy action command" data-tooltip="Copy command" data-align="end" onClick={() => void copyCommand()}><Copy aria-hidden="true" /></button></div>
           <p class="tp-verification"><span class="tp-verification-label">Verification</span>{step()?.detail || "Select an action to inspect its command and result."}</p>
         </div>
       </div>

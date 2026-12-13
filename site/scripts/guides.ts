@@ -36,7 +36,7 @@ const descriptions: Record<string, string> = {
 const readmePages: Record<string, string> = {
   "": "/docs/",
   "install": "/docs/install/#install-the-cli",
-  "for-agents": "/docs/#for-agents",
+  "for-agents": "/agents/",
   "try-a-task": "/docs/#try-a-task",
   "set-up-your-agent": "/docs/#set-up-your-agent",
   "connect-over-mcp": "/docs/#connect-over-mcp",
@@ -49,6 +49,19 @@ const publicFiles: Record<string, string> = {
   "site/theme.py": "/theme.py",
   "docs/screenshots/opencode-haikus.png": "/assets/opencode-haikus.png",
 };
+
+// Only these files ship in the portable skill. Preserve frontmatter and relative links.
+const references = ["events", "recording", "semantic-controls", "testing", "workspaces"];
+const skillFiles = ["SKILL.md", ...references.map(name => `references/${name}.md`)];
+const archive: Record<string, string> = {};
+for (const file of skillFiles) {
+  const source = `skills/terma/${file}`;
+  const content = await readFile(resolve(repository, source), "utf8");
+  archive[`terma/${file}`] = content;
+  await Bun.write(resolve(site, "public", source), content);
+  if (file !== "SKILL.md") publicFiles[source] = `/${source}`;
+}
+await Bun.Archive.write(resolve(site, "public/skills/terma.tar.gz"), archive, { compress: "gzip" });
 
 type Guide = { source: string; slug: string; tree: Root; headings: Set<string> };
 
@@ -88,6 +101,15 @@ for (const file of files) {
   const tree = markdown.parse(source);
   guides.set(file.source, { ...file, tree, headings: headingIds(tree) });
 }
+
+// The skill is the source of the CLI and MCP demonstrations in both agent views.
+const skill = guides.get("skills/terma/SKILL.md")!;
+function example(language: string) {
+  const block = skill.tree.children.find(node => node.type === "code" && node.lang === language);
+  if (block?.type !== "code") throw new Error(`Agent skill needs a ${language} example`);
+  return block.value;
+}
+await writeFile(resolve(site, "src/agents/examples.json"), JSON.stringify({ cli: example("bash"), mcp: example("text") }));
 
 async function rewriteUrl(url: string, guide: Guide, image: boolean): Promise<string> {
   let target = url;

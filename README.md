@@ -142,7 +142,8 @@ See [launch and restart](docs/mcp.md#launch-and-restart-sessions) for arguments,
 
 ### Use the CLI skill
 
-Choose the [Terma skill](skills/terma/SKILL.md) to work through the CLI without MCP. Register it as `terma` in your agent’s skill loader. The agent needs shell access to `terma`, not an MCP server.
+Register the [whole `terma` folder](skills/terma/) in your agent’s skill loader, including `SKILL.md` and `references/`.
+The [skill](skills/terma/SKILL.md) teaches an agent to inspect and verify interactive apps. It needs shell access to `terma`, not an MCP server.
 
 If your agent uses project instructions, add this rule to its `AGENTS.md`:
 

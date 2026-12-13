@@ -1,0 +1,15 @@
+.copy-control { display: inline-flex; vertical-align: middle }
+.copy-button, .markdown-action { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: var(--rule); border-radius: 6px; color: var(--ink); background: var(--paper); text-decoration: none; flex: none }
+.copy-button:hover, .markdown-action:hover { background: white; border-color: var(--ink) }
+.copy-button:active, .markdown-action:active { background: #efebdf }
+.copy-button:disabled { opacity: .55 }
+.copy-button[data-state="success"] { color: #316b38 }
+.copy-button[data-state="error"] { color: #a13209 }
+.copy-status { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0 }
+.snippet > .copy-control { float: right; margin: 0 0 5px 14px }
+.snippet .copy-button { background: var(--ink); color: var(--paper); border-color: #6d706d }
+.snippet .copy-button:hover, .snippet .copy-button:focus-visible { color: #ff996d; border-color: currentColor }
+.snippet .copy-button:active { background: #303436 }
+.snippet .copy-button[data-state="success"] { color: #a9d6a4 }
+.snippet .copy-button[data-state="error"] { color: #ff996d }
+.recipes .more svg { display: inline-block; vertical-align: -.16em; margin-left: 3px }

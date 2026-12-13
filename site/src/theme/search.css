@@ -1,0 +1,43 @@
+.terma-search { display: inline-flex; align-items: center }
+.terma-search-trigger, .terma-search-close { display: grid; place-items: center; flex: 0 0 auto; width: 40px; height: 40px; border-radius: 6px }
+.terma-search-trigger:hover, .terma-search-close:hover { background: #ece7da }
+.terma-search-trigger:active, .terma-search-close:active { background: #e4dece }
+html:has(.terma-search-dialog[open]) { overflow: hidden; scrollbar-gutter: stable }
+.terma-search-dialog { position: fixed; inset: 0; width: min(620px, calc(100% - 32px)); max-height: min(760px, calc(100dvh - 64px)); margin: auto; padding: 0; overflow: visible; border: var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); box-shadow: 0 20px 80px #171b1d30; font: 500 16px/1.5 'Inter Tight', sans-serif; text-align: left }
+.terma-search-dialog::backdrop { background: #171b1d80; backdrop-filter: blur(3px) }
+.terma-search-panel { display: flex; flex-direction: column; max-height: inherit; overflow: hidden; border-radius: inherit }
+.terma-search-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 16px 8px 24px }
+.terma-search-heading h2 { margin: 0; font-size: 18px; font-weight: 750; letter-spacing: -.025em }
+.terma-search-field { display: flex; align-items: center; flex: 0 0 auto; gap: 12px; margin: 0 24px; padding: 12px 0; border-bottom: 2px solid var(--ink) }
+.terma-search-field > svg { flex-shrink: 0; color: var(--muted) }
+.terma-search-field:focus-within { border-color: #a13209 }
+.terma-search-field input { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: 19px; line-height: 1.5 }
+.terma-search-field input::placeholder { color: var(--muted); opacity: 1 }
+.terma-search-status { flex: 0 0 auto; margin: 0; padding: 18px 24px 10px; color: var(--muted); font-size: 14px }
+.terma-search-results { flex: 0 1 auto; min-height: 0; margin: 0; padding: 0 12px 12px; overflow-y: auto; overscroll-behavior: contain; list-style: none }
+.terma-search-results:empty { padding-bottom: 8px }
+.terma-search-results li + li { border-top: var(--rule) }
+.terma-search-dialog .terma-search-link { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 12px; border-radius: 5px; text-decoration: none }
+.terma-search-dialog .terma-search-link:hover { background: #ece7da; text-decoration: none }
+.terma-search-dialog .terma-search-link:focus-visible { outline-offset: -3px; background: #ece7da }
+.terma-search-link > span { min-width: 0 }
+.terma-search-link strong { display: block; font-size: 17px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere }
+.terma-search-link > svg { flex-shrink: 0; color: var(--muted) }
+.terma-search-excerpt { display: -webkit-box; margin-top: 4px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere }
+.terma-search-recovery { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding: 4px 24px 24px; font-size: 14px }
+.terma-search-recovery button { padding: 6px 12px; border: var(--line); border-radius: 5px; font-weight: 650 }
+.terma-search-recovery button:hover { background: white }
+.terma-search-recovery a { text-decoration: underline }
+.terma-search-footer { display: flex; justify-content: space-between; flex: 0 0 auto; flex-wrap: wrap; gap: 8px; padding: 12px 24px; border-top: var(--rule); color: var(--muted); font: 500 11px/1.5 var(--mono) }
+.terma-search-footer span { display: inline-flex; gap: 3px; align-items: center }
+.terma-search-sr { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+@media (max-width: 600px) {
+  .terma-search-dialog { inset: 16px 0 auto; width: calc(100% - 24px); max-height: calc(100dvh - 32px); margin: 0 auto }
+  .terma-search-heading { padding-left: 18px }
+  .terma-search-field { margin-inline: 18px }
+  .terma-search-field input { font-size: 17px }
+  .terma-search-status { padding-inline: 18px }
+  .terma-search-results { padding-inline: 6px }
+  .terma-search-recovery, .terma-search-footer { padding-inline: 18px }
+  .terma-search-footer { font-size: 10px }
+}
